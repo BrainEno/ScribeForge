@@ -358,6 +358,39 @@ void main() {
       expect(result, [17, 373]);
     },
   );
+
+  testWidgets('retry dialog stays within a narrow window', (tester) async {
+    tester.view.physicalSize = const Size(360, 480);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (_) => const ScopedRetryDialog(
+                  initialPages: [17],
+                  sourcePages: 562,
+                  remoteVlmEnabled: true,
+                ),
+              ),
+              child: const Text('打开'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('打开'));
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const ValueKey('scoped-retry-pages')), findsOneWidget);
+    expect(find.byKey(const ValueKey('confirm-scoped-retry')), findsOneWidget);
+  });
 }
 
 class _Executor implements ScribeForgeCliExecutor {

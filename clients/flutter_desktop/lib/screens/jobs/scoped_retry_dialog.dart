@@ -48,8 +48,8 @@ class _ScopedRetryDialogState extends State<ScopedRetryDialog> {
   @override
   Widget build(BuildContext context) => AlertDialog(
     title: const Text('选择物理页续跑'),
-    content: SizedBox(
-      width: 560,
+    content: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 560),
       child: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
