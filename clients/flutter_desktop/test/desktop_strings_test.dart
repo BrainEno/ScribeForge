@@ -10,6 +10,7 @@ void main() {
       expect(strings.books, '书籍');
       expect(strings.settings, '设置');
       expect(strings.helpTooltip, '使用帮助');
+      expect(strings.languageToggleTooltip, '切换界面语言');
       expect(strings.actionButton('goReview'), '去复核');
     });
 
@@ -24,6 +25,7 @@ void main() {
       expect(strings.safety, 'Project safety');
       expect(strings.settings, 'Settings');
       expect(strings.helpTooltip, 'Help');
+      expect(strings.languageToggleTooltip, 'Switch interface language');
       expect(strings.compactNavigationTooltip, 'Switch workspace page');
       expect(strings.nextStepPrefix, 'Next: ');
       expect(strings.actionButton('goReview'), 'Review queue');

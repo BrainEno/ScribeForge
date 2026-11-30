@@ -28,6 +28,8 @@ class DesktopStrings {
   String get safety => isEnglish ? 'Project safety' : '项目安全';
   String get settings => isEnglish ? 'Settings' : '设置';
   String get helpTooltip => isEnglish ? 'Help' : '使用帮助';
+  String get languageToggleTooltip =>
+      isEnglish ? 'Switch interface language' : '切换界面语言';
   String get closeErrorTooltip => isEnglish ? 'Dismiss error' : '关闭错误提示';
   String get compactNavigationTooltip =>
       isEnglish ? 'Switch workspace page' : '切换工作台页面';

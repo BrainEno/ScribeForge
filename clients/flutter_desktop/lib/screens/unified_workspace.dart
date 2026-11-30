@@ -94,6 +94,7 @@ class UnifiedWorkspace extends StatefulWidget {
     this.pythonLocator,
     this.cliPathValidator,
     this.reportLoader,
+    this.onLocaleChanged,
   });
 
   final ScribeForgeCliExecutor? cliExecutor;
@@ -105,6 +106,7 @@ class UnifiedWorkspace extends StatefulWidget {
   final WorkspaceFileSystem? fileSystem;
   final BackendEnvironmentProvisioner? backendProvisioner;
   final PythonLocator? pythonLocator;
+  final ValueChanged<Locale>? onLocaleChanged;
 
   @override
   State<UnifiedWorkspace> createState() => _UnifiedWorkspaceState();
@@ -321,6 +323,16 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
                 icon: const Icon(Icons.help_outline),
                 tooltip: strings.helpTooltip,
                 onPressed: () => showWorkspaceHelpDialog(context),
+              ),
+              IconButton(
+                key: const ValueKey('language-toggle-button'),
+                icon: const Icon(Icons.translate),
+                tooltip: strings.languageToggleTooltip,
+                onPressed: widget.onLocaleChanged == null
+                    ? null
+                    : () => widget.onLocaleChanged!(
+                        strings.isEnglish ? const Locale('zh') : const Locale('en'),
+                      ),
               ),
               if (_busy)
                 const Padding(
