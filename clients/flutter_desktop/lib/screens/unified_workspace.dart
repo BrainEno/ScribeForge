@@ -331,7 +331,9 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
                 onPressed: widget.onLocaleChanged == null
                     ? null
                     : () => widget.onLocaleChanged!(
-                        strings.isEnglish ? const Locale('zh') : const Locale('en'),
+                        strings.isEnglish
+                            ? const Locale('zh')
+                            : const Locale('en'),
                       ),
               ),
               if (_busy)
