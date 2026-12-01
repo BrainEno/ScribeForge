@@ -12,11 +12,19 @@ Future<void> main() async {
   runApp(const ScribeForgeDesktopApp());
 }
 
-class ScribeForgeDesktopApp extends StatelessWidget {
+class ScribeForgeDesktopApp extends StatefulWidget {
   const ScribeForgeDesktopApp({super.key});
 
   @override
+  State<ScribeForgeDesktopApp> createState() => _ScribeForgeDesktopAppState();
+}
+
+class _ScribeForgeDesktopAppState extends State<ScribeForgeDesktopApp> {
+  Locale? _locale;
+
+  @override
   Widget build(BuildContext context) => MaterialApp(
+    locale: _locale,
     title: 'ScribeForge Desktop',
     debugShowCheckedModeBanner: false,
     theme: ScribeTheme.light,
@@ -34,6 +42,8 @@ class ScribeForgeDesktopApp extends StatelessWidget {
         orElse: () => const Locale('zh'),
       );
     },
-    home: const UnifiedWorkspace(),
+    home: UnifiedWorkspace(
+      onLocaleChanged: (locale) => setState(() => _locale = locale),
+    ),
   );
 }
