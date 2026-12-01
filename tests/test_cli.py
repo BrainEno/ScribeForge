@@ -1481,27 +1481,6 @@ def test_export_rejects_an_invalid_language(
     assert "language" in captured.err.lower()
 
 
-def test_setup_command_opens_the_runtime_wizard_with_requested_root(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    import sys
-    import types
-
-    seen: list[Path] = []
-
-    def fake_setup(root: Path) -> int:
-        seen.append(root)
-        return 0
-
-    module = types.ModuleType("scribeforge.ui.runtime_window")
-    module.run_runtime_setup = fake_setup
-    monkeypatch.setitem(sys.modules, "scribeforge.ui.runtime_window", module)
-
-    runtime_root = tmp_path / "private-runtime"
-    assert run(["setup", "--runtime-root", str(runtime_root)]) == 0
-    assert seen == [runtime_root]
-
-
 def test_setup_json_streams_progress_and_final_backend_states(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1622,37 +1601,6 @@ def test_setup_json_repairs_only_requested_backend_and_reports_failure(
     assert records[-1]["message"] == "paddleocr:models:download: network unavailable"
     assert records[-1]["backends"]["mineru"]["state"] == "ready"
     assert records[-1]["backends"]["paddleocr"]["failed_step"] == "models:download"
-
-
-def test_ui_command_requires_an_existing_store(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    code = run(["ui", "--store", str(tmp_path / "missing")])
-
-    captured = capsys.readouterr()
-    assert code == 2
-    assert "no store found" in captured.err
-
-
-def test_ui_command_dispatches_to_the_desktop_shell(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    book = _book(tmp_path)
-    store_dir = tmp_path / "store"
-    run(["process", str(book), "--store", str(store_dir)], engine_factory=_factory())
-    capsys.readouterr()
-    seen: list[Path | None] = []
-
-    def fake(store: SQLiteStore, *, crops_dir: Path | None = None) -> int:
-        seen.append(crops_dir)
-        return 0
-
-    monkeypatch.setattr("scribeforge.ui.app.run_ui", fake)
-
-    code = run(["ui", "--store", str(store_dir)])
-
-    assert code == 0
-    assert seen == [store_dir / "crops"]
 
 
 def test_export_rejects_text_xml_cannot_represent(

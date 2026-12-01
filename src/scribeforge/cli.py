@@ -914,9 +914,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     confirm_figure.add_argument("--json", action="store_true", help="Structured receipt.")
 
-    ui = subparsers.add_parser("ui", help="Open the read-only desktop shell for a project store.")
-    ui.add_argument("--store", type=Path, required=True, help="Project store directory.")
-
     comparison = subparsers.add_parser(
         "compare-processing-reports", help="Compare two saved processing report JSON files."
     )
@@ -1422,8 +1419,6 @@ def _dispatch(
         return _export(args, out)
     if args.command == "export-candidates":
         return _export_candidates(args, out)
-    if args.command == "ui":
-        return _ui(args)
     if args.command == "benchmark":
         if getattr(args, "annotation_status", False):
             from scribeforge.benchmark.annotation import (
@@ -4132,20 +4127,12 @@ def _runtime_clean(args: argparse.Namespace, out: TextIO) -> int:
 def _setup(args: argparse.Namespace, out: TextIO) -> int:
     if args.json:
         return _setup_json(args, out)
-    if args.backend is not None:
-        print("error: --backend requires --json", file=sys.stderr)
-        return EXIT_FATAL
-
-    try:
-        from scribeforge.ui.runtime_window import run_runtime_setup
-    except ImportError as exc:
-        print(f"error: the runtime setup wizard needs Tkinter ({exc})", file=sys.stderr)
-        return EXIT_FATAL
-
-    runtime_root: Path = (
-        args.runtime_root if args.runtime_root is not None else default_runtime_root()
+    print(
+        "error: the interactive setup wizard (Tkinter) has been removed; "
+        "use `scribeforge setup --json` (machine-readable) or the Flutter Desktop client",
+        file=sys.stderr,
     )
-    return run_runtime_setup(runtime_root)
+    return EXIT_FATAL
 
 
 def _setup_json(args: argparse.Namespace, out: TextIO) -> int:
@@ -4271,17 +4258,6 @@ def _setup_json(args: argparse.Namespace, out: TextIO) -> int:
         json.dumps(report, ensure_ascii=True, sort_keys=True), file=out, flush=True
     )  # ASCII-safe for frozen cp1252 consoles (#214)
     return result_code
-
-
-def _ui(args: argparse.Namespace) -> int:
-    store = _open_store(args.store)
-    if store is None:
-        print(f"error: no store found at {StoreLayout(args.store).db_path}", file=sys.stderr)
-        return EXIT_FATAL
-
-    from scribeforge.ui.app import run_ui
-
-    return run_ui(store, crops_dir=StoreLayout(args.store).crops_dir)
 
 
 def _open_store(root: Path) -> SQLiteStore | None:

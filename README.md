@@ -10,6 +10,8 @@ The project is not trying to build yet another OCR engine. It orchestrates multi
 
 **用户和开发者都从 Flutter 桌面工作台开始。** 默认流程是：**打开桌面端 → 初始化环境 → 导入书籍 → OCR 识别 → 人工复核 → 导出 EPUB 3**。Python CLI 是桌面端的本地后端，也可单独用于自动化，不是普通用户的第一步。
 
+> **UI 客户端界定**：Flutter 桌面（`clients/flutter_desktop`）是 ScribeForge 的**唯一 UI 客户端**。Python 不再提供 tkinter 桌面 shell（`src/scribeforge/ui/` 中的 `tk_window.py`、`runtime_window.py` 已移除）；Python CLI 仅作为本地后端和自动化入口，不负责呈现桌面窗口。
+
 ### 使用 Windows 桌面包
 
 包分两类，用途和可信度不同，请按需选择：

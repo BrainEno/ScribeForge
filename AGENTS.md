@@ -26,6 +26,9 @@ Keep model runtimes behind adapters. Core domain code must not import MinerU, Pa
 
 Pipeline stages must be restartable and page-granular. Persist results before releasing page resources. A failed page must not invalidate a whole book.
 
+## UI client
+Flutter Desktop (`clients/flutter_desktop`) is the sole UI client for ScribeForge. The Python Tkinter desktop shell (`src/scribeforge/ui/tk_window.py`, `runtime_window.py`, `app.run_ui`) has been removed. Python CLI (`scribeforge.cli:main`) remains as the local backend and automation entry point; it does not present desktop windows. Any UI-facing work must target the Flutter client and follow `design-pattern.md`.
+
 ## Definition of done
 A slice is done only when:
 - tests cover the changed behavior and pass;
