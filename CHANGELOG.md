@@ -6,7 +6,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.1.1] - 2026-11-20
+## [0.1.2] - 2026-12-03
+
+### Fixed
+
+- Review finding F-019 (performance): `PdfPageSource` now opens the pdfium document once and reuses it across `render_page` calls instead of re-opening the PDF per page (`src/scribeforge/adapters/pdf_pages.py`).
+- Review finding F-007 (duplicate logic): deduplicated `_union_boxes` between `domain/alignment.py` and `domain/risk.py`; the shared implementation lives in `alignment.py` and `risk.py` imports it.
+- Review finding F-006 (constants): CLI `--vlm-timeout` default now converges to `DEFAULT_VLM_TIMEOUT_SECONDS` in `adapters/subprocess_ocr.py` instead of a hardcoded `120.0`.
+
+### Removed
+
+- Removed the Tkinter desktop shell (`src/scribeforge/ui/tk_window.py`, `runtime_window.py`, `app.run_ui`); Flutter Desktop (`clients/flutter_desktop`) is now the sole UI client. The `ui` CLI subcommand and interactive `setup` wizard were removed; `setup --json` is retained.
 
 ### Fixed
 
