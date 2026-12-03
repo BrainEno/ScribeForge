@@ -170,9 +170,11 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
     return Card(
       key: const ValueKey('home-environment-overview'),
       margin: EdgeInsets.zero,
-      color: _ocrRuntimeReady ? Colors.green.shade50 : Colors.orange.shade50,
+      color: _ocrRuntimeReady
+          ? ScribePalette.successSurface
+          : ScribePalette.amberSurface,
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: EdgeInsets.all(ScribeSpacing.x4),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
@@ -183,15 +185,15 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
             ),
             const SizedBox(height: 6),
             Text(_environmentExplanation),
-            const SizedBox(height: 4),
+            const SizedBox(height: ScribeSpacing.x1),
             Text(_healthSummary, key: const ValueKey('home-health-summary')),
             if (_runtimeStatusError != null) ...[
               const SizedBox(height: 6),
               SelectableText(_runtimeStatusError!),
             ],
-            const SizedBox(height: 8),
+            const SizedBox(height: ScribeSpacing.x2),
             Wrap(
-              spacing: 8,
+              spacing: ScribeSpacing.x2,
               children: [
                 OutlinedButton.icon(
                   key: const ValueKey('home-environment-settings'),
@@ -270,7 +272,7 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
         SelectableText(
           '运行目录：${status.runtimeRoot.isEmpty ? '未知' : status.runtimeRoot}',
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: ScribeSpacing.x2),
         for (final name in <String>[
           'mineru',
           'paddleocr',
@@ -290,7 +292,7 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
               '${estimate.note.isEmpty ? '' : ' ${estimate.note}'}',
             ),
         ],
-        const SizedBox(height: 8),
+        const SizedBox(height: ScribeSpacing.x2),
         const Text(
           '下载量是完整安装的粗略估计（包含模型），不是还需下载的精确大小；'
           '缓存、版本、CPU/GPU 与网络会改变实际用量。当前无法判断可升级版本或增量大小。'
@@ -313,9 +315,9 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
     return Card(
       key: const ValueKey('runtime-initialization-card'),
       margin: EdgeInsets.zero,
-      color: _ocrRuntimeReady ? Colors.green.shade50 : null,
+      color: _ocrRuntimeReady ? ScribePalette.successSurface : null,
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: EdgeInsets.all(ScribeSpacing.x4),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
@@ -326,7 +328,7 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
                       ? Icons.check_circle_outline
                       : Icons.download_for_offline_outlined,
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: ScribeSpacing.x2),
                 Expanded(
                   child: Text(
                     _environmentHeadline,
@@ -338,7 +340,7 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
                 ),
               ],
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: ScribeSpacing.x2),
             Text(_environmentExplanation),
             if (_runtimeStatusError != null)
               SelectableText(_runtimeStatusError!),
@@ -358,23 +360,23 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
                 style: TextStyle(
                   color: _diskInsufficient
                       ? Colors.red.shade700
-                      : Colors.grey.shade700,
+                      : ScribePalette.mutedInk,
                   fontSize: 12,
                 ),
               ),
             ],
             if (_diskInsufficient && _diskAdvice.isNotEmpty) ...<Widget>[
-              const SizedBox(height: 4),
+              const SizedBox(height: ScribeSpacing.x1),
               Text(
                 _diskAdvice,
                 key: const ValueKey('disk-insufficient-advice'),
                 style: TextStyle(color: Colors.red.shade700, fontSize: 12),
               ),
             ],
-            const SizedBox(height: 12),
+            const SizedBox(height: ScribeSpacing.x3),
             Wrap(
-              spacing: 8,
-              runSpacing: 8,
+              spacing: ScribeSpacing.x2,
+              runSpacing: ScribeSpacing.x2,
               children: <Widget>[
                 FilledButton.icon(
                   key: const ValueKey('initialize-runtime-button'),
@@ -470,18 +472,18 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
         const SizedBox(height: ScribeSpacing.x5),
         if (_settingsCorruption != null) ...<Widget>[
           _buildCorruptionCard(),
-          const SizedBox(height: 12),
+          const SizedBox(height: ScribeSpacing.x3),
         ],
         _buildInitializationCard(),
-        const SizedBox(height: 12),
+        const SizedBox(height: ScribeSpacing.x3),
         ScribeSectionCard(
           icon: Icons.fact_check_outlined,
           title: '检测结果与下载说明',
           child: _buildEnvironmentDetails(),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: ScribeSpacing.x3),
         _buildBackendEnvironmentCard(),
-        const SizedBox(height: 12),
+        const SizedBox(height: ScribeSpacing.x3),
         ListTile(
           title: const Text('命令行工具'),
           subtitle: Text(
@@ -522,12 +524,12 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
         if (_runtimeStatus != null) ...[
           const Divider(),
           const Text('运行时状态', style: TextStyle(fontWeight: FontWeight.w600)),
-          const SizedBox(height: 8),
+          const SizedBox(height: ScribeSpacing.x2),
           Text('根目录：${_runtimeStatus!.runtimeRoot}'),
           Text('存在：${_runtimeStatus!.runtimeRootExists}'),
           Text('uv 可用：${_runtimeStatus!.uvAvailable}'),
           if (_runtimeStatus!.disk != null) ...[
-            const SizedBox(height: 4),
+            const SizedBox(height: ScribeSpacing.x1),
             Text(
               '磁盘：${_runtimeStatus!.disk!.path} 剩余 '
               '${formatBytes(_runtimeStatus!.disk!.freeBytes)} / 共 '
@@ -537,23 +539,26 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
               style: TextStyle(
                 fontSize: 12,
                 color: _runtimeStatus!.disk!.sufficient
-                    ? Colors.grey.shade600
+                    ? ScribePalette.mutedInk
                     : Colors.red.shade700,
               ),
             ),
           ],
-          const SizedBox(height: 8),
+          const SizedBox(height: ScribeSpacing.x2),
           Text('后端：', style: const TextStyle(fontWeight: FontWeight.w600)),
           ..._runtimeStatus!.backends.entries.map(
             (entry) => Padding(
-              padding: const EdgeInsets.only(left: 16, top: 4),
+              padding: EdgeInsets.only(
+                left: ScribeSpacing.x4,
+                top: ScribeSpacing.x1,
+              ),
               child: Text(
                 '${_backendDisplayLabel(entry.key)}: ${_backendStateLabel(entry.value)} '
                 '${entry.value.environmentExists ? '' : '(环境未安装)'}'
                 '${entry.value.optional ? ' · 可选引擎' : ''}'
                 '${_backendEstimateSuffix(entry.value)}',
                 key: ValueKey('runtime-backend-${entry.key}'),
-                style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                style: TextStyle(fontSize: 12, color: ScribePalette.mutedInk),
               ),
             ),
           ),
@@ -593,7 +598,7 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
   Widget _buildBackendEnvironmentCard() {
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: EdgeInsets.all(ScribeSpacing.x4),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
@@ -601,14 +606,14 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
               '后端环境（Python 虚拟环境）',
               style: TextStyle(fontWeight: FontWeight.w600),
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: ScribeSpacing.x1),
             Text(
               '无需手动执行命令行：直接点击'
               '“自动创建后端环境”，客户端会检测 Python 和源码目录，安装后端并接着配置 OCR。'
               '完整桌面安装包自带后端，无需此步骤。',
-              style: TextStyle(color: Colors.grey.shade600, fontSize: 12),
+              style: TextStyle(color: ScribePalette.mutedInk, fontSize: 12),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: ScribeSpacing.x2),
             Text(
               'Python 解释器：${_backendPython.isEmpty ? '未设置（将自动检测系统 Python）' : _backendPython}',
               style: const TextStyle(fontSize: 12),
@@ -619,12 +624,12 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
             ),
             Text(
               '虚拟环境目录：$_backendVenvDirectory',
-              style: TextStyle(color: Colors.grey.shade600, fontSize: 12),
+              style: TextStyle(color: ScribePalette.mutedInk, fontSize: 12),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: ScribeSpacing.x3),
             Wrap(
-              spacing: 8,
-              runSpacing: 8,
+              spacing: ScribeSpacing.x2,
+              runSpacing: ScribeSpacing.x2,
               children: <Widget>[
                 OutlinedButton.icon(
                   onPressed: _backendBusy ? null : _pickBackendPython,
@@ -850,14 +855,14 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
   Widget _buildCorruptionCard() {
     final corruption = _settingsCorruption!;
     return Card(
-      color: Colors.amber.shade50,
+      color: ScribePalette.amberSurface,
       child: Padding(
-        padding: const EdgeInsets.all(12),
+        padding: EdgeInsets.all(ScribeSpacing.x3),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Icon(Icons.warning_amber_rounded, color: Colors.amber.shade800),
-            const SizedBox(width: 8),
+            Icon(Icons.warning_amber_rounded, color: ScribePalette.amber),
+            const SizedBox(width: ScribeSpacing.x2),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -869,10 +874,13 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
                       fontSize: 13,
                     ),
                   ),
-                  const SizedBox(height: 4),
+                  const SizedBox(height: ScribeSpacing.x1),
                   Text(
                     '${corruption.backedUp ? '备份文件' : '原文件'}：${corruption.backupPath}',
-                    style: TextStyle(color: Colors.grey.shade700, fontSize: 12),
+                    style: TextStyle(
+                      color: ScribePalette.mutedInk,
+                      fontSize: 12,
+                    ),
                   ),
                 ],
               ),
