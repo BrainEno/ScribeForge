@@ -1,41 +1,28 @@
-"""Entry point of the desktop shell.
+"""Desktop shell for ScribeForge.
 
-The Tkinter layer is imported lazily so the CLI keeps working on Python builds
-without Tkinter, and so importing the shell never requires a display.
+The Tkinter-based desktop shell has been removed. Flutter Desktop
+(`clients/flutter_desktop`) is the sole UI client for ScribeForge.
+
+This module is intentionally kept importable so that external code referencing
+`scribeforge.ui.app` gets a clear, actionable error instead of a silent
+ImportError.
 """
 
 from __future__ import annotations
 
-import importlib
-import sys
-from collections.abc import Callable
-from pathlib import Path
-from typing import TextIO, cast
-
-from scribeforge.storage.sqlite import SQLiteStore
-
 EXIT_FATAL = 2
 
-Launcher = Callable[[SQLiteStore, Path | None], int]
 
+def run_ui(*args: object, **kwargs: object) -> int:
+    """The Tkinter desktop shell is no longer maintained.
 
-def run_ui(
-    store: SQLiteStore,
-    *,
-    crops_dir: Path | None = None,
-    stream: TextIO | None = None,
-) -> int:
-    """Open the read-only desktop shell for a project store."""
+    Use the Flutter Desktop client under `clients/flutter_desktop` instead.
+    """
+    import sys
 
-    error = sys.stderr if stream is None else stream
-    try:
-        return _launch_desktop_ui(store, crops_dir)
-    except ImportError as exc:
-        print(f"error: the desktop UI needs Tkinter ({exc})", file=error)
-        return EXIT_FATAL
-
-
-def _launch_desktop_ui(store: SQLiteStore, crops_dir: Path | None) -> int:
-    module = importlib.import_module("scribeforge.ui.tk_window")
-    launch = cast(Launcher, module.launch)
-    return launch(store, crops_dir)
+    print(
+        "error: the Tkinter desktop shell has been removed; "
+        "use the Flutter Desktop client (clients/flutter_desktop) as the sole UI client",
+        file=sys.stderr,
+    )
+    return EXIT_FATAL
