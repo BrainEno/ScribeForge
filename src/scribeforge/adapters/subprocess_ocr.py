@@ -28,6 +28,7 @@ from scribeforge.observability import redact_text
 from scribeforge.workers.protocol import SUPPORTED_SCHEMA_VERSIONS, canonical_block_label
 
 DEFAULT_WORKER_TIMEOUT_SECONDS = 600.0
+DEFAULT_VLM_TIMEOUT_SECONDS = 120.0
 DEFAULT_MAX_WORKER_OUTPUT_BYTES = 64 * 1024 * 1024
 DEFAULT_MAX_WORKER_LOG_BYTES = 4 * 1024 * 1024
 _MAX_ERROR_DETAIL_BYTES = 32 * 1024

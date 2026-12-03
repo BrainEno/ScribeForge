@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from scribeforge.domain.alignment import ConflictKind, LineAlignment, PageAlignment
+from scribeforge.domain.alignment import _union_boxes_from_boxes as _union_boxes
 from scribeforge.domain.normalize import is_variant_only_difference
 from scribeforge.domain.ocr import BoundingBox, OCRLine, PageOCRResult
 from scribeforge.domain.text_assembly import assemble_group_text
@@ -155,14 +156,6 @@ def assess_page(
         )
 
     return tuple(assessments)
-
-
-def _union_boxes(*boxes: BoundingBox) -> BoundingBox:
-    left = min(box.x for box in boxes)
-    top = min(box.y for box in boxes)
-    right = max(box.x + box.width for box in boxes)
-    bottom = max(box.y + box.height for box in boxes)
-    return BoundingBox(left, top, right - left, bottom - top)
 
 
 def _candidate_crop(

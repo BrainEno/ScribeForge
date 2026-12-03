@@ -213,14 +213,20 @@ def _diff_text(primary: str, secondary: str) -> tuple[AlignmentConflict, ...]:
     return tuple(conflicts)
 
 
+def _union_boxes_from_boxes(*boxes: BoundingBox) -> BoundingBox:
+    if not boxes:
+        raise ValueError("cannot compute the box of an empty box group")
+    left = min(box.x for box in boxes)
+    top = min(box.y for box in boxes)
+    right = max(box.x + box.width for box in boxes)
+    bottom = max(box.y + box.height for box in boxes)
+    return BoundingBox(left, top, right - left, bottom - top)
+
+
 def _union_boxes(lines: Sequence[OCRLine]) -> BoundingBox:
     if not lines:
         raise ValueError("cannot compute the box of an empty line group")
-    left = min(line.box.x for line in lines)
-    top = min(line.box.y for line in lines)
-    right = max(line.box.x + line.box.width for line in lines)
-    bottom = max(line.box.y + line.box.height for line in lines)
-    return BoundingBox(left, top, right - left, bottom - top)
+    return _union_boxes_from_boxes(*(line.box for line in lines))
 
 
 def _overlap_ratio(

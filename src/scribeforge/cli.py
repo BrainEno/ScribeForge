@@ -25,7 +25,10 @@ from scribeforge.adapters.openai_compatible_vlm import OpenAICompatibleVLMReview
 from scribeforge.adapters.opencc_text import opencc_simplifier
 from scribeforge.adapters.runtime_workers import build_runtime_engine, worker_source_root
 from scribeforge.adapters.sources import open_page_source
-from scribeforge.adapters.subprocess_ocr import DEFAULT_WORKER_TIMEOUT_SECONDS
+from scribeforge.adapters.subprocess_ocr import (
+    DEFAULT_VLM_TIMEOUT_SECONDS,
+    DEFAULT_WORKER_TIMEOUT_SECONDS,
+)
 from scribeforge.benchmark.corpus import (
     CorpusFingerprint,
     fingerprint_corpus,
@@ -252,8 +255,8 @@ def _add_vlm_arguments(
     parser.add_argument(
         "--vlm-timeout",
         type=float,
-        default=120.0,
-        help="VLM request timeout in seconds (default: 120).",
+        default=DEFAULT_VLM_TIMEOUT_SECONDS,
+        help=f"VLM request timeout in seconds (default: {DEFAULT_VLM_TIMEOUT_SECONDS:g}).",
     )
     parser.add_argument(
         "--allow-remote-vlm",

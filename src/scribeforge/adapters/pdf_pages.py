@@ -4,6 +4,7 @@ from io import BytesIO
 from pathlib import Path
 
 import pypdfium2 as pdfium
+from typing_extensions import Self
 
 from scribeforge.domain.source import RenderedPage
 
@@ -11,7 +12,12 @@ DEFAULT_DPI = 300
 
 
 class PdfPageSource:
-    """Rasterizes PDF pages to PNG through pdfium, one immutable page at a time."""
+    """Rasterizes PDF pages to PNG through pdfium, one immutable page at a time.
+
+    The underlying pdfium document is opened once and reused across
+    ``render_page`` calls instead of being re-opened per page, which avoids
+    re-parsing the PDF file on every page (see review finding F-019).
+    """
 
     def __init__(self, path: Path, *, dpi: int = DEFAULT_DPI) -> None:
         if dpi <= 0:
@@ -19,12 +25,14 @@ class PdfPageSource:
         self._path = Path(path)
         self._dpi = dpi
         self._scale = dpi / 72.0
-        document = pdfium.PdfDocument(str(self._path))
+        self._document = pdfium.PdfDocument(str(self._path))
         try:
-            self._page_count = len(document)
-        finally:
-            document.close()
+            self._page_count = len(self._document)
+        except Exception:
+            self._document.close()
+            raise
         if self._page_count < 1:
+            self._document.close()
             raise ValueError("PDF source contains no pages")
 
     @property
@@ -34,16 +42,13 @@ class PdfPageSource:
     def render_page(self, page_index: int) -> RenderedPage:
         if not 0 <= page_index < self._page_count:
             raise IndexError(f"PDF page index out of range: {page_index}")
-        document = pdfium.PdfDocument(str(self._path))
+        document = self._document
+        page = document[page_index]
         try:
-            page = document[page_index]
-            try:
-                bitmap = page.render(scale=self._scale)
-                image = bitmap.to_pil()
-            finally:
-                page.close()
+            bitmap = page.render(scale=self._scale)
+            image = bitmap.to_pil()
         finally:
-            document.close()
+            page.close()
 
         try:
             width, height = image.size
@@ -63,3 +68,19 @@ class PdfPageSource:
                 "source_format": "pdf",
             },
         )
+
+    def close(self) -> None:
+        """Close the underlying pdfium document and release its file handle."""
+
+        self._document.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: object,
+    ) -> None:
+        self.close()
