@@ -783,11 +783,6 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
 
   bool get _coreReady => coreBackendsReady(widget.runtimeStatus);
 
-  /// Weights already present means the first run skips their download, which
-  /// is worth saying in the action itself.
-  bool get _modelsOnDisk =>
-      widget.runtimeStatus?.models?.allCoreModelsPresent == true;
-
   @override
   Widget build(BuildContext context) {
     final runtimeRoot = widget.runtimeStatus?.runtimeRoot;
@@ -929,8 +924,6 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
                 ? '重试配置'
                 : _coreReady
                 ? '重新检查全部后端'
-                : _modelsOnDisk
-                ? '开始安装全部后端（跳过模型下载）'
                 : '开始安装全部后端',
           ),
         ),

@@ -92,8 +92,7 @@ void main() {
     // Engine details stay collapsed until asked for; the journey is what the
     // first screen shows.
     expect(find.text('MinerU'), findsNothing);
-    // Both engines start ready: the action offers a re-check, not a first install.
-    await tester.tap(find.text('重新检查全部后端'));
+    await tester.tap(find.text('开始安装全部后端'));
     await tester.pumpAndSettle();
 
     // The wizard reports through the journey, the banner, and the engine list
