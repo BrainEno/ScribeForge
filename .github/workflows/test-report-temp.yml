@@ -63,13 +63,20 @@ jobs:
         if: always()
         shell: bash
         run: |
-          git config user.name "scribeforge-ci-bot"
-          git config user.email "ci-bot@users.noreply.github.com"
-          if git diff --quiet -- .ci-test-report.txt && git ls-files --error-unmatch .ci-test-report.txt >/dev/null 2>&1; then
-            echo "report unchanged"
-            exit 0
-          fi
-          git add .ci-test-report.txt
-          git commit -m "chore(ci): full flutter test report [skip ci]" || exit 0
-          git pull --rebase --autostash origin "$GITHUB_REF_NAME"
-          git push origin "HEAD:$GITHUB_REF_NAME"
+          python - <<'PY'
+          from pathlib import Path
+
+          text = Path(".ci-test-report.txt").read_text(errors="replace")
+          blocks = [b for b in text.split("FAIL ") if b.strip()]
+          print("total failing blocks: %d" % len(blocks))
+          for block in blocks[:45]:
+              body = block.replace("%", "%25")
+              body = "%0A".join(line[:400] for line in body.splitlines()[:40])
+              print("::error title=%s::%s" % (block.splitlines()[0][:120], body))
+          PY
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-test-report
+          path: clients/flutter_desktop/.ci-test-report.txt
