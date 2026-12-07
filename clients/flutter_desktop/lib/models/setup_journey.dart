@@ -21,6 +21,20 @@ List<ScribeStepInfo> buildSetupSteps({
   required bool finished,
   required bool failed,
   String? activeStepId,
+}) => _buildSetupSteps(
+  status: status,
+  downloading: downloading,
+  finished: finished,
+  failed: failed,
+  activeStepId: activeStepId,
+);
+
+List<ScribeStepInfo> _buildSetupSteps({
+  required RuntimeStatusSnapshot? status,
+  required bool downloading,
+  required bool finished,
+  required bool failed,
+  String? activeStepId,
 }) {
   final ready = coreBackendsReady(status);
   final modelsDownloaded = status?.models?.allCoreModelsPresent == true;
@@ -60,17 +74,14 @@ List<ScribeStepInfo> buildSetupSteps({
     ScribeStepInfo(
       id: setupStepEngines,
       label: '准备 OCR 引擎环境',
-      detail: ready
-          ? 'MinerU 与 PaddleOCR 已就绪'
-          : '私有 Python 环境，不影响系统 Python',
+      detail: ready ? 'MinerU 与 PaddleOCR 已就绪' : '私有 Python 环境，不影响系统 Python',
       state: stateFor(setupStepEngines),
     ),
     ScribeStepInfo(
       id: setupStepModels,
       label: '准备 OCR 模型',
-      detail: modelsDownloaded
-          ? '已检测到本机已有模型，将直接复用，无需重复下载'
-          : '首次需要下载；已下载过的模型会自动复用',
+      detail:
+          modelsDownloaded ? '模型已在本机，配置时会复用' : '首次需要下载，之后自动复用',
       state: stateFor(setupStepModels),
     ),
     ScribeStepInfo(
