@@ -80,9 +80,7 @@ List<ScribeStepInfo> _buildSetupSteps({
     ScribeStepInfo(
       id: setupStepModels,
       label: '准备 OCR 模型',
-      detail: modelsDownloaded
-          ? '模型已在本机，配置时会复用'
-          : '首次需要下载，之后自动复用',
+      detail: modelsDownloaded ? '已在本机，可复用' : '首次需要下载',
       state: stateFor(setupStepModels),
     ),
     ScribeStepInfo(
