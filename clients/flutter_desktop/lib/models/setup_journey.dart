@@ -41,9 +41,10 @@ List<ScribeStepInfo> buildSetupSteps({
     }
     if (finished && ready) return ScribeStepState.done;
     final stepState = switch (id) {
-      setupStepModels => ready || modelsDownloaded
-          ? ScribeStepState.done
-          : ScribeStepState.pending,
+      setupStepModels =>
+        ready || modelsDownloaded
+            ? ScribeStepState.done
+            : ScribeStepState.pending,
       _ => ready ? ScribeStepState.done : ScribeStepState.pending,
     };
     return stepState;

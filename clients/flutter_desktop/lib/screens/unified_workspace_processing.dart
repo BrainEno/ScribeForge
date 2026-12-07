@@ -498,6 +498,15 @@ extension _WorkspaceProcessing on _UnifiedWorkspaceState {
 
   // ------------------------------------------------------------------ build
 
+  /// One short line describing the current job, without deep inline nesting.
+  String _currentTaskLine() {
+    final job = _projectStatus?.currentJob;
+    if (job == null) return '正在导入页面或准备 OCR 运行时…';
+    final stage = _stageLabel(job.stage);
+    final page = job.pageIndex == null ? '' : ' · 第 ${job.pageIndex! + 1} 页';
+    return '当前任务：$stage$page';
+  }
+
   Widget _buildProcessPage() {
     final hasFailedJobs = (_projectStatus?.failedJobs ?? 0) > 0;
     final blockedReason = _processBlockedReason();
@@ -666,24 +675,24 @@ extension _WorkspaceProcessing on _UnifiedWorkspaceState {
                 const LinearProgressIndicator(),
                 const SizedBox(height: 6),
                 Text(
-                  _projectStatus?.currentJob == null
-                      ? '正在导入页面或准备 OCR 运行时…'
-                      : '当前任务：${_stageLabel(_projectStatus!.currentJob!.stage)}'
-                            '${_projectStatus!.currentJob!.pageIndex == null ? '' : ' · 第 ${_projectStatus!.currentJob!.pageIndex! + 1} 页'}',
-                  style: TextStyle(color: ScribePalette.neutralInk, fontSize: 12),
+                  _currentTaskLine(),
+                  style: const TextStyle(color: ScribePalette.neutralInk),
                 ),
               ],
               if (_pdfPath != null) ...[
                 const SizedBox(height: 16),
                 const Text(
                   '项目存储目录：',
-                  style: TextStyle(fontSize: ScribeType.caption, color: ScribePalette.neutralInk),
+                  style: TextStyle(
+                    fontSize: ScribeType.caption,
+                    color: ScribePalette.neutralInk,
+                  ),
                 ),
                 const SizedBox(height: 4),
                 SelectableText(
                   _projectStorePath ??
                       ScribeForgeCli.defaultStorePath(_pdfPath!),
-                  style: TextStyle(fontSize: 11, color: ScribePalette.neutralInk),
+                  style: Theme.of(context).textTheme.bodySmall,
                 ),
                 Align(
                   alignment: Alignment.centerLeft,

@@ -785,7 +785,8 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
   List<ScribeStepInfo> get _journey => buildSetupSteps(
     status: widget.runtimeStatus,
     downloading: _running,
-    finished: !_running && _attempted && _result?.success == true && _exitCode == 0,
+    finished:
+        !_running && _attempted && _result?.success == true && _exitCode == 0,
     failed: _failed,
     activeStepId: _activeStepId,
   );
@@ -1091,7 +1092,8 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
               style: Theme.of(context).textTheme.bodySmall,
             ),
           ],
-          if (snapshot != null && snapshot.environmentPath.isNotEmpty) ...<Widget>[
+          if (snapshot != null &&
+              snapshot.environmentPath.isNotEmpty) ...<Widget>[
             const SizedBox(height: ScribeSpacing.x1),
             Text(
               '环境目录：${snapshot.environmentPath}',

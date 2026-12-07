@@ -500,7 +500,8 @@ class ScribeStepList extends StatelessWidget {
                         steps[index].label,
                         key: ValueKey('setup-step-${steps[index].id}'),
                         style: theme.textTheme.bodyMedium?.copyWith(
-                          fontWeight: steps[index].state == ScribeStepState.active
+                          fontWeight:
+                              steps[index].state == ScribeStepState.active
                               ? FontWeight.w600
                               : FontWeight.w500,
                           color: steps[index].state == ScribeStepState.pending

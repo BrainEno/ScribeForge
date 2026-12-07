@@ -463,7 +463,8 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
           );
           final button = FilledButton.icon(
             key: const ValueKey('first-run-action'),
-            onPressed: _busy || _backendBusy || (_runtimeLoading && runtimeReady)
+            onPressed:
+                _busy || _backendBusy || (_runtimeLoading && runtimeReady)
                 ? null
                 : () => unawaited(_runNextStepAction(action)),
             icon: Icon(switch (action) {
@@ -525,7 +526,11 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
                   ),
                 ),
                 if (!_projectSourceMatches)
-                  const Icon(Icons.warning_amber_rounded, color: ScribePalette.amber, size: 18),
+                  const Icon(
+                Icons.warning_amber_rounded,
+                color: ScribePalette.amber,
+                size: 18,
+              ),
               ],
             ),
             const SizedBox(height: 4),

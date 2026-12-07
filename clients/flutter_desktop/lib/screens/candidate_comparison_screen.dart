@@ -554,7 +554,9 @@ class _CandidateComparisonScreenState extends State<CandidateComparisonScreen> {
     width: double.infinity,
     padding: const EdgeInsets.all(10),
     decoration: BoxDecoration(
-      color: _error == null ? ScribePalette.successSurface : ScribePalette.amberSurface,
+      color: _error == null
+          ? ScribePalette.successSurface
+          : ScribePalette.amberSurface,
       borderRadius: BorderRadius.circular(8),
     ),
     child: SelectableText(_error ?? _notice!),
@@ -585,7 +587,10 @@ class _CandidateComparisonScreenState extends State<CandidateComparisonScreen> {
                   widget.canGenerateCandidates
                       ? '可直接导出原始候选；页眉页脚不会过滤，不能作为已校对成品。'
                       : '一键生成要求所有页面都已有双引擎 OCR 结果；也可以手动加载现有 EPUB。',
-                  style: TextStyle(color: ScribePalette.neutralInk, fontSize: 12),
+                  style: TextStyle(
+              color: ScribePalette.neutralInk,
+              fontSize: ScribeType.caption,
+            ),
                 ),
               ],
             ),
@@ -746,7 +751,9 @@ class _CandidateComparisonScreenState extends State<CandidateComparisonScreen> {
       color: changed ? ScribePalette.amberSurface : ScribePalette.paper,
       borderRadius: BorderRadius.circular(5),
       border: Border.all(
-        color: changed ? ScribePalette.amberSurface : ScribePalette.surfaceMuted,
+        color: changed
+            ? ScribePalette.amberSurface
+            : ScribePalette.surfaceMuted,
       ),
     ),
     child: SelectableText(

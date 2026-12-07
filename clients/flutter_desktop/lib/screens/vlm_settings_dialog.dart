@@ -245,7 +245,10 @@ class _VlmSettingsDialogState extends State<VlmSettingsDialog> {
         padding: EdgeInsets.only(bottom: 8),
         child: Text(
           '未设置变量名；如果服务需要密钥，请填写环境变量名（例如 SCRIBE_VLM_TOKEN）。',
-          style: TextStyle(fontSize: ScribeType.caption, color: ScribePalette.neutralInk),
+          style: TextStyle(
+            fontSize: ScribeType.caption,
+            color: ScribePalette.neutralInk,
+          ),
         ),
       );
     }
@@ -260,7 +263,10 @@ class _VlmSettingsDialogState extends State<VlmSettingsDialog> {
             Expanded(
               child: Text(
                 '已检测到环境变量 $name（值不会显示也不会保存）。',
-                style: TextStyle(fontSize: ScribeType.caption, color: ScribePalette.success),
+                style: TextStyle(
+                  fontSize: ScribeType.caption,
+                  color: ScribePalette.success,
+                ),
               ),
             ),
           ],
@@ -281,7 +287,10 @@ class _VlmSettingsDialogState extends State<VlmSettingsDialog> {
           Expanded(
             child: Text(
               _apiKeyGuidance(name),
-              style: TextStyle(fontSize: ScribeType.caption, color: ScribePalette.amber),
+              style: TextStyle(
+                fontSize: ScribeType.caption,
+                color: ScribePalette.amber,
+              ),
             ),
           ),
         ],
@@ -299,7 +308,10 @@ class _VlmSettingsDialogState extends State<VlmSettingsDialog> {
       Text(
         '测试将发送：${image.isEmpty ? '（未选择图片）' : image} → '
         '${host == null ? '（未填写接口地址）' : host}，模型 ${model.isEmpty ? '（未填写）' : model}。',
-        style: const TextStyle(fontSize: ScribeType.caption, color: ScribePalette.neutralInk),
+        style: const TextStyle(
+          fontSize: ScribeType.caption,
+          color: ScribePalette.neutralInk,
+        ),
       ),
     ];
     if (host != null && _isRemoteHost(host)) {
@@ -417,7 +429,10 @@ class _VlmSettingsDialogState extends State<VlmSettingsDialog> {
               const SizedBox(height: 4),
               const Text(
                 '预检只发送你明确选择的那张图片，不会打开项目数据库，也不会把结果保存为已采纳文本。',
-                style: TextStyle(fontSize: ScribeType.caption, color: ScribePalette.neutralInk),
+                style: TextStyle(
+                  fontSize: ScribeType.caption,
+                  color: ScribePalette.neutralInk,
+                ),
               ),
               const SizedBox(height: 12),
               Row(
