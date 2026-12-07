@@ -633,7 +633,8 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
             if (managed.mineruPresent) 'mineru',
             if (managed.paddlePresent) 'paddleocr',
           ],
-          reusable: report?.candidates.any(
+          reusable:
+              report?.candidates.any(
                 (c) => c.root == managed.modelsRoot && c.reusable,
               ) ??
               false,
@@ -643,9 +644,7 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
           problems: managed.paddleProblems,
           modelBytes: managed.mineruBytes,
         ),
-      ...?report?.candidates.where(
-        (c) => c.root != managed?.modelsRoot,
-      ),
+      ...?report?.candidates.where((c) => c.root != managed?.modelsRoot),
     ];
     return Container(
       key: const ValueKey('model-reuse-card'),
@@ -669,9 +668,7 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
               const SizedBox(width: ScribeSpacing.x2),
               Expanded(
                 child: Text(
-                  reusable != null
-                      ? '已找到可直接复用的模型，无需重新下载'
-                      : '已检测到本机已有模型',
+                  reusable != null ? '已找到可直接复用的模型，无需重新下载' : '已检测到本机已有模型',
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
               ),
@@ -999,10 +996,7 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Text(
-            '最近进度（${_activity.length}）',
-            style: theme.textTheme.titleSmall,
-          ),
+          Text('最近进度（${_activity.length}）', style: theme.textTheme.titleSmall),
           const SizedBox(height: ScribeSpacing.x1),
           for (final activity in _activity.reversed.take(8))
             Padding(
