@@ -1,11 +1,15 @@
 name: Flutter Test Report (temp)
 
-# Temporary: surfaces every failing test in one annotation block, because the
-# standard job only keeps the first exception. Delete once the suite is green.
+# Temporary: the default CI annotation truncates, so only the first failure is
+# ever visible. This job writes every failure to a file and pushes it back to
+# the branch. Delete together with .ci-test-report.txt once green.
 
 on:
   push:
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   report:
@@ -16,6 +20,8 @@ jobs:
         working-directory: clients/flutter_desktop
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: "3.47.7"
@@ -23,54 +29,47 @@ jobs:
           cache: true
       - run: flutter pub get
       - name: Run all tests
-        id: tests
-        continue-on-error: true
         shell: bash
         run: |
           set -o pipefail
-          flutter test --reporter expanded --no-color --timeout 3m 2>&1 | tee full.txt
-      - name: Report every failure
-        if: always()
+          flutter test --reporter expanded --no-color --timeout 3m 2>&1 | tee full.txt || true
+      - name: Build report
         shell: bash
         run: |
           python - <<'PY'
-          import re
           from pathlib import Path
 
-          log = Path("full.txt")
-          if not log.exists():
-              print("::error title=No output::the test run produced no log")
-              raise SystemExit(0)
-          lines = log.read_text(errors="replace").splitlines()
+          lines = Path("full.txt").read_text(errors="replace").splitlines()
+          mark = "[" + "E" + "]"
+          out = ["# Flutter test failure report", ""]
 
-          MARK = "[" + "E" + "]"
-          failing = []
-          for line in lines:
-              if MARK not in line:
-                  continue
-              head, _, tail = line.partition("test/")
-              if not _ or "flutter_desktop/" not in head:
-                  continue
-              name, _, _rest = tail.partition(".dart: ")
-              failing.append(name + ".dart :: " + _rest.replace(MARK, "").strip())
-
-          blocks = []
           for index, line in enumerate(lines):
-              if "EXCEPTION CAUGHT" in line:
-                  snippet = [l.strip()[:300] for l in lines[index:index + 18]]
-                  first = next((l for l in snippet if "was thrown" in l or "Failed assertion" in l or "Timed out" in l), "")
-                  detail = next((l for l in snippet if l.startswith("Expected:")), "")
-                  actual = next((l for l in snippet if l.startswith("Actual:")), "")
-                  where = next((l for l in snippet if "flutter_desktop/test" in l), "")
-                  blocks.append(" | ".join(x for x in [first, detail, actual, where] if x))
+              if mark not in line or ".dart: " not in line:
+                  continue
+              out.append("FAIL " + line.split("test/")[-1])
+              start = index
+              while start > 0 and "EXCEPTION CAUGHT" not in lines[start]:
+                  start -= 1
+              block = [l for l in lines[start:index] if l.strip()]
+              out.extend(block[:40])
+              out.append("")
 
-          payload = ["FAILURES (%d):" % len(failing)] + failing + ["", "DETAIL:"] + blocks
-          message = "%0A".join(p.replace("%", "%25") for p in payload[:60])
-          print("::error title=All failing tests::%s" % message)
+          out.append("## Tail")
+          out.extend([l for l in lines[-40:] if l.strip()])
+          Path(".ci-test-report.txt").write_text("\n".join(out) + "\n")
+          print("\n".join(out[:20]))
           PY
-      - name: Upload log
+      - name: Publish report
         if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: full-test-log
-          path: clients/flutter_desktop/full.txt
+        shell: bash
+        run: |
+          git config user.name "scribeforge-ci-bot"
+          git config user.email "ci-bot@users.noreply.github.com"
+          if git diff --quiet -- .ci-test-report.txt && git ls-files --error-unmatch .ci-test-report.txt >/dev/null 2>&1; then
+            echo "report unchanged"
+            exit 0
+          fi
+          git add .ci-test-report.txt
+          git commit -m "chore(ci): full flutter test report [skip ci]" || exit 0
+          git pull --rebase --autostash origin "$GITHUB_REF_NAME"
+          git push origin "HEAD:$GITHUB_REF_NAME"

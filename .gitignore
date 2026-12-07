@@ -27,3 +27,4 @@ projects/
 *.pdf
 *.epub
 *.docx
+.ci-test-report.txt
