@@ -528,7 +528,11 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
   Widget _modelReuseCard() {
     final managed = _managedModels;
     final report = _discovery;
-    final reusable = report?.bestReusable;
+    // A folder is only worth switching to when it is not the one already in
+    // use; otherwise the headline is just "the models are already here".
+    final reusable = report?.candidates
+        .where((c) => c.reusable && c.root != managed?.modelsRoot)
+        .firstOrNull;
     final hasAnything =
         (managed?.anyPresent ?? false) ||
         (report?.candidates.any((c) => c.paddlePresent || c.mineruPresent) ??
@@ -665,8 +669,7 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
               const SizedBox(width: ScribeSpacing.x2),
               Expanded(
                 child: Text(
-                  reusable != null &&
-                          reusable.root != managed?.modelsRoot
+                  reusable != null
                       ? '已找到可直接复用的模型，无需重新下载'
                       : '已检测到本机已有模型',
                   style: const TextStyle(fontWeight: FontWeight.w600),
@@ -773,6 +776,7 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
           if (_discoveryError != null)
             Text(
               _discoveryError!,
+              key: const ValueKey('model-discovery-error'),
               style: TextStyle(
                 fontSize: ScribeType.caption,
                 color: Theme.of(context).colorScheme.error,
@@ -979,46 +983,37 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
     };
   }
 
+  /// The activity lines are the dialog's audit trail: what was installed, what
+  /// failed, and what the model-reuse switch will do after the dialog closes.
+  /// They stay inline so the most recent steps are readable without a click.
   Widget _activityPanel() {
     final theme = Theme.of(context);
-    return Theme(
-      data: theme.copyWith(dividerColor: Colors.transparent),
-      child: ExpansionTile(
-        key: const ValueKey('setup-activity-tile'),
-        tilePadding: EdgeInsets.zero,
-        childrenPadding: EdgeInsets.zero,
-        initiallyExpanded: _failed,
-        title: Text(
-          '最近进度（${_activity.length}）',
-          style: theme.textTheme.titleSmall,
-        ),
-        subtitle: Text('每一步的详细记录', style: theme.textTheme.bodySmall),
+    return Container(
+      key: const ValueKey('setup-activity-panel'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(ScribeSpacing.x3),
+      decoration: BoxDecoration(
+        color: ScribePalette.surfaceMuted,
+        borderRadius: BorderRadius.circular(ScribeRadii.control),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(ScribeSpacing.x3),
-            decoration: BoxDecoration(
-              color: ScribePalette.surfaceMuted,
-              borderRadius: BorderRadius.circular(ScribeRadii.control),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                for (final activity in _activity.reversed.take(8))
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 2),
-                    child: Text(activity, style: theme.textTheme.bodySmall),
-                  ),
-              ],
-            ),
+          Text(
+            '最近进度（${_activity.length}）',
+            style: theme.textTheme.titleSmall,
           ),
+          const SizedBox(height: ScribeSpacing.x1),
+          for (final activity in _activity.reversed.take(8))
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: Text(activity, style: theme.textTheme.bodySmall),
+            ),
         ],
       ),
     );
   }
 
-  /// Core engines are always visible with their state and their own repair
-  /// action: "which engine is broken" must never hide behind a disclosure.
   Widget _engineSection() {
     return Column(
       key: const ValueKey('core-engines'),
