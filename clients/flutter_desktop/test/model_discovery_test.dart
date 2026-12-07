@@ -4,6 +4,7 @@ import 'package:scribeforge_desktop/models/model_discovery.dart';
 import 'package:scribeforge_desktop/models/runtime_status.dart';
 import 'package:scribeforge_desktop/models/setup_journey.dart';
 import 'package:scribeforge_desktop/screens/runtime_setup_dialog.dart';
+import 'package:scribeforge_desktop/widgets/workspace_components.dart';
 
 const String _reusableReport = '''
 {
@@ -255,7 +256,7 @@ void main() {
   });
 
   group('setup dialog model reuse', () {
-    Future<void> showDialog(
+    Future<void> showSetupDialog(
       WidgetTester tester, {
       required String statusJson,
       ModelDiscoveryRunner? discover,
@@ -299,7 +300,7 @@ void main() {
     testWidgets('detected models are labelled as no-download-needed', (
       tester,
     ) async {
-      await showDialog(tester, statusJson: _statusWithModels);
+      await showSetupDialog(tester, statusJson: _statusWithModels);
 
       expect(find.byKey(const ValueKey('model-reuse-card')), findsOneWidget);
       expect(find.textContaining('已检测到本机已有模型'), findsOneWidget);
@@ -313,7 +314,7 @@ void main() {
       tester,
     ) async {
       var reusedRoot = '';
-      await showDialog(
+      await showSetupDialog(
         tester,
         statusJson: _statusWithUnverifiedPaddle,
         discover: () async =>
@@ -342,7 +343,7 @@ void main() {
     testWidgets('an unverified layout explains that nothing is reusable yet', (
       tester,
     ) async {
-      await showDialog(
+      await showSetupDialog(
         tester,
         statusJson: _statusWithModels,
         discover: () async => ModelDiscoveryReport.fromJsonText(_partialReport),
@@ -360,7 +361,7 @@ void main() {
     testWidgets('reusable folders are also reachable without a host action', (
       tester,
     ) async {
-      await showDialog(
+      await showSetupDialog(
         tester,
         statusJson: _statusWithUnverifiedPaddle,
         discover: () async =>
@@ -383,7 +384,7 @@ void main() {
     testWidgets('a discovery failure is reported, never hidden', (
       tester,
     ) async {
-      await showDialog(
+      await showSetupDialog(
         tester,
         statusJson: _statusWithUnverifiedPaddle,
         discover: () async => throw StateError('scan failed'),
@@ -404,7 +405,7 @@ void main() {
     testWidgets('discovery is not offered for old CLI status without models', (
       tester,
     ) async {
-      await showDialog(
+      await showSetupDialog(
         tester,
         statusJson: '''
 {

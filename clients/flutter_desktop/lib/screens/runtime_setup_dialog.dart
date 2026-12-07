@@ -529,7 +529,6 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
     final managed = _managedModels;
     final report = _discovery;
     final reusable = report?.bestReusable;
-    final downloaded = managed?.downloadedBackends ?? const <String>[];
     final hasAnything =
         (managed?.anyPresent ?? false) ||
         (report?.candidates.any((c) => c.paddlePresent || c.mineruPresent) ??
@@ -921,7 +920,10 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
                 ? '磁盘空间不足，无法开始'
                 : _attempted
                 ? '重试配置'
-                : _journey[setupStepEngines].state == ScribeStepState.done
+                : _journey
+                          .firstWhere((step) => step.id == setupStepEngines)
+                          .state ==
+                      ScribeStepState.done
                 ? '开始安装全部后端（仅补齐缺少部分）'
                 : '开始安装全部后端',
           ),
