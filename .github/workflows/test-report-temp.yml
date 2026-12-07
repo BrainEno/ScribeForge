@@ -5,7 +5,6 @@ name: Flutter Test Report (temp)
 
 on:
   push:
-    branches: [main]
   workflow_dispatch:
 
 jobs:
