@@ -448,9 +448,7 @@ extension _WorkspaceProcessing on _UnifiedWorkspaceState {
     );
     if (exitCode != 0) {
       final detail = diagnostics.toString().trim();
-      throw StateError(
-        detail.isNotEmpty ? detail : '查找本地模型失败（退出码 $exitCode）。',
-      );
+      throw StateError(detail.isNotEmpty ? detail : '查找本地模型失败（退出码 $exitCode）。');
     }
     return ModelDiscoveryReport.fromJsonText(output);
   }

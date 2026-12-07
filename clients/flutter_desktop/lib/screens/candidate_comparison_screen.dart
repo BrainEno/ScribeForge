@@ -588,9 +588,9 @@ class _CandidateComparisonScreenState extends State<CandidateComparisonScreen> {
                       ? '可直接导出原始候选；页眉页脚不会过滤，不能作为已校对成品。'
                       : '一键生成要求所有页面都已有双引擎 OCR 结果；也可以手动加载现有 EPUB。',
                   style: TextStyle(
-              color: ScribePalette.neutralInk,
-              fontSize: ScribeType.caption,
-            ),
+                    color: ScribePalette.neutralInk,
+                    fontSize: ScribeType.caption,
+                  ),
                 ),
               ],
             ),

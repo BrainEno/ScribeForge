@@ -429,10 +429,8 @@ class ScribeStatusPill extends StatelessWidget {
             const SizedBox(width: ScribeSpacing.x1),
             Text(
               label,
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                color: foreground,
-                fontWeight: FontWeight.w600,
-              ),
+              style: Theme.of(context).textTheme.labelSmall
+                  ?.copyWith(color: foreground, fontWeight: FontWeight.w600),
             ),
           ],
         ),
@@ -585,11 +583,7 @@ class ScribeStepList extends StatelessWidget {
 /// First-run copy must be concrete: people hesitate to click "download"
 /// without knowing the location, the size, and whether their system changes.
 class ScribeTrustFooter extends StatelessWidget {
-  const ScribeTrustFooter({
-    super.key,
-    required this.points,
-    this.trailing,
-  });
+  const ScribeTrustFooter({super.key, required this.points, this.trailing});
 
   final List<String> points;
   final Widget? trailing;

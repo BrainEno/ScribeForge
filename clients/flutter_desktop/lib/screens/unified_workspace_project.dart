@@ -527,10 +527,10 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
                 ),
                 if (!_projectSourceMatches)
                   const Icon(
-                Icons.warning_amber_rounded,
-                color: ScribePalette.amber,
-                size: 18,
-              ),
+                    Icons.warning_amber_rounded,
+                    color: ScribePalette.amber,
+                    size: 18,
+                  ),
               ],
             ),
             const SizedBox(height: 4),

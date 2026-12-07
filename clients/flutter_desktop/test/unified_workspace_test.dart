@@ -227,10 +227,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('运行环境与模型位置'), findsOneWidget);
     expect(find.text('检查目录'), findsOneWidget);
-    expect(
-      find.textContaining('先检查、再配置、最后切换'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('先检查、再配置、最后切换'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

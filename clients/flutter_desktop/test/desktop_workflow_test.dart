@@ -1317,8 +1317,7 @@ class _FakeCliExecutor implements ScribeForgeCliExecutor {
                 'paddleocr': <String, Object?>{
                   'present': true,
                   'verified': true,
-                  'path':
-                      '/tmp/scribeforge-runtime/models/paddleocr/verified',
+                  'path': '/tmp/scribeforge-runtime/models/paddleocr/verified',
                   'bytes': 15461882,
                   'problems': <String>[],
                 },

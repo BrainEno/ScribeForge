@@ -619,9 +619,7 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
                     : const Icon(Icons.search, size: 18),
-                label: Text(
-                  _discoveringModels ? '正在查找…' : '查找本机已有模型',
-                ),
+                label: Text(_discoveringModels ? '正在查找…' : '查找本机已有模型'),
               ),
             ],
           ),
@@ -808,9 +806,7 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
                 trailing: IconButton(
                   icon: const Icon(Icons.edit),
                   tooltip: '手动指定命令行工具',
-                  onPressed: _busy || _cliProbing
-                      ? null
-                      : _editCliExecutable,
+                  onPressed: _busy || _cliProbing ? null : _editCliExecutable,
                 ),
               ),
               const Divider(),

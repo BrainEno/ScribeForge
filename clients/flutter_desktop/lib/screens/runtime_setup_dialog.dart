@@ -9,12 +9,11 @@ import '../models/setup_journey.dart';
 import '../theme/scribe_theme.dart';
 import '../widgets/workspace_components.dart';
 
-typedef RuntimeSetupRunner =
-    Future<int> Function({
-      required String? backend,
-      required void Function(RuntimeSetupMessage message) onMessage,
-      required void Function(String diagnostic) onDiagnostic,
-    });
+typedef RuntimeSetupRunner = Future<int> Function({
+  required String? backend,
+  required void Function(RuntimeSetupMessage message) onMessage,
+  required void Function(String diagnostic) onDiagnostic,
+});
 
 typedef RuntimeSetupCancel = Future<void> Function();
 
@@ -190,8 +189,7 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
         if (message.state == 'ready') {
           _stateOverrides[backend] = 'ready';
           _failedSteps.remove(backend);
-        } else if (message.state == 'failed' ||
-            message.state == 'cancelled') {
+        } else if (message.state == 'failed' || message.state == 'cancelled') {
           _stateOverrides[backend] = message.state!;
           _failedSteps[backend] = _qualifiedStep(message);
           _failed = message.state == 'failed';
@@ -614,9 +612,7 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
           label: 'PaddleOCR 模型已在本机',
           kind: ScribeStatusKind.success,
         ),
-      if (managed != null &&
-          managed.paddlePresent &&
-          !managed.paddleVerified)
+      if (managed != null && managed.paddlePresent && !managed.paddleVerified)
         const ScribeStatusPill(
           label: 'PaddleOCR 模型未通过校验',
           kind: ScribeStatusKind.warning,
@@ -645,9 +641,7 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
               const SizedBox(width: ScribeSpacing.x2),
               Expanded(
                 child: Text(
-                  reusable != null
-                      ? '已找到可直接复用的模型，无需重新下载'
-                      : '已检测到本机已有模型',
+                  reusable != null ? '已找到可直接复用的模型，无需重新下载' : '已检测到本机已有模型',
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
               ),
@@ -673,10 +667,7 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
           if (managed != null && managed.paddleProblems.isNotEmpty) ...<Widget>[
             const SizedBox(height: ScribeSpacing.x1),
             for (final problem in managed.paddleProblems.take(2))
-              Text(
-                '· $problem',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
+              Text('· $problem', style: Theme.of(context).textTheme.bodySmall),
             Text(
               '安装时会重新下载并校验 PaddleOCR 模型。',
               style: Theme.of(context).textTheme.bodySmall,
@@ -959,7 +950,10 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
         tilePadding: EdgeInsets.zero,
         childrenPadding: EdgeInsets.zero,
         initiallyExpanded: _failed,
-        title: Text('最近进度（${_activity.length}）', style: theme.textTheme.titleSmall),
+        title: Text(
+          '最近进度（${_activity.length}）',
+          style: theme.textTheme.titleSmall,
+        ),
         subtitle: Text('每一步的详细记录', style: theme.textTheme.bodySmall),
         children: <Widget>[
           Container(
@@ -993,10 +987,7 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
         tilePadding: EdgeInsets.zero,
         childrenPadding: EdgeInsets.zero,
         initiallyExpanded: _failed,
-        title: Text(
-          '引擎状态与单独修复',
-          style: Theme.of(context).textTheme.titleSmall,
-        ),
+        title: Text('引擎状态与单独修复', style: Theme.of(context).textTheme.titleSmall),
         subtitle: Text(
           '每个引擎可单独重装或修复；硬件：${_hardwareSummary()}',
           style: Theme.of(context).textTheme.bodySmall,
@@ -1127,9 +1118,7 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ],
-          ] else if (_running &&
-              isTarget &&
-              state == 'installing') ...<Widget>[
+          ] else if (_running && isTarget && state == 'installing') ...<Widget>[
             const SizedBox(height: ScribeSpacing.x1),
             Text(
               _activeBackend == backend ? '正在准备该后端…' : '等待开始',

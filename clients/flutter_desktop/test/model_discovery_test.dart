@@ -176,16 +176,19 @@ void main() {
       expect(models.mineruBytes, 4294967296);
     });
 
-    test('unverified Paddle models are reported as a problem, not as ready', () {
-      final status = RuntimeStatusSnapshot.fromJsonText(
-        _statusWithUnverifiedPaddle,
-      );
-      final models = status.models!;
-      expect(models.allCoreModelsPresent, isFalse);
-      expect(models.downloaded('mineru'), isTrue);
-      expect(models.downloaded('paddleocr'), isFalse);
-      expect(models.paddleProblems.single, contains('哈希校验'));
-    });
+    test(
+      'unverified Paddle models are reported as a problem, not as ready',
+      () {
+        final status = RuntimeStatusSnapshot.fromJsonText(
+          _statusWithUnverifiedPaddle,
+        );
+        final models = status.models!;
+        expect(models.allCoreModelsPresent, isFalse);
+        expect(models.downloaded('mineru'), isTrue);
+        expect(models.downloaded('paddleocr'), isFalse);
+        expect(models.paddleProblems.single, contains('哈希校验'));
+      },
+    );
   });
 
   group('setup journey', () {
@@ -205,23 +208,28 @@ void main() {
       ]);
       // The runtime-status snapshot reports the backends missing, so a
       // finished-but-not-ready run must not mark everything done.
-      expect(steps.every((step) => step.state == ScribeStepState.pending),
-          isTrue);
+      expect(
+        steps.every((step) => step.state == ScribeStepState.pending),
+        isTrue,
+      );
     });
 
-    test('download progress marks finished steps done and the rest pending', () {
-      final steps = buildSetupSteps(
-        status: null,
-        downloading: true,
-        finished: false,
-        failed: false,
-        activeStepId: setupStepModels,
-      );
-      expect(steps[0].state, ScribeStepState.done);
-      expect(steps[1].state, ScribeStepState.done);
-      expect(steps[2].state, ScribeStepState.active);
-      expect(steps[3].state, ScribeStepState.pending);
-    });
+    test(
+      'download progress marks finished steps done and the rest pending',
+      () {
+        final steps = buildSetupSteps(
+          status: null,
+          downloading: true,
+          finished: false,
+          failed: false,
+          activeStepId: setupStepModels,
+        );
+        expect(steps[0].state, ScribeStepState.done);
+        expect(steps[1].state, ScribeStepState.done);
+        expect(steps[2].state, ScribeStepState.active);
+        expect(steps[3].state, ScribeStepState.pending);
+      },
+    );
 
     test('a failure pins the failing step instead of lying about progress', () {
       final steps = buildSetupSteps(
@@ -269,12 +277,11 @@ void main() {
                     runtimeStatus: RuntimeStatusSnapshot.fromJsonText(
                       statusJson,
                     ),
-                    runSetup:
-                        ({
-                          required backend,
-                          required onMessage,
-                          required onDiagnostic,
-                        }) async => 0,
+                    runSetup: ({
+                      required backend,
+                      required onMessage,
+                      required onDiagnostic,
+                    }) async => 0,
                     discoverModels: discover,
                     onUseExistingModels: onReuse,
                   ),
@@ -309,17 +316,15 @@ void main() {
       await showDialog(
         tester,
         statusJson: _statusWithUnverifiedPaddle,
-        discover: () async => ModelDiscoveryReport.fromJsonText(_reusableReport),
+        discover: () async =>
+            ModelDiscoveryReport.fromJsonText(_reusableReport),
         onReuse: (root) async => reusedRoot = root,
       );
 
       await tester.tap(find.byKey(const ValueKey('model-discovery-rerun')));
       await tester.pumpAndSettle();
       expect(find.textContaining('已找到可直接复用的模型'), findsOneWidget);
-      expect(
-        find.textContaining('Hugging Face 缓存'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('Hugging Face 缓存'), findsOneWidget);
 
       await tester.tap(
         find.byKey(
@@ -347,10 +352,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('model-discovery-rerun')));
       await tester.pumpAndSettle();
 
-      expect(
-        find.textContaining('这些位置还不能直接复用'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('这些位置还不能直接复用'), findsOneWidget);
       expect(find.textContaining('未通过哈希校验'), findsWidgets);
       expect(tester.takeException(), isNull);
     });
@@ -361,16 +363,14 @@ void main() {
       await showDialog(
         tester,
         statusJson: _statusWithUnverifiedPaddle,
-        discover: () async => ModelDiscoveryReport.fromJsonText(_reusableReport),
+        discover: () async =>
+            ModelDiscoveryReport.fromJsonText(_reusableReport),
       );
 
       await tester.tap(find.byKey(const ValueKey('model-discovery-rerun')));
       await tester.pumpAndSettle();
 
-      expect(
-        find.textContaining('设置 → 本地模型 → 复用已有模型目录'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('设置 → 本地模型 → 复用已有模型目录'), findsOneWidget);
       expect(
         find.byKey(
           const ValueKey('use-models-/data/ScribeForge/runtime/models'),
