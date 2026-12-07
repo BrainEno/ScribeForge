@@ -535,7 +535,7 @@ void main() {
       harness.cli.calls.where((arguments) => arguments.first == 'setup'),
       hasLength(1),
     );
-    expect(find.text('配置完成'), findsOneWidget);
+    expect(find.text('配置完成，可以开始处理书籍了'), findsOneWidget);
   });
 
   testWidgets(
