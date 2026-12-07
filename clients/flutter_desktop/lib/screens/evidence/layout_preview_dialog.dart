@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../../services/figure_confirmation_service.dart';
 import '../../services/layout_preview_service.dart';
+import '../../theme/scribe_theme.dart';
 
 /// Inspection plus the separate human confirmation step for an inline figure.
 class LayoutPreviewDialog extends StatefulWidget {
@@ -345,14 +346,14 @@ class LayoutRegionPainter extends CustomPainter {
     canvas.drawRect(
       rectangle,
       Paint()
-        ..color = Colors.black
+        ..color = ScribePalette.imageBackdrop
         ..style = PaintingStyle.stroke
         ..strokeWidth = 4,
     );
     canvas.drawRect(
       rectangle,
       Paint()
-        ..color = Colors.redAccent
+        ..color = ScribePalette.selectionOutline
         ..style = PaintingStyle.stroke
         ..strokeWidth = 2,
     );

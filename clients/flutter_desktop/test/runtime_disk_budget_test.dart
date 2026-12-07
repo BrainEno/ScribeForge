@@ -108,6 +108,13 @@ class _FakeExecutor implements ScribeForgeCliExecutor {
       onOutput('{"freed_bytes": 2147483648, "removed": [], "kept": []}');
       return 0;
     }
+    if (arguments.first == 'runtime-discover-models') {
+      onOutput(
+        '{"schema_version":1,"type":"model-discovery","searched_roots":[],'
+        '"candidates":[],"skipped":[]}',
+      );
+      return 0;
+    }
     onError('Unexpected fake command: ${arguments.first}');
     return 2;
   }
@@ -331,7 +338,7 @@ void main() {
     await tester.tap(find.descendant(of: rail, matching: find.text('设置')));
     await tester.pumpAndSettle();
 
-    final cleanTile = find.text('清理运行时临时文件');
+    final cleanTile = find.text('清理临时文件（保留模型与缓存）');
     await tester.ensureVisible(cleanTile);
     await tester.pumpAndSettle();
     await tester.tap(cleanTile);

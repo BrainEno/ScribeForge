@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../models/processing_report.dart';
 import '../services/processing_report_loader.dart';
+import '../theme/scribe_theme.dart';
 
 /// Bottom sheet that renders the schema-v1 processing report for the current
 /// project (issue #219): total measured time, bottleneck stage, per-engine
@@ -165,7 +166,7 @@ class _ProcessingReportSheetState extends State<ProcessingReportSheet> {
                   padding: EdgeInsets.symmetric(horizontal: 20),
                   child: Text(
                     '处理正在进行中；为避免展示过期数据，报告将在处理完成后刷新。',
-                    style: TextStyle(color: Colors.orange, fontSize: 12),
+                    style: TextStyle(color: ScribePalette.amber, fontSize: 12),
                   ),
                 ),
               if (_notice != null)
@@ -174,8 +175,8 @@ class _ProcessingReportSheetState extends State<ProcessingReportSheet> {
                   child: Text(
                     _notice!,
                     style: TextStyle(
-                      color: Colors.green.shade700,
-                      fontSize: 12,
+                      color: ScribePalette.success,
+                      fontSize: ScribeType.caption,
                     ),
                   ),
                 ),
@@ -248,7 +249,7 @@ class _ProcessingReportSheetState extends State<ProcessingReportSheet> {
     controller: controller,
     padding: const EdgeInsets.all(20),
     children: <Widget>[
-      Icon(Icons.error_outline, color: Colors.red.shade400, size: 40),
+      Icon(Icons.error_outline, color: ScribePalette.amber, size: 40),
       const SizedBox(height: 8),
       Text(_error!, style: const TextStyle(fontSize: 13)),
       const SizedBox(height: 12),
@@ -354,7 +355,7 @@ class _ProcessingReportSheetState extends State<ProcessingReportSheet> {
           children: <Widget>[
             Text(
               label,
-              style: TextStyle(color: Colors.grey.shade600, fontSize: 12),
+              style: TextStyle(color: ScribePalette.neutralInk, fontSize: 12),
             ),
             const SizedBox(height: 4),
             Text(
@@ -365,7 +366,7 @@ class _ProcessingReportSheetState extends State<ProcessingReportSheet> {
               const SizedBox(height: 4),
               Text(
                 subtitle,
-                style: TextStyle(color: Colors.grey.shade600, fontSize: 11),
+                style: TextStyle(color: ScribePalette.neutralInk, fontSize: 11),
               ),
             ],
           ],
@@ -439,15 +440,15 @@ class _ProcessingReportSheetState extends State<ProcessingReportSheet> {
           const SizedBox(height: 2),
           LinearProgressIndicator(
             value: maxCount > 0 ? bucket.count / maxCount : 0,
-            backgroundColor: Colors.red.shade50,
-            color: Colors.red.shade300,
+            backgroundColor: ScribePalette.amberSurface,
+            color: ScribePalette.amber,
           ),
           const SizedBox(height: 6),
         ],
         if (report.riskReasons.isNotEmpty)
           Text(
             '风险原因：${report.riskReasons.entries.map((entry) => '${entry.key} ×${entry.value}').join('，')}',
-            style: TextStyle(color: Colors.grey.shade700, fontSize: 11),
+            style: TextStyle(color: ScribePalette.neutralInk, fontSize: 11),
           ),
       ],
     );
@@ -480,7 +481,7 @@ class _ProcessingReportSheetState extends State<ProcessingReportSheet> {
       4: FixedColumnWidth(80),
       5: FixedColumnWidth(110),
     },
-    border: TableBorder.all(color: Colors.grey.shade300, width: 0.5),
+    border: TableBorder.all(color: ScribePalette.border, width: 0.5),
     children: <TableRow>[
       TableRow(
         children: <Widget>[

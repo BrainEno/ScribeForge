@@ -341,8 +341,13 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
   }
 
   Widget _buildLibraryPage() {
+    final onboarding = _firstRunOnboarding();
     return ScribePageBody(
       children: <Widget>[
+        if (onboarding != null) ...<Widget>[
+          onboarding,
+          const SizedBox(height: ScribeSpacing.x4),
+        ],
         const ScribePageHeader(
           icon: Icons.auto_stories_outlined,
           title: '已导入的书籍',
@@ -409,6 +414,87 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
     );
   }
 
+  /// Three first-run states, in order: the backend could not start, the OCR
+  /// runtime is missing, or the machine has no book yet. A new user should
+  /// always see exactly one obvious next action on the home page.
+  Widget? _firstRunOnboarding() {
+    if (_settingsLoading || !_runtimeChecked) return null;
+    if (_projectStatus != null || _pdfPath != null) return null;
+    final backendReady = _backendConnected;
+    final runtimeReady = _ocrRuntimeReady;
+    final models = _runtimeStatus?.models;
+    final String title;
+    final String message;
+    final NextStepAction action;
+    if (!backendReady) {
+      title = '处理核心未连接';
+      message = '完整桌面安装包会自带处理核心。请检查安装是否完整，或到「设置」手动指定命令行工具。';
+      action = NextStepAction.configureBackend;
+    } else if (!runtimeReady) {
+      title = '第一次使用？三步就能开始';
+      message =
+          '① 下载并配置一次 OCR 环境（仅首次） ② 导入扫描书 ③ 复核疑点后导出 EPUB。'
+          '${models?.allCoreModelsPresent == true ? '已检测到本机模型，配置时会直接复用，无需重复下载。' : '配置向导会先检查磁盘空间，并自动复用已下载过的模型。'}';
+      action = NextStepAction.initEnvironment;
+    } else {
+      title = '环境已就绪，导入第一本书开始';
+      message = '支持扫描 PDF、JPG、PNG。处理可以在任何时刻中断，进度与人工决策都会保留。';
+      action = NextStepAction.importBook;
+    }
+    return Container(
+      key: const ValueKey('first-run-onboarding'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(ScribeSpacing.x5),
+      decoration: BoxDecoration(
+        color: ScribePalette.mist,
+        borderRadius: BorderRadius.circular(ScribeRadii.panel),
+        border: Border.all(color: ScribePalette.forest.withValues(alpha: 0.18)),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final narrow = constraints.maxWidth < 620;
+          final heading = Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(title, style: Theme.of(context).textTheme.titleLarge),
+              const SizedBox(height: ScribeSpacing.x1),
+              Text(message, style: Theme.of(context).textTheme.bodyMedium),
+            ],
+          );
+          final button = FilledButton.icon(
+            key: const ValueKey('first-run-action'),
+            onPressed: _busy || _backendBusy || (_runtimeLoading && runtimeReady)
+                ? null
+                : () => unawaited(_runNextStepAction(action)),
+            icon: Icon(switch (action) {
+              NextStepAction.configureBackend => Icons.settings_outlined,
+              NextStepAction.initEnvironment => Icons.download,
+              _ => Icons.library_add_outlined,
+            }),
+            label: Text(action.buttonLabel),
+          );
+          return narrow
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    heading,
+                    const SizedBox(height: ScribeSpacing.x3),
+                    button,
+                  ],
+                )
+              : Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: <Widget>[
+                    Expanded(child: heading),
+                    const SizedBox(width: ScribeSpacing.x5),
+                    button,
+                  ],
+                );
+        },
+      ),
+    );
+  }
+
   String _stageLabel(String stage) => switch (stage) {
     'import' => '导入页面',
     'preprocess' => '图像预处理',
@@ -439,13 +525,13 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
                   ),
                 ),
                 if (!_projectSourceMatches)
-                  const Icon(Icons.warning, color: Colors.amber, size: 18),
+                  const Icon(Icons.warning_amber_rounded, color: ScribePalette.amber, size: 18),
               ],
             ),
             const SizedBox(height: 4),
             Text(
               status.sourceUri,
-              style: TextStyle(color: Colors.grey.shade600, fontSize: 12),
+              style: TextStyle(color: ScribePalette.neutralInk, fontSize: 12),
             ),
             const SizedBox(height: 12),
             LinearProgressIndicator(value: status.ocrProgress),
@@ -467,7 +553,7 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
               const SizedBox(height: 6),
               Text(
                 '项目页数与原书不一致；请恢复备份或重新导入，暂不能导出全书。',
-                style: TextStyle(color: Colors.orange.shade800, fontSize: 12),
+                style: TextStyle(color: ScribePalette.amber, fontSize: 12),
               ),
             ],
             if (status.importState == 'succeeded' &&
@@ -475,7 +561,7 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
               const SizedBox(height: 6),
               Text(
                 '原书总页数未知；请用原文件继续处理以核实页数。',
-                style: TextStyle(color: Colors.orange.shade800, fontSize: 12),
+                style: TextStyle(color: ScribePalette.amber, fontSize: 12),
               ),
             ],
             if (status.importState != 'succeeded') ...[
@@ -486,7 +572,7 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
                           ? '原书总页数未知；已导入页数不能证明全书已导入。'
                           : '导入任务记录缺失；请恢复备份或重新导入原书。')
                     : '源文件导入尚未完成（${status.importState}）；请继续处理，暂不能导出全书。',
-                style: TextStyle(color: Colors.orange.shade800, fontSize: 12),
+                style: TextStyle(color: ScribePalette.amber, fontSize: 12),
               ),
             ],
             const SizedBox(height: 8),
@@ -507,7 +593,7 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
                 '${status.currentJob!.pageIndex == null ? '' : ' · 第 ${status.currentJob!.pageIndex! + 1} 页'}',
                 style: TextStyle(
                   color: Theme.of(context).colorScheme.primary,
-                  fontSize: 12,
+                  fontSize: ScribeType.caption,
                 ),
               ),
             ],
@@ -521,7 +607,7 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
               const SizedBox(height: 8),
               Text(
                 _projectSourceMismatchMessage!,
-                style: TextStyle(color: Colors.amber.shade800, fontSize: 12),
+                style: TextStyle(color: ScribePalette.amber, fontSize: 12),
               ),
               TextButton.icon(
                 onPressed: _busy ? null : _relinkSource,
@@ -548,7 +634,7 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
                   padding: const EdgeInsets.only(top: 2),
                   child: Text(
                     failed.description,
-                    style: TextStyle(color: Colors.red.shade700, fontSize: 11),
+                    style: TextStyle(color: ScribePalette.amber, fontSize: 11),
                   ),
                 ),
               ),

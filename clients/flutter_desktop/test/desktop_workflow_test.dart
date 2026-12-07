@@ -38,6 +38,7 @@ void main() {
     List<Map<String, Object?>>? reviewItems,
     bool holdProcess = false,
     bool runtimeReady = true,
+    bool modelWeightsReady = false,
     Object? runtimeError,
     String processError = 'simulated fatal processing failure',
     PythonLocator? pythonLocator,
@@ -77,6 +78,7 @@ void main() {
           reviewItems ?? <Map<String, Object?>>[_reviewItem(0, '鸦', '雅')],
       holdProcess: holdProcess,
       runtimeReady: runtimeReady,
+      modelWeightsReady: modelWeightsReady,
       runtimeError: runtimeError,
       processError: processError,
     );
@@ -163,10 +165,19 @@ void main() {
         description: 'the setup wizard finishes',
       );
       await tester.tap(find.text('返回工作台'));
+      // A successful setup ends with a direct import offer, not a hint in the
+      // queue: the client must not send a new user back to the settings page.
       await pumpUntil(
         tester,
-        () => find.text('去导入').evaluate().isNotEmpty,
-        description: 'the initialized workbench offers import',
+        () => find.text('环境已就绪').evaluate().isNotEmpty,
+        description: 'the post-setup import offer',
+      );
+      expect(find.text('去导入书籍'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('import-after-setup')));
+      await pumpUntil(
+        tester,
+        () => find.text('开始处理').evaluate().isNotEmpty,
+        description: 'import hands off to processing',
       );
       expect(
         harness.cli.calls.where((args) => args.first == 'setup'),
@@ -175,12 +186,6 @@ void main() {
       expect(
         harness.cli.calls.where((args) => args.first == 'process'),
         isEmpty,
-      );
-      await tester.tap(next);
-      await pumpUntil(
-        tester,
-        () => find.text('开始处理').evaluate().isNotEmpty,
-        description: 'import hands off to processing',
       );
       expect(find.textContaining('Sample.pdf'), findsWidgets);
       await tester.tap(find.text('开始处理'));
@@ -907,6 +912,34 @@ void main() {
     );
   });
 
+  testWidgets(
+    'models already on disk turn the wizard into a no-download setup',
+    (tester) async {
+      final harness = await createHarness(
+        tester,
+        runtimeReady: false,
+        modelWeightsReady: true,
+      );
+      await tester.tap(find.byKey(const ValueKey('next-step-action')));
+      await pumpUntil(
+        tester,
+        () => find.text('开始安装全部后端').evaluate().isNotEmpty,
+        description: 'setup confirmation',
+      );
+
+      // The journey says it up front, before anything is downloaded.
+      expect(find.textContaining('已检测到本机已有模型，将直接复用'), findsOneWidget);
+      expect(find.byKey(const ValueKey('model-reuse-card')), findsOneWidget);
+      expect(find.text('MinerU 模型已在本机'), findsOneWidget);
+      expect(find.text('PaddleOCR 模型已在本机'), findsOneWidget);
+      // The disk budget still applies to dependencies, but the user is not
+      // asked to download weights they already have.
+      expect(find.textContaining('不会再次下载'), findsWidgets);
+      expect(harness.cli.calls.where((args) => args.first == 'setup'), isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('the next-step banner walks review then export after import', (
     tester,
   ) async {
@@ -1201,6 +1234,7 @@ class _FakeCliExecutor implements ScribeForgeCliExecutor {
     required this.runtimeReady,
     required this.runtimeError,
     required this.processError,
+    this.modelWeightsReady = false,
   }) : _processResults = Queue<int>.from(processResults),
        _exportResults = Queue<int>.from(exportResults),
        _holdNextProcess = holdProcess;
@@ -1212,6 +1246,10 @@ class _FakeCliExecutor implements ScribeForgeCliExecutor {
   final Queue<int> _exportResults;
   final List<Map<String, Object?>> reviewItems;
   bool runtimeReady;
+
+  /// Weights already on disk while the environments are still missing: the
+  /// state a user lands in when they decline a second download.
+  bool modelWeightsReady;
   final Object? runtimeError;
   final String processError;
   bool _holdNextProcess;
@@ -1246,6 +1284,10 @@ class _FakeCliExecutor implements ScribeForgeCliExecutor {
       case 'runtime-status':
         final error = runtimeError;
         if (error != null) throw error;
+        // Mirrors the real command: the `models` block only appears when the
+        // runtime has a managed model directory, so the UI's reuse logic sees
+        // the same shape as production.
+        final modelsPresent = runtimeReady || modelWeightsReady;
         onOutput(
           jsonEncode(<String, Object?>{
             'schema_version': 1,
@@ -1263,6 +1305,43 @@ class _FakeCliExecutor implements ScribeForgeCliExecutor {
                   'environment_exists': runtimeReady,
                 },
             },
+            if (modelsPresent)
+              'models': <String, Object?>{
+                'models_root': '/tmp/scribeforge-runtime/models',
+                'models_root_exists': true,
+                'mineru': <String, Object?>{
+                  'present': true,
+                  'path': '/tmp/scribeforge-runtime/models/mineru',
+                  'bytes': 4294967296,
+                },
+                'paddleocr': <String, Object?>{
+                  'present': true,
+                  'verified': true,
+                  'path':
+                      '/tmp/scribeforge-runtime/models/paddleocr/verified',
+                  'bytes': 15461882,
+                  'problems': <String>[],
+                },
+                'huggingface_cache': <String, Object?>{
+                  'present': false,
+                  'path': null,
+                  'repositories': <String>[],
+                },
+                'downloaded_backends': modelsPresent
+                    ? <String>['mineru', 'paddleocr']
+                    : <String>[],
+              },
+          }),
+        );
+        return 0;
+      case 'runtime-discover-models':
+        onOutput(
+          jsonEncode(<String, Object?>{
+            'schema_version': 1,
+            'type': 'model-discovery',
+            'searched_roots': <String>['/tmp/scribeforge-runtime'],
+            'candidates': <Object?>[],
+            'skipped': <Object?>[],
           }),
         );
         return 0;
@@ -1276,6 +1355,7 @@ class _FakeCliExecutor implements ScribeForgeCliExecutor {
         return 1;
       case 'setup':
         runtimeReady = true;
+        modelWeightsReady = true;
         onOutput(
           '{"schema_version":1,"type":"result","action":"install",'
           '"success":true,"message":null,"backends":{'

@@ -111,7 +111,7 @@ class ReviewEvidenceCard extends StatelessWidget {
               errorBuilder: (context, error, stackTrace) => Container(
                 height: 90,
                 alignment: Alignment.center,
-                color: Colors.black12,
+                color: ScribePalette.imagePlaceholder,
                 child: const Text('无法载入图像；文字证据仍可复核。'),
               ),
             ),
@@ -211,7 +211,7 @@ class ReviewEvidenceCard extends StatelessWidget {
                     child: Text(
                       '${item.projectTitle} · 项目 ${item.projectId}',
                       style: TextStyle(
-                        color: Colors.grey.shade600,
+                        color: ScribePalette.neutralInk,
                         fontSize: 11,
                       ),
                     ),
@@ -254,8 +254,8 @@ class ReviewEvidenceCard extends StatelessWidget {
                       child: Text(
                         '视觉模型标记为不确定；请勿将其视为自动结论。',
                         style: TextStyle(
-                          color: Colors.orange.shade800,
-                          fontSize: 12,
+                          color: ScribePalette.amber,
+                          fontSize: ScribeType.caption,
                         ),
                       ),
                     ),

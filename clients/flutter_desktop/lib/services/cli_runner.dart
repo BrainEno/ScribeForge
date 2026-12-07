@@ -58,6 +58,18 @@ class ScribeForgeCli {
     '--cancelable',
   ];
 
+  /// Finds OCR models that are already downloaded on this machine.
+  /// Read-only; the client can show them before any download starts.
+  static List<String> discoverModelsArguments({String? runtimeRoot}) =>
+      <String>[
+        'runtime-discover-models',
+        if (runtimeRoot != null && runtimeRoot.trim().isNotEmpty) ...<String>[
+          '--runtime-root',
+          runtimeRoot.trim(),
+        ],
+        '--json',
+      ];
+
   static List<String> setupArguments({String? runtimeRoot, String? backend}) =>
       <String>[
         'setup',

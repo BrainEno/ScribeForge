@@ -580,6 +580,43 @@ def build_parser() -> argparse.ArgumentParser:
         "--json", action="store_true", help="Emit a stable JSON cleanup report."
     )
 
+    discover = subparsers.add_parser(
+        "runtime-discover-models",
+        help=(
+            "Find OCR models that are already downloaded on this machine so a "
+            "fresh install can reuse them instead of downloading again."
+        ),
+    )
+    discover.add_argument(
+        "--runtime-root",
+        type=Path,
+        default=None,
+        help="Runtime directory to inspect first (default: the per-user ScribeForge runtime).",
+    )
+    discover.add_argument(
+        "--search-root",
+        type=Path,
+        action="append",
+        default=[],
+        help="Extra directory to scan (repeatable). Read-only, bounded depth.",
+    )
+    discover.add_argument(
+        "--no-default-roots",
+        action="store_true",
+        help="Only scan --runtime-root and --search-root, not per-user application folders.",
+    )
+    discover.add_argument(
+        "--max-depth",
+        type=int,
+        default=3,
+        help="How many directory levels to descend below each search root (default: 3).",
+    )
+    discover.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit a stable schema-v1 JSON report (used by the desktop client).",
+    )
+
     vlm_check = subparsers.add_parser(
         "vlm-check",
         help="Test a configured VLM endpoint with an explicit image without writing project data.",
@@ -1374,6 +1411,8 @@ def _dispatch(
         return _runtime_status(args, out)
     if args.command == "runtime-clean":
         return _runtime_clean(args, out)
+    if args.command == "runtime-discover-models":
+        return _runtime_discover_models(args, out)
     if args.command == "vlm-check":
         return _vlm_check(args, out)
     if args.command == "status":
@@ -3948,6 +3987,12 @@ def _runtime_status(args: argparse.Namespace, out: TextIO) -> int:
     )
     models_path = model_location or layout.models_dir
 
+    # Model reuse: report which locked models are already on disk so the client
+    # can label a reinstall as "skip download" instead of blind waiting.
+    from scribeforge.runtime.discovery import managed_model_status
+
+    models_report = managed_model_status(models_path)
+
     paths = {
         "models": str(models_path),
         "models_exists": models_path.is_dir(),
@@ -3973,6 +4018,7 @@ def _runtime_status(args: argparse.Namespace, out: TextIO) -> int:
         "paths": paths,
         "backends": backends,
         "disk": disk,
+        "models": models_report,
     }
 
     if args.json:
@@ -3998,6 +4044,14 @@ def _runtime_status(args: argparse.Namespace, out: TextIO) -> int:
         from scribeforge.runtime.sizes import format_bytes
 
         print(f"Models: {paths['models']}", file=out)
+        downloaded = models_report["downloaded_backends"]
+        if isinstance(downloaded, list) and downloaded:
+            print(
+                "Downloaded models: "
+                + ", ".join(str(name) for name in downloaded)
+                + " (setup reuses these instead of downloading again)",
+                file=out,
+            )
         print(f"Cache: {paths['cache']}", file=out)
         print(
             f"Disk: free {format_bytes(int(disk['free_bytes']))} / "
@@ -4010,6 +4064,46 @@ def _runtime_status(args: argparse.Namespace, out: TextIO) -> int:
             file=out,
         )
         print(f"Advice: {disk['advice']}", file=out)
+    return EXIT_OK
+
+
+def _runtime_discover_models(args: argparse.Namespace, out: TextIO) -> int:
+    """Report already-downloaded OCR models without changing anything on disk."""
+
+    from scribeforge.runtime.discovery import candidate_lines, discover_models
+
+    root = args.runtime_root if args.runtime_root is not None else default_runtime_root()
+    try:
+        report = discover_models(
+            runtime_root=root,
+            search_roots=tuple(args.search_root),
+            include_default_roots=not args.no_default_roots,
+            max_depth=args.max_depth,
+        )
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_FATAL
+    payload = report.as_dict()
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=True), file=out)
+        return EXIT_OK
+    candidates = report.candidates
+    if not candidates:
+        print("No downloaded OCR models were found in the scanned locations.", file=out)
+        for path in report.searched_roots:
+            print(f"  scanned: {path}", file=out)
+        return EXIT_OK
+    reusable = [c for c in candidates if c.reusable]
+    if reusable:
+        print(
+            f"Found {len(reusable)} reusable model location(s); "
+            "install setup can skip the model download:",
+            file=out,
+        )
+    else:
+        print("Found model files that cannot be reused yet:", file=out)
+    for line in candidate_lines(candidates):
+        print(line, file=out)
     return EXIT_OK
 
 

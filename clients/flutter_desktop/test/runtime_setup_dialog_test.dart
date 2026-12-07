@@ -41,6 +41,15 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  /// The dialog body is a 600 px scroll area, so a control may be built but
+  /// outside the viewport; scroll it in before tapping.
+  Future<void> tapVisible(WidgetTester tester, Finder finder) async {
+    await tester.ensureVisible(finder);
+    await tester.pumpAndSettle();
+    await tester.tap(finder);
+    await tester.pumpAndSettle();
+  }
+
   testWidgets('shows per-step progress and successful backend states', (
     tester,
   ) async {
@@ -80,14 +89,18 @@ void main() {
     );
 
     expect(find.text('首次 OCR 运行时配置'), findsOneWidget);
-    expect(find.text('MinerU'), findsOneWidget);
-    expect(find.text('PaddleOCR'), findsOneWidget);
+    // Engine details stay collapsed until asked for; the journey is what the
+    // first screen shows.
+    expect(find.text('MinerU'), findsNothing);
     await tester.tap(find.text('开始安装全部后端'));
     await tester.pumpAndSettle();
 
-    expect(find.text('配置完成'), findsOneWidget);
+    // The wizard reports through the journey, the banner, and the engine list
+    // (which auto-expands after a run) — never through a bare toast.
+    expect(find.textContaining('配置完成'), findsWidgets);
+    await tapVisible(tester, find.text('引擎状态与单独修复'));
     expect(find.text('就绪'), findsNWidgets(2));
-    expect(find.text('只修复 MinerU'), findsOneWidget);
+    expect(find.text('重新安装 MinerU'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -119,7 +132,7 @@ void main() {
     );
 
     expect(calls, 1);
-    expect(find.text('配置完成'), findsOneWidget);
+    expect(find.text('配置完成，可以开始处理书籍了'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -150,13 +163,14 @@ void main() {
       },
     );
 
-    await tester.tap(find.text('只修复 PaddleOCR'));
-    await tester.pumpAndSettle();
+    await tapVisible(tester, find.text('引擎状态与单独修复'));
+    await tapVisible(tester, find.text('只修复 PaddleOCR'));
 
     expect(repairedBackend, 'paddleocr');
     expect(find.textContaining('失败步骤：下载模型'), findsOneWidget);
     expect(find.text('network unavailable'), findsOneWidget);
     expect(find.text('配置未完成'), findsOneWidget);
+    expect(find.textContaining('配置未完成：network unavailable'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -201,7 +215,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('重试配置'), findsOneWidget);
-    expect(find.text('已取消'), findsOneWidget);
+    await tapVisible(tester, find.text('引擎状态与单独修复'));
+    expect(find.text('已取消'), findsWidgets);
     expect(find.text('取消配置'), findsNothing);
     expect(tester.takeException(), isNull);
   });
@@ -276,20 +291,21 @@ void main() {
     await tester.tap(find.text('打开配置'));
     await tester.pumpAndSettle();
 
-    // Core engines render as top-level cards; optional ones are collapsed
-    // inside the advanced section (#215).
+    // Engine details (core and optional, #215) stay collapsed behind the
+    // support panel so the first-run journey is not a wall of state.
+    expect(find.text('引擎状态与单独修复'), findsOneWidget);
+    expect(find.text('MinerU'), findsNothing);
+    await tapVisible(tester, find.text('引擎状态与单独修复'));
     expect(find.text('MinerU'), findsOneWidget);
     expect(find.text('PaddleOCR'), findsOneWidget);
     expect(find.text('高级 / 实验性引擎（可选）'), findsOneWidget);
     expect(find.text('PaddleOCR-VL'), findsNothing);
-    await tester.tap(find.text('高级 / 实验性引擎（可选）'));
-    await tester.pumpAndSettle();
+    await tapVisible(tester, find.text('高级 / 实验性引擎（可选）'));
     expect(find.text('PaddleOCR-VL'), findsOneWidget);
     expect(find.text('Surya'), findsOneWidget);
 
     // Installing one optional engine passes only that backend to setup.
-    await tester.tap(find.text('安装 PaddleOCR-VL'));
-    await tester.pumpAndSettle();
+    await tapVisible(tester, find.text('安装 PaddleOCR-VL'));
     expect(installedBackend, 'paddleocr-vl');
     expect(tester.takeException(), isNull);
   });
@@ -418,14 +434,10 @@ void main() {
     );
     await tester.tap(find.text('打开配置'));
     await tester.pumpAndSettle();
-    // Expand the advanced section and install the optional engine.
-    await tester.tap(find.text('高级 / 实验性引擎（可选）'));
-    await tester.pumpAndSettle();
-    final installButton = find.text('安装 Surya');
-    await tester.ensureVisible(installButton);
-    await tester.pumpAndSettle();
-    await tester.tap(installButton);
-    await tester.pumpAndSettle();
+    // Expand the engine panel, then the advanced section, and install.
+    await tapVisible(tester, find.text('引擎状态与单独修复'));
+    await tapVisible(tester, find.text('高级 / 实验性引擎（可选）'));
+    await tapVisible(tester, find.text('安装 Surya'));
     expect(find.textContaining('Surya：完成'), findsWidgets);
     expect(find.textContaining('预估下载 3.0 GB'), findsWidgets);
     expect(tester.takeException(), isNull);

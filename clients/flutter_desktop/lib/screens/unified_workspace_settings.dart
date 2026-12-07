@@ -359,9 +359,9 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
                 key: const ValueKey('disk-budget-line'),
                 style: TextStyle(
                   color: _diskInsufficient
-                      ? Colors.red.shade700
+                      ? ScribePalette.amber
                       : ScribePalette.mutedInk,
-                  fontSize: 12,
+                  fontSize: ScribeType.caption,
                 ),
               ),
             ],
@@ -370,7 +370,16 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
               Text(
                 _diskAdvice,
                 key: const ValueKey('disk-insufficient-advice'),
-                style: TextStyle(color: Colors.red.shade700, fontSize: 12),
+                style: TextStyle(color: ScribePalette.amber, fontSize: 12),
+              ),
+            ],
+            if (_runtimeStatus?.models?.allCoreModelsPresent == true &&
+                !_ocrRuntimeReady) ...<Widget>[
+              const SizedBox(height: ScribeSpacing.x2),
+              const ScribeStatusPill(
+                label: '模型已在本机，配置时将跳过下载',
+                kind: ScribeStatusKind.success,
+                icon: Icons.inventory_2_outlined,
               ),
             ],
             const SizedBox(height: ScribeSpacing.x3),
@@ -407,14 +416,21 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
     );
   }
 
-  Future<void> _openRuntimeLocations() async {
-    if (_busy || _runtimeLoading || _runtimeCleaning) return;
+  Future<void> _openRuntimeLocations({String modelsRoot = ''}) async {
+    if (_busy || _runtimeLoading || _runtimeCleaning) {
+      // Never swallow the request: say why the dialog did not open.
+      _updateWorkspace(() {
+        _notice = '正在检查环境，稍候即可切换模型目录；也可以点「刷新状态」重试。';
+      });
+      return;
+    }
     final before = _runtimeLocations;
     final changed = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (context) => RuntimeLocationDialog(
         preferences: before,
+        initialModelsRoot: modelsRoot,
         activeRuntimeRoot: _runtimeStatus?.runtimeRoot,
         filePicker: _filePicker,
         service: RuntimeLocationService(_rawCliExecutor, _cliExecutable),
@@ -441,6 +457,31 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
     });
   }
 
+  /// Hands a discovered model directory to the existing, validated location
+  /// dialog. That dialog runs `runtime-location-check` and, on confirm,
+  /// `setup` against the candidate before activating it, so "reuse these
+  /// models" can never point the app at a directory the CLI would reject.
+  Future<void> _useDiscoveredModelLocation(ModelCandidate candidate) async {
+    if (_busy || _runtimeLoading) return;
+    final before = _runtimeLocations;
+    _updateWorkspace(() {
+      _notice =
+          '即将复用本地模型：${candidate.root}。请确认后由环境检查与配置完成切换'
+          '（不会删除或改写原模型目录）。';
+      _discoveryReport = null;
+    });
+    if (before.active.usesExistingModels &&
+        before.active.modelsRoot != candidate.root) {
+      _updateWorkspace(() {
+        _error =
+            '当前已在复用另一个模型目录：${before.active.modelsRoot}。'
+            '如需更换，请先在同一位置设置中改回默认，再切换新的模型目录。';
+      });
+      return;
+    }
+    await _openRuntimeLocations(modelsRoot: candidate.root);
+  }
+
   Widget _buildRuntimeLocationTile() {
     final locations = _runtimeLocations;
     final active = locations.active;
@@ -448,16 +489,189 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
       key: const ValueKey('runtime-location-settings'),
       leading: const Icon(Icons.folder_copy_outlined),
       title: const Text('运行环境与模型位置'),
-      subtitle: Text(
-        active.isDefault
-            ? '当前使用默认位置。空间不足时可选另一块磁盘，或复用已有模型。'
-            : '运行目录：${active.runtimeRoot.isEmpty ? "系统默认" : active.runtimeRoot}\n'
-                  '模型目录：${active.usesExistingModels ? active.modelsRoot : "由运行环境管理"}',
-      ),
+      subtitle: Text(_runtimeLocationSubtitle(active)),
       trailing: const Icon(Icons.chevron_right),
       onTap: _busy || _runtimeLoading || _runtimeCleaning
           ? null
           : _openRuntimeLocations,
+    );
+  }
+
+  String _runtimeLocationSubtitle(RuntimeLocation active) {
+    if (active.isDefault) {
+      return '当前使用默认位置。空间不足时可选另一块磁盘；已下载过的模型可以自动复用。';
+    }
+    return '运行目录：${active.runtimeRoot.isEmpty ? "系统默认" : active.runtimeRoot}\n'
+        '模型目录：${active.usesExistingModels ? active.modelsRoot : "由运行环境管理"}';
+  }
+
+  /// One-click "find models I already downloaded" from the settings page.
+  Future<void> _findExistingModels() async {
+    if (_busy || _discoveringModels) return;
+    _updateWorkspace(() {
+      _discoveringModels = true;
+      _discoveryReport = null;
+      _error = null;
+    });
+    try {
+      final report = await _discoverExistingModels();
+      if (!mounted) return;
+      _updateWorkspace(() {
+        _discoveringModels = false;
+        _discoveryReport = report;
+        _notice = report.candidates.isEmpty
+            ? '没有在本机找到已下载的 OCR 模型；首次安装会正常下载。'
+            : report.hasReusable
+            ? '找到可复用的本地模型，可在下方一键切换，之后安装不会重复下载。'
+            : '找到部分模型文件，但还不能直接复用；安装时会尽量复用已下载的缓存。';
+      });
+    } on Object catch (error) {
+      if (!mounted) return;
+      _updateWorkspace(() {
+        _discoveringModels = false;
+        _error = '查找本地模型失败：$error';
+      });
+    }
+  }
+
+  Future<void> _useDiscoveredModels(ModelCandidate candidate) =>
+      _useDiscoveredModelLocation(candidate);
+
+  /// Models currently on disk for the active runtime (may be null on old CLI).
+  Widget _modelPresenceSummary() {
+    final models = _runtimeStatus?.models;
+    if (models == null) return const SizedBox.shrink();
+    final downloaded = models.downloadedBackends;
+    return Container(
+      key: const ValueKey('model-presence-summary'),
+      width: double.infinity,
+      margin: const EdgeInsets.only(top: ScribeSpacing.x2),
+      padding: const EdgeInsets.all(ScribeSpacing.x3),
+      decoration: BoxDecoration(
+        color: downloaded.isEmpty
+            ? ScribePalette.surfaceRaised
+            : ScribePalette.successSurface,
+        borderRadius: BorderRadius.circular(ScribeRadii.card),
+        border: Border.all(
+          color: downloaded.isEmpty
+              ? ScribePalette.border
+              : ScribePalette.success.withValues(alpha: 0.3),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(
+                downloaded.isEmpty
+                    ? Icons.cloud_download_outlined
+                    : Icons.inventory_2_outlined,
+                size: 18,
+                color: downloaded.isEmpty
+                    ? ScribePalette.mutedInk
+                    : ScribePalette.success,
+              ),
+              const SizedBox(width: ScribeSpacing.x2),
+              Expanded(
+                child: Text(
+                  downloaded.isEmpty
+                      ? '本机尚无 OCR 模型，首次安装需要下载'
+                      : '已检测到本机模型：${models.downloadedLabel}',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: ScribeSpacing.x1),
+          Text(
+            downloaded.isEmpty
+                ? '模型下载完成后会保留在本机；以后重新安装会直接复用，不会重复下载。'
+                : '重新初始化或修复时，这些模型会被直接复用，无需再次下载。',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          if (models.mineruPresent && models.mineruBytes > 0)
+            Text(
+              'MinerU 模型占用 ${formatBytes(models.mineruBytes)}'
+              '${models.paddleVerified ? '；PaddleOCR 模型已通过完整性校验' : '；PaddleOCR 模型待校验'}',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          if (models.paddlePresent && !models.paddleVerified)
+            for (final problem in models.paddleProblems.take(2))
+              Text(
+                '· $problem',
+                key: const ValueKey('model-presence-problem'),
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+          Wrap(
+            spacing: ScribeSpacing.x2,
+            runSpacing: ScribeSpacing.x1,
+            children: <Widget>[
+              OutlinedButton.icon(
+                key: const ValueKey('find-existing-models-button'),
+                onPressed: _busy || _discoveringModels || _runtimeLoading
+                    ? null
+                    : _findExistingModels,
+                icon: _discoveringModels
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.search, size: 18),
+                label: Text(
+                  _discoveringModels ? '正在查找…' : '查找本机已有模型',
+                ),
+              ),
+            ],
+          ),
+          if (_discoveryReport != null) ...<Widget>[
+            const SizedBox(height: ScribeSpacing.x1),
+            for (final candidate in _discoveryReport!.candidates.take(4))
+              Padding(
+                padding: const EdgeInsets.only(top: ScribeSpacing.x1),
+                child: Row(
+                  children: <Widget>[
+                    Icon(
+                      candidate.reusable
+                          ? Icons.check_circle_outline
+                          : Icons.folder_open,
+                      size: 16,
+                      color: candidate.reusable
+                          ? ScribePalette.success
+                          : ScribePalette.mutedInk,
+                    ),
+                    const SizedBox(width: ScribeSpacing.x2),
+                    Expanded(
+                      child: Text(
+                        '${candidate.root}'
+                        '${candidate.backendLabel.isEmpty ? '' : '（${candidate.backendLabel}）'}',
+                        style: Theme.of(context).textTheme.bodySmall,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (candidate.reusable)
+                      TextButton(
+                        key: ValueKey('settings-use-models-${candidate.root}'),
+                        onPressed: _busy
+                            ? null
+                            : () => _useDiscoveredModels(candidate),
+                        child: const Text('复用它'),
+                      ),
+                  ],
+                ),
+              ),
+            if (_discoveryReport!.candidates.isEmpty)
+              Text(
+                '没有找到已下载的模型。若模型在其它磁盘，请用「复用已有模型目录」手动指定；'
+                '安装器只会下载缺少的部分。',
+                key: const ValueKey('model-discovery-empty'),
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+          ],
+        ],
+      ),
     );
   }
 
@@ -477,116 +691,213 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
         _buildInitializationCard(),
         const SizedBox(height: ScribeSpacing.x3),
         ScribeSectionCard(
-          icon: Icons.fact_check_outlined,
-          title: '检测结果与下载说明',
-          child: _buildEnvironmentDetails(),
+          icon: Icons.inventory_2_outlined,
+          title: '本地模型',
+          description: '已下载的模型会被自动复用；换机器时可指向旧模型目录，避免重复下载。',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              _modelPresenceSummary(),
+              const SizedBox(height: ScribeSpacing.x2),
+              _buildRuntimeLocationTile(),
+              const SizedBox(height: ScribeSpacing.x2),
+              Wrap(
+                spacing: ScribeSpacing.x2,
+                runSpacing: ScribeSpacing.x2,
+                children: <Widget>[
+                  OutlinedButton.icon(
+                    key: const ValueKey('settings-repair-runtime'),
+                    onPressed: _runtimeLoading ? null : _openRuntimeSetup,
+                    icon: const Icon(Icons.build_outlined, size: 18),
+                    label: const Text('检查或修复引擎'),
+                  ),
+                  OutlinedButton.icon(
+                    key: const ValueKey('settings-reuse-models'),
+                    onPressed: _busy || _runtimeLoading
+                        ? null
+                        : () => _openRuntimeLocations(),
+                    icon: const Icon(Icons.folder_copy_outlined, size: 18),
+                    label: const Text('复用已有模型目录'),
+                  ),
+                  OutlinedButton.icon(
+                    key: const ValueKey('settings-runtime-health-quick'),
+                    onPressed:
+                        _backendConnected &&
+                            !_runtimeLoading &&
+                            !_busy &&
+                            _runtimeStatus != null
+                        ? _openRuntimeHealthCheck
+                        : null,
+                    icon: const Icon(Icons.fact_check_outlined, size: 18),
+                    label: const Text('示例识别自检'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _runtimeLoading
+                        ? null
+                        : () => unawaited(_refreshRuntimeStatus()),
+                    icon: const Icon(Icons.refresh, size: 18),
+                    label: const Text('刷新状态'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: ScribeSpacing.x3),
+        ScribeSectionCard(
+          icon: Icons.monitor_heart_outlined,
+          title: '检测结果与存储',
+          description: '只读的环境诊断；展开可见硬件、目录与单引擎状态。',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              _buildEnvironmentDetails(),
+              const SizedBox(height: ScribeSpacing.x2),
+              Wrap(
+                spacing: ScribeSpacing.x2,
+                runSpacing: ScribeSpacing.x2,
+                children: <Widget>[
+                  TextButton.icon(
+                    key: const ValueKey('settings-runtime-clean'),
+                    onPressed: _runtimeLoading || _runtimeCleaning
+                        ? null
+                        : _cleanRuntimeArtifacts,
+                    icon: _runtimeCleaning
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.delete_sweep_outlined, size: 18),
+                    label: const Text('清理临时文件（保留模型与缓存）'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: ScribeSpacing.x3),
+        ScribeSectionCard(
+          icon: Icons.tune_outlined,
+          title: '复核与高级配置',
+          description: '视觉模型复核默认关闭；命令行工具仅供开发者手动指定。',
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('视觉模型复核'),
+                subtitle: Text(
+                  _vlmSettings.enabled
+                      ? '已启用：处理时会按配置发送复核裁切图。'
+                      : '默认关闭；未明确启用时不会发送复核裁切图。',
+                ),
+                trailing: TextButton(
+                  onPressed: _busy ? null : _openVlmSettings,
+                  child: const Text('配置 VLM 复核'),
+                ),
+              ),
+              const Divider(),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('命令行工具'),
+                subtitle: Text(
+                  '$_cliExecutable\n来源：$_backendOriginLabel'
+                  '${_cliProbeMessage == null ? '' : '\n$_cliProbeMessage '}',
+                ),
+                trailing: IconButton(
+                  icon: const Icon(Icons.edit),
+                  tooltip: '手动指定命令行工具',
+                  onPressed: _busy || _cliProbing
+                      ? null
+                      : _editCliExecutable,
+                ),
+              ),
+              const Divider(),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('运行时配置 (setup)'),
+                subtitle: const Text('查看后端、阶段与步骤进度，或修复单个后端'),
+                trailing: _runtimeLoading
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.play_arrow),
+                onTap: _runtimeLoading ? null : _openRuntimeSetup,
+              ),
+            ],
+          ),
         ),
         const SizedBox(height: ScribeSpacing.x3),
         _buildBackendEnvironmentCard(),
-        const SizedBox(height: ScribeSpacing.x3),
-        ListTile(
-          title: const Text('命令行工具'),
+        if (_runtimeStatus != null) ...<Widget>[
+          const SizedBox(height: ScribeSpacing.x3),
+          _buildRuntimeStatusDetailsCard(),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildRuntimeStatusDetailsCard() {
+    final status = _runtimeStatus!;
+    return ScribeSectionCard(
+      icon: Icons.dns_outlined,
+      title: '运行时状态（只读）',
+      description: '用于排查问题；普通使用无需修改这里。',
+      child: Theme(
+        data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+        child: ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          childrenPadding: EdgeInsets.zero,
+          title: const Text('展开详细状态'),
           subtitle: Text(
-            '$_cliExecutable\n来源：$_backendOriginLabel'
-            '${_cliProbeMessage == null ? '' : '\n$_cliProbeMessage '}',
+            '根目录：${status.runtimeRoot}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
           ),
-          trailing: IconButton(
-            icon: const Icon(Icons.edit),
-            onPressed: _busy || _cliProbing ? null : _editCliExecutable,
-          ),
-        ),
-        ListTile(
-          title: const Text('视觉模型复核'),
-          subtitle: Text(
-            _vlmSettings.enabled
-                ? '已启用：处理时会按配置发送复核裁切图。'
-                : '默认关闭；未明确启用时不会发送复核裁切图。',
-          ),
-          trailing: TextButton(
-            onPressed: _busy ? null : _openVlmSettings,
-            child: const Text('配置 VLM 复核'),
-          ),
-        ),
-        const Divider(),
-        ListTile(
-          title: const Text('运行时配置 (setup)'),
-          subtitle: const Text('查看后端、阶段与步骤进度，或修复单个后端'),
-          trailing: _runtimeLoading
-              ? const SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Icon(Icons.play_arrow),
-          onTap: _runtimeLoading ? null : _openRuntimeSetup,
-        ),
-        _buildRuntimeLocationTile(),
-        if (_runtimeStatus != null) ...[
-          const Divider(),
-          const Text('运行时状态', style: TextStyle(fontWeight: FontWeight.w600)),
-          const SizedBox(height: ScribeSpacing.x2),
-          Text('根目录：${_runtimeStatus!.runtimeRoot}'),
-          Text('存在：${_runtimeStatus!.runtimeRootExists}'),
-          Text('uv 可用：${_runtimeStatus!.uvAvailable}'),
-          if (_runtimeStatus!.disk != null) ...[
-            const SizedBox(height: ScribeSpacing.x1),
-            Text(
-              '磁盘：${_runtimeStatus!.disk!.path} 剩余 '
-              '${formatBytes(_runtimeStatus!.disk!.freeBytes)} / 共 '
-              '${formatBytes(_runtimeStatus!.disk!.totalBytes)}'
-              '（首跑预估需要 ${formatBytes(_runtimeStatus!.disk!.requiredBytes)}）',
-              key: const ValueKey('runtime-disk-line'),
-              style: TextStyle(
-                fontSize: 12,
-                color: _runtimeStatus!.disk!.sufficient
-                    ? ScribePalette.mutedInk
-                    : Colors.red.shade700,
+          children: <Widget>[
+            Text('存在：${status.runtimeRootExists}'),
+            Text('uv 可用：${status.uvAvailable}'),
+            if (status.disk != null)
+              Text(
+                '磁盘：${status.disk!.path} 剩余 '
+                '${formatBytes(status.disk!.freeBytes)} / 共 '
+                '${formatBytes(status.disk!.totalBytes)}'
+                '（首跑预估需要 ${formatBytes(status.disk!.requiredBytes)}）',
+                key: const ValueKey('runtime-disk-line'),
+                style: TextStyle(
+                  fontSize: ScribeType.caption,
+                  color: status.disk!.sufficient
+                      ? ScribePalette.mutedInk
+                      : Theme.of(context).colorScheme.error,
+                ),
+              ),
+            const SizedBox(height: ScribeSpacing.x2),
+            Text('后端：', style: const TextStyle(fontWeight: FontWeight.w600)),
+            ...status.backends.entries.map(
+              (entry) => Padding(
+                padding: const EdgeInsets.only(
+                  left: ScribeSpacing.x4,
+                  top: ScribeSpacing.x1,
+                ),
+                child: Text(
+                  '${_backendDisplayLabel(entry.key)}: ${_backendStateLabel(entry.value)} '
+                  '${entry.value.environmentExists ? '' : '(环境未安装)'}'
+                  '${entry.value.optional ? ' · 可选引擎' : ''}'
+                  '${_backendEstimateSuffix(entry.value)}',
+                  key: ValueKey('runtime-backend-${entry.key}'),
+                  style: const TextStyle(
+                    fontSize: ScribeType.caption,
+                    color: ScribePalette.mutedInk,
+                  ),
+                ),
               ),
             ),
           ],
-          const SizedBox(height: ScribeSpacing.x2),
-          Text('后端：', style: const TextStyle(fontWeight: FontWeight.w600)),
-          ..._runtimeStatus!.backends.entries.map(
-            (entry) => Padding(
-              padding: EdgeInsets.only(
-                left: ScribeSpacing.x4,
-                top: ScribeSpacing.x1,
-              ),
-              child: Text(
-                '${_backendDisplayLabel(entry.key)}: ${_backendStateLabel(entry.value)} '
-                '${entry.value.environmentExists ? '' : '(环境未安装)'}'
-                '${entry.value.optional ? ' · 可选引擎' : ''}'
-                '${_backendEstimateSuffix(entry.value)}',
-                key: ValueKey('runtime-backend-${entry.key}'),
-                style: TextStyle(fontSize: 12, color: ScribePalette.mutedInk),
-              ),
-            ),
-          ),
-        ],
-        const Divider(),
-        ListTile(
-          title: const Text('刷新运行时状态'),
-          trailing: const Icon(Icons.refresh),
-          onTap: () {
-            _refreshRuntimeStatus();
-          },
         ),
-        // Issue #214: actionable cleanup when the disk preflight is short.
-        ListTile(
-          title: const Text('清理运行时临时文件'),
-          subtitle: const Text('删除未完成的临时环境目录；模型与缓存默认保留'),
-          trailing: _runtimeCleaning
-              ? const SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Icon(Icons.delete_sweep_outlined),
-          onTap: _runtimeLoading || _runtimeCleaning
-              ? null
-              : _cleanRuntimeArtifacts,
-        ),
-      ],
+      ),
     );
   }
 
@@ -870,7 +1181,7 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
                   Text(
                     corruption.message,
                     style: TextStyle(
-                      color: Colors.amber.shade900,
+                      color: ScribePalette.amber,
                       fontSize: 13,
                     ),
                   ),
@@ -879,7 +1190,7 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
                     '${corruption.backedUp ? '备份文件' : '原文件'}：${corruption.backupPath}',
                     style: TextStyle(
                       color: ScribePalette.mutedInk,
-                      fontSize: 12,
+                      fontSize: ScribeType.caption,
                     ),
                   ),
                 ],

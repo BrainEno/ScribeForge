@@ -144,6 +144,17 @@ def _integrity_problem(asset: ModelAsset, root: Path) -> str | None:
     return None
 
 
+def model_integrity_problem(asset: ModelAsset, root: Path) -> str | None:
+    """Public, read-only integrity check for a downloaded model snapshot.
+
+    Returns a human-readable problem description, or ``None`` when every
+    required file and the locked weight digest match. Used by runtime model
+    discovery so an existing download can be trusted before it is reused.
+    """
+
+    return _integrity_problem(asset, root)
+
+
 def verify_paddle_model(asset: ModelAsset, root: Path) -> None:
     """Raise unless every required file and the locked weight digest matches."""
 

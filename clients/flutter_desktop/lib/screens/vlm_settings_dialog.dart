@@ -8,6 +8,7 @@ import '../services/cli_executor.dart';
 import '../services/cli_runner.dart';
 import '../services/desktop_file_picker.dart';
 import '../services/settings_store.dart';
+import '../theme/scribe_theme.dart';
 
 /// A tiny built-in sample crop (1×1 PNG) so users can run the connectivity
 /// probe without hunting for a local image file first (issue #217).
@@ -244,7 +245,7 @@ class _VlmSettingsDialogState extends State<VlmSettingsDialog> {
         padding: EdgeInsets.only(bottom: 8),
         child: Text(
           '未设置变量名；如果服务需要密钥，请填写环境变量名（例如 SCRIBE_VLM_TOKEN）。',
-          style: TextStyle(fontSize: 12, color: Color(0xFF68766F)),
+          style: TextStyle(fontSize: ScribeType.caption, color: ScribePalette.neutralInk),
         ),
       );
     }
@@ -254,12 +255,12 @@ class _VlmSettingsDialogState extends State<VlmSettingsDialog> {
         padding: const EdgeInsets.only(bottom: 8),
         child: Row(
           children: <Widget>[
-            Icon(Icons.check_circle, color: Colors.green.shade700, size: 16),
+            Icon(Icons.check_circle, color: ScribePalette.success, size: 16),
             const SizedBox(width: 6),
             Expanded(
               child: Text(
                 '已检测到环境变量 $name（值不会显示也不会保存）。',
-                style: TextStyle(fontSize: 12, color: Colors.green.shade800),
+                style: TextStyle(fontSize: ScribeType.caption, color: ScribePalette.success),
               ),
             ),
           ],
@@ -273,14 +274,14 @@ class _VlmSettingsDialogState extends State<VlmSettingsDialog> {
         children: <Widget>[
           Icon(
             Icons.warning_amber_rounded,
-            color: Colors.amber.shade800,
+            color: ScribePalette.amber,
             size: 16,
           ),
           const SizedBox(width: 6),
           Expanded(
             child: Text(
               _apiKeyGuidance(name),
-              style: TextStyle(fontSize: 12, color: Colors.amber.shade900),
+              style: TextStyle(fontSize: ScribeType.caption, color: ScribePalette.amber),
             ),
           ),
         ],
@@ -298,7 +299,7 @@ class _VlmSettingsDialogState extends State<VlmSettingsDialog> {
       Text(
         '测试将发送：${image.isEmpty ? '（未选择图片）' : image} → '
         '${host == null ? '（未填写接口地址）' : host}，模型 ${model.isEmpty ? '（未填写）' : model}。',
-        style: const TextStyle(fontSize: 12, color: Color(0xFF68766F)),
+        style: const TextStyle(fontSize: ScribeType.caption, color: ScribePalette.neutralInk),
       ),
     ];
     if (host != null && _isRemoteHost(host)) {
@@ -416,7 +417,7 @@ class _VlmSettingsDialogState extends State<VlmSettingsDialog> {
               const SizedBox(height: 4),
               const Text(
                 '预检只发送你明确选择的那张图片，不会打开项目数据库，也不会把结果保存为已采纳文本。',
-                style: TextStyle(fontSize: 12, color: Color(0xFF68766F)),
+                style: TextStyle(fontSize: ScribeType.caption, color: ScribePalette.neutralInk),
               ),
               const SizedBox(height: 12),
               Row(
@@ -478,8 +479,8 @@ class _VlmSettingsDialogState extends State<VlmSettingsDialog> {
                   constraints: const BoxConstraints(maxHeight: 150),
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFF7F9F8),
-                    border: Border.all(color: const Color(0xFFE2E7E4)),
+                    color: ScribePalette.surfaceRaised,
+                    border: Border.all(color: ScribePalette.border),
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: SingleChildScrollView(

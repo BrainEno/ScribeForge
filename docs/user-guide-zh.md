@@ -62,23 +62,52 @@ scribeforge --help
 
 请在**仓库根目录**执行 Python 安装命令，不要在 clients\flutter_desktop 中执行。
 
-## 4. 首次配置 OCR 运行环境
+## 4. 环境与模型（首次配置 / Environment and models）
 
-执行：
+**普通用户不需要执行任何命令。** 打开 Flutter 桌面端后，首次使用会看到 **下载并配置**；向导分四步完成：
+
+1. **检查本机** — 显示 GPU、内存、运行目录和磁盘预算（预估值，不是实测）。空间不足时会直接说明还差多少，并阻止开始。
+2. **准备 OCR 引擎** — 安装私有的 Python 3.12 环境、MinerU 与 PaddleOCR。不会改动系统 Python，也不会安装到书籍项目目录。
+3. **准备 OCR 模型** — 自动检测本机已有模型：同一运行目录里已下载的模型会标记为“将直接复用”；如果模型在别处（例如上一块磁盘或旧机器），点 **查找本机已有模型**，向导会扫描常见位置并校验完整性，可一键 **使用这些模型**，之后不再重复下载。
+4. **示例自检** — 用内置示例确认两个引擎真的可以识别，而不是只看“文件存在”。
+
+完成后桌面端会直接询问 **去导入书籍**。之后随时可在 **设置 → 本地模型** 查看模型位置与占用、重新查找、切换模型目录；在 **设置 → 检测结果与存储** 查看只读诊断、运行示例自检或清理临时文件。
+
+### 模型复用规则（README/CLI 同样适用）
+
+- 运行目录默认在 `<用户目录>/AppData/Local/ScribeForge/runtime`（macOS：`~/Library/Application Support/ScribeForge`；Linux：`~/.local/share/ScribeForge`）。
+- 模型位于 `<运行目录>/models`：`mineru/` 与 `paddleocr/verified/PP-OCRv4_mobile_{det,rec}/`。
+- 复用外部模型目录需要**完整的受管布局**，PaddleOCR 权重会按固定哈希校验后才接受；不完整的目录会说明缺少什么，而不是静默失败。
+- 取消或失败不会删除已下载的模型或已完成的环境，可以断点续装。
+
+### 自动化（CLI / 脚本）
 
 ```powershell
-scribeforge setup
+scribeforge setup --json                              # 首次配置；桌面端就是用这个命令
+scribeforge setup --runtime-root D:\ScribeForgeRuntime # 换一块磁盘
+scribeforge runtime-status --json                     # 只读：硬件、后端、磁盘预算、已下载模型
+scribeforge runtime-discover-models --json            # 只读：查找本机已下载模型
+scribeforge runtime-discover-models --search-root D:\old-runtime
 ```
 
-首次设置会下载或安装应用管理的运行时、OCR 依赖和模型，过程可能较长，需要网络连接与足够磁盘空间。运行时默认放在当前用户的应用数据目录，不会把模型环境写进每本书的项目目录。直接运行 CLI 命令会打开旧版 Tk 配置窗口；在 Flutter 工作台中请前往 **设置 → 运行时配置**，使用原生向导查看持续进度并按后端修复。
+`runtime-status --json` 的 `models` 字段与 `runtime-discover-models --json` 的 `candidates` 字段都带有 `reusable` / `paddle_verified`，桌面端据此显示“可跳过下载”。这两个命令都不会写入任何文件。
+
+**复用一处模型的完整流程（桌面端）：**
+
+1. 向导或 **设置 → 本地模型** 点 **查找本机已有模型**（只读扫描）；
+2. 选中的目录不是当前运行目录时点 **使用这些模型 / 复用它**；
+3. 客户端打开 **运行环境与模型位置** 对话框，先 **检查目录**，再 **运行示例** 完成整份校验；
+4. 确认 **启用此环境** 后，切换才真正生效；原目录不会被搬迁或改写。
+
+任何一步失败都会保留原配置，并说明是缺文件、哈希不符还是磁盘不足。
 
 若命令不在 PATH 中，可以使用：
 
 ```powershell
-.\.venv\Scripts\scribeforge.exe setup
+.\.venv\Scripts\scribeforge.exe setup --json
 ```
 
-安装中断时，查看窗口中的失败步骤与错误信息后重试。不要直接删除项目数据库或源文件来修复运行环境。
+安装中断时，查看向导中的失败步骤与错误信息后重试，或用 **只修复 MinerU / 只修复 PaddleOCR** 单独修复。不要直接删除项目数据库或源文件来修复运行环境。
 
 ## 5. 对一本书运行 OCR
 
@@ -371,7 +400,11 @@ Flutter 通过本机子进程调用 Python CLI，不启动网络服务，也不�
 
 ### 首次 OCR 配置失败
 
-检查网络、磁盘空间和运行时报告中的失败步骤；修复后重试 **运行时配置 (setup)**。OCR 运行时按后端隔离安装。不要删除项目数据库或源文件来修复运行环境。
+检查网络、磁盘空间和向导中的失败步骤；修复后点 **重试配置**，或在 **设置 → 本地模型 → 检查或修复引擎** 只修复失败的那个引擎。OCR 运行时按后端隔离安装，一个引擎失败不影响另一个。不要删除项目数据库或源文件来修复运行环境。
+
+### 换了磁盘 / 重装后又要重新下载模型？
+
+不需要。先在 **设置 → 本地模型 → 查找本机已有模型**，找到旧的 `models` 目录后点 **复用它**；或在向导中完成同样操作。CLI 等价命令是 `scribeforge runtime-discover-models --search-root <旧目录>` 与 `--model-location <旧模型目录>`。外部模型目录只读复用，不会被删除或改写。
 
 ### 源文件路径或 SHA-256 不匹配
 

@@ -19,11 +19,31 @@ The project is not trying to build yet another OCR engine. It orchestrates multi
 - **正式 Release 包（推荐）**：打开 [Releases](https://github.com/BrainEno/ScribeForge/releases) 中最新的 `vX.Y.Z` 版本，下载 `ScribeForge-Setup-x64.exe`（安装器）或 `ScribeForge-windows-x64.zip`（便携版），并用同一页面的 `SHA256SUMS.txt` 校验下载文件（`sha256sum -c` 或 `Get-FileHash`）。Release 由 `vX.Y.Z` 标签自动发布：标签必须指向 `main` 上 `core`/`flutter-desktop`/`flutter-desktop-windows` 检查已通过的提交，打包流程与 CI 完全一致。**当前所有 Windows 资产均未签名**（尚无代码签名证书），SmartScreen/杀毒软件出现警告属预期，发布说明中亦有中英文披露。
 - **未签名的 CI 测试包（临时 artifact）**：打开 GitHub Actions 的 [Windows Desktop Package](https://github.com/BrainEno/ScribeForge/actions/workflows/windows-desktop.yml?query=branch%3Amain)，选择 `main` 上成功且产物未过期的运行，下载 `ScribeForge-windows-x64-unsigned`（需登录 GitHub）。这类 `ScribeForge-Setup-x64.exe` 与便携 ZIP 是 **CI 临时产物**，随运行过期，不属于任何版本，仅供抢先验证，出问题请以 Release 资产为准。
 
-两类包的安装方式相同：运行 `ScribeForge-Setup-x64.exe`，或完整解压便携 ZIP 后打开 `scribeforge_desktop.exe`。
-2. 打开工作台，点击 **下载并配置**。桌面包自带处理核心；首次配置从应用内下载和安装私有 Python 3.12、OCR 依赖和模型，无需提前安装系统 Python、Flutter 或手动运行 pip。首次下载需要网络和足够磁盘空间，向导会显示进度和失败步骤。
-3. 配置完成后点击 **返回工作台 → 去导入**，选择扫描 PDF、JPG 或 PNG，进入 **处理 → 开始处理**。部分页面失败时可重试，不用重建整本书。
-4. 打开 **复核**，对照原页和 OCR 候选；选择候选只填入编辑框，点击 **记录人工决策** 才会接受文本。未确认的无文字页可从 **导出前检查** 打开原页核对。
-5. 打开 **导出**，选择 **EPUB 3** 和输出目录，处理导出前检查发现的问题后点击 **开始导出**。DOCX 也是可选格式。VLM 默认关闭，不是完成上述流程的前提。
+两类包的安装方式相同：运行 `ScribeForge-Setup-x64.exe`，或完整解压便携 ZIP 后打开 `scribeforge_desktop.exe`。安装器只复制程序文件，**不会**安装 Python、写入系统目录或在后台下载模型；所有运行数据都在下一步由你在应用内决定。
+
+**第一次打开的 5 分钟向导**（桌面端是唯一入口，全程无需命令行）：
+
+| 步骤 | 你会看到 | 需要做什么 |
+| --- | --- | --- |
+| 1. 检查本机 | GPU / 内存 / 运行目录 / 磁盘预算 | 无；空间不足会直接提示还差多少 |
+| 2. 准备引擎 | 私有 Python 3.12 环境、MinerU、PaddleOCR | 点击 **开始安装全部后端**（首次约 15–20 GB，预估非实测） |
+| 3. 准备模型 | **自动检测本地已有模型**，可复用的直接标记“将跳过下载” | 已在别处下载过模型时，点 **查找本机已有模型 → 使用这些模型** |
+| 4. 示例自检 | 用内置示例验证两个引擎真的能运行，并给出示例结果 | 无；失败时可只修复单个引擎 |
+
+向导结束后客户端会直接询问 **去导入书籍**，无需回设置页。整个过程：
+
+- **只写专属目录**：默认 `<用户目录>/AppData/Local/ScribeForge/runtime`（macOS：`~/Library/Application Support/ScribeForge`，Linux：`~/.local/share/ScribeForge`）。可在向导与 **设置 → 本地模型** 中改到其它磁盘。
+- **不会重复下载**：已下载的模型留在此目录（或你指定的旧模型目录）中，重装、修复、升级都会直接复用；模型完整性和哈希会先被校验。
+- **可随时中断**：取消或失败不会留下半成品，已完成的部分保留，之后可断点续装。
+- **隐私默认**：VLM 视觉模型默认关闭，未启用时不会发送任何页面图像。
+
+配置完成后：
+
+1. 选择扫描 PDF、JPG 或 PNG，进入 **处理 → 开始处理**。部分页面失败时可重试，不用重建整本书。
+2. 打开 **复核**，对照原页和 OCR 候选；选择候选只填入编辑框，点击 **记录人工决策** 才会接受文本。未确认的无文字页可从 **导出前检查** 打开原页核对。
+3. 打开 **导出**，选择 **EPUB 3** 和输出目录，处理导出前检查发现的问题后点击 **开始导出**。DOCX 也是可选格式。VLM 默认关闭，不是完成上述流程的前提。
+
+遇到问题：右上角 **使用帮助** 给出四步向导、复核快捷键和证据规则；**设置 → 检测结果与存储** 展示只读诊断；`scribeforge runtime-status --json` 与 `scribeforge runtime-discover-models --json` 提供同一份机器可读信息（见 [中文使用指南](./docs/user-guide-zh.md#4-环境与模型首次配置--environment-and-models)）。
 
 ### 从源码启动桌面端（开发者）
 
@@ -176,7 +196,7 @@ clients/flutter_desktop/ Flutter desktop end-to-end OCR workflow
 
 ## Development status
 
-The repository is in **Phase 3 — desktop workflow integration**, with the Python processing, decision, and export layers implemented. The Flutter client now provides a guided single-book flow for import/open, source identity checks, runtime inspection and setup, resumable processing with page/stage progress, evidence-backed keyboard-assisted human review, separate A/B evaluation of unverified OCR EPUBs, EPUB 3/DOCX export, and a project-safety center for read-only audit, backup, archive verification, and non-overwriting restore. Flutter invokes the local Python CLI through versioned JSON contracts; candidate ratings remain in a source/candidate-hash-bound sidecar and do not affect accepted text or verified export. The shared Flutter visual standards and component rules are in [`design-pattern.md`](./design-pattern.md). The desktop client is currently source-run only; prebuilt installers and a bundled Python/OCR runtime are not yet provided.
+The repository is in **Phase 3 — desktop workflow integration**, with the Python processing, decision, and export layers implemented. The Flutter client now provides a guided single-book flow for import/open, source identity checks, runtime inspection and setup, resumable processing with page/stage progress, evidence-backed keyboard-assisted human review, separate A/B evaluation of unverified OCR EPUBs, EPUB 3/DOCX export, and a project-safety center for read-only audit, backup, archive verification, and non-overwriting restore. Flutter invokes the local Python CLI through versioned JSON contracts; candidate ratings remain in a source/candidate-hash-bound sidecar and do not affect accepted text or verified export. The shared Flutter visual standards and component rules are in [`design-pattern.md`](./design-pattern.md). Desktop builds are published from `vX.Y.Z` tags (an unsigned installer and a portable ZIP); the OCR Python runtime itself is not bundled — the app prepares it on first run inside its own directory.
 
 **Phase 5 — ancient books and old-edition scans — is now the top development priority**
 (see the section above and [Ancient book support](./docs/ancient-book-support.md)).
@@ -188,7 +208,9 @@ residual skew on real corpus pages) — those are not a substitute for CER.
 ## CLI
 
 ```bash
-scribeforge setup                             # first-run runtime/model setup wizard
+scribeforge runtime-discover-models            # find already-downloaded OCR models (read-only)
+scribeforge runtime-discover-models --json     # same, schema-v1 JSON for the desktop client
+scribeforge setup --json                       # first-run runtime/model setup (driven by the desktop app)
 scribeforge runtime-status --json                 # inspect backend readiness and hardware (incl. optional paddleocr-vl / surya, see docs/multi-engine-adjudication.md)
 scribeforge vlm-check --image crop.png --vlm-endpoint http://127.0.0.1:1234/v1 --vlm-model local-vision-model --json # test a VLM endpoint; no project data is changed
 scribeforge setup --runtime-root runtime/     # choose a private runtime directory
@@ -229,14 +251,13 @@ scribeforge export --store store/ --out scans.epub --layout page    # facsimile 
 scribeforge export-candidates --store store/ --out-dir comparison/ # raw OCR EPUB candidates
 scribeforge export --store store/ --out book.epub \
   --title "书名" --author "作者" --modified 2026-10-20T00:00:00Z
-scribeforge ui --store store/                 # keyboard-first desktop review shell
 scribeforge benchmark --manifest benchmark/manifest.json \
   --out benchmark/benchmark_report.md         # score MinerU + PaddleOCR
 scribeforge alignment-eval --fixtures tests/fixtures/alignment_groundtruth.json \
   --out alignment_report.md                    # #79: alignment accuracy on labelled layouts
 ```
 
-`process` writes a project store beside the book by default (`<book-stem>.scribeforge`). Each OCR page worker has a 600-second deadline by default; `--worker-timeout SECONDS` configures the per-page limit for `process`, `repair`, and `benchmark`. Worker stdout/stderr are captured to disk with 64 MiB/4 MiB limits rather than accumulated in memory. Timeout or output-limit failures are recorded against the page stage and can be retried without rewriting imported page images, completed OCR evidence, or human decisions. The Flutter workbench adds `--cancelable` and sends a versioned JSON cancel message over the child process's stdin; cancellation terminates the worker process tree, returns exit code `130`, and leaves already-persisted evidence intact. OCR runtimes are shared in the per-user application data folder by default; `setup`, `process`, and `benchmark` accept `--runtime-root` to override it. Run `scribeforge setup` once to install the private Python environments and OCR models. Use `scribeforge runtime-status --json` to inspect hardware, backend readiness, and private model/cache paths without changing the installation. Exit codes are semantic: `0` every page processed, `1` some pages failed (retryable), `2` fatal setup error (missing file, unsupported source, backend runtime not installed), `130` user cancellation.
+`process` writes a project store beside the book by default (`<book-stem>.scribeforge`). Each OCR page worker has a 600-second deadline by default; `--worker-timeout SECONDS` configures the per-page limit for `process`, `repair`, and `benchmark`. Worker stdout/stderr are captured to disk with 64 MiB/4 MiB limits rather than accumulated in memory. Timeout or output-limit failures are recorded against the page stage and can be retried without rewriting imported page images, completed OCR evidence, or human decisions. The Flutter workbench adds `--cancelable` and sends a versioned JSON cancel message over the child process's stdin; cancellation terminates the worker process tree, returns exit code `130`, and leaves already-persisted evidence intact. OCR runtimes are shared in the per-user application data folder by default; `setup`, `process`, and `benchmark` accept `--runtime-root` to override it. Run `scribeforge setup --json` once (the desktop client drives it for you) to install the private Python environments and OCR models. Existing model directories are detected and reused; `runtime-discover-models` reports what was found. Use `scribeforge runtime-status --json` to inspect hardware, backend readiness, and private model/cache paths without changing the installation. Exit codes are semantic: `0` every page processed, `1` some pages failed (retryable), `2` fatal setup error (missing file, unsupported source, backend runtime not installed), `130` user cancellation.
 
 `report` renders a deterministic per-project Markdown or schema-v1 JSON summary of page/job outcomes, primary/secondary OCR timestamp spans, risk reasons and open-review ratio. It omits source paths and error strings. Durations cover only each job's latest recorded attempt with valid whole-second timestamps; earlier retries and unavailable intervals are disclosed rather than counted as zero, and the sum is not total book wall time. See [Processing report](./docs/processing-report.md).
 

@@ -8,7 +8,33 @@ The shared visual language and reusable widget rules live in the repository-root
 
 ### End-user desktop package
 
-A complete package contains `backend/scribeforge(.exe)` beside the Flutter application (or under `Contents/Resources/backend` on macOS). This frozen backend includes the CLI and native PDF dependencies, so users do **not** install Python or add a Python environment to PATH. On first launch, **设置 → 初始化环境** prepares uv, private Python 3.12 environments, MinerU, PaddleOCR, and their models. That step still requires network access and additional disk space; model weights and a VLM server are not bundled.
+A complete package contains `backend/scribeforge(.exe)` beside the Flutter application (or under `Contents/Resources/backend` on macOS). This frozen backend includes the CLI and native PDF dependencies, so users do **not** install Python or add a Python environment to PATH. On first launch the workbench itself is the setup: the Library page shows one primary action (**下载并配置**), and the wizard prepares uv, private Python 3.12 environments, MinerU, PaddleOCR and their models. That step still requires network access and additional disk space; model weights and a VLM server are not bundled.
+
+### First-run wizard (what a new user sees)
+
+| Step | Shown | Action |
+| --- | --- | --- |
+| 1 检查本机配置 | GPU, RAM, runtime folder, disk budget (estimates, not measurements) | none; an undersized disk blocks the button and says how much is missing |
+| 2 准备 OCR 引擎环境 | per-engine state, current phase/step, progress line | **开始安装全部后端** |
+| 3 准备 OCR 模型 | already-downloaded models, verified and reusable | **查找本机已有模型 → 使用这些模型** (skips the download) |
+| 4 示例识别自检 | built-in sample OCR result | none; per-engine **只修复 …** on failure |
+
+Before starting, the client runs two read-only commands — `runtime-status --json`
+and `runtime-discover-models --json` — so an existing installation or a model
+folder on another drive is detected and labelled "模型已在本机，将跳过下载"
+instead of silently re-downloading. Only a complete layout whose PaddleOCR
+weights pass their locked SHA-256 checks is offered as one-click reuse; anything
+else lists what is missing. Choosing a folder hands it to the existing
+**运行环境与模型位置** dialog, which runs `runtime-location-check`, prepares the
+candidate with `setup`, and only switches when the user presses **启用此环境** —
+a discovered folder is never activated unseen. A successful setup ends with
+**去导入书籍**, never with the settings page; a setup that ends without a ready
+runtime lands on **设置 → 本地模型** so a user who declined a duplicate download
+has an immediate next step.
+
+Every guarantee is stated in the wizard footer: managed data stays under the
+runtime folder (default `<user data>/ScribeForge/runtime`), system Python is not
+modified, cancelling keeps finished work, and VLM review stays off.
 
 ### Development
 
@@ -30,7 +56,7 @@ flutter create --platforms=windows,macos,linux --project-name scribeforge_deskto
 flutter pub get
 ```
 
-Windows PowerShell users can run `./tool/bootstrap_desktop.ps1`; macOS/Linux users can run `sh tool/bootstrap_desktop.sh`. The scripts install the ScribeForge Windows executable icon after scaffolding. The icon currently applies to the Windows runner; macOS and Linux launcher integration is not supplied. The generated `windows/`, `macos/`, and `linux/` folders are local platform runners. CI scaffolds them from Flutter templates before analyzing and testing.
+Windows PowerShell users can run `./tool/bootstrap_desktop.ps1`; macOS/Linux users can run `sh tool/bootstrap_desktop.sh`. Both refuse to run without a working `flutter` on PATH (printing the install link instead of a stack trace), and end by naming the in-app next step rather than a list of CLI commands. The scripts install the ScribeForge Windows executable icon after scaffolding. The icon currently applies to the Windows runner; macOS and Linux launcher integration is not supplied. The generated `windows/`, `macos/`, and `linux/` folders are local platform runners. CI scaffolds them from Flutter templates before analyzing and testing.
 
 Both bootstrap scripts pin dependency resolution to the official `https://pub.dev` / `https://storage.googleapis.com` (unless you export `PUB_HOSTED_URL`/`FLUTTER_STORAGE_BASE_URL` yourself). Third-party pub mirrors such as `pub.flutter-io.cn` re-pack some archives (`pdfrx`, `pdfrx_engine`), which makes `flutter pub get` / `flutter run` abort with `Downloaded archive ... had wrong content-hash`. If you run `flutter run` directly and hit that error, either use the bootstrap script once or point your environment at the official endpoints:
 
@@ -82,7 +108,13 @@ reopening it through the same validation as 打开项目文件夹.
 
 Each project store is expected to contain one book. Before processing, the client checks the selected source path and SHA-256 against the project record. If a source has moved, **重新关联源文件** calls `relink-source`; it updates only the path after the source bytes match. A modified source is not silently applied to old jobs or OCR evidence.
 
-The setup action is a native Flutter dialog rather than the legacy Tk window. It displays backend state, the current phase and step count, final failure details, and a one-backend repair action. Status inspection is read-only; **刷新运行时状态** re-reads the CLI report. Direct `scribeforge setup` without `--json` remains available as the CLI's Tk-based fallback.
+The setup action is a native Flutter wizard (there is no Tk UI any more;
+`scribeforge setup` without `--json` is an error by design and points at
+`setup --json` / the desktop client). The wizard shares its four-step model
+(`lib/models/setup_journey.dart`) with the settings card and the help dialog,
+shows backend state, phase/step progress, final failure details, disk budget,
+model reuse, and a one-backend repair action. Status inspection is read-only;
+**刷新状态** re-reads the CLI report.
 
 VLM review is strictly opt-in. With the switch off, the desktop process command contains no VLM endpoint/model options, so review-crop images are not sent to a model. When explicitly enabled, the CLI stores the literal model output, uncertainty flag, crop path and SHA-256, and cites that immutable review record from any resulting machine adjudication. The review UI presents VLM text as evidence only; filling a candidate or navigating never records a human decision. Each human decision still requires the explicit **记录人工决策** action or its documented **Ctrl+Enter** shortcut.
 
@@ -101,8 +133,9 @@ The client communicates through local child processes, not a network service. It
 - `scribeforge verify-backup --backup <zip> --json` validates archive paths, hashes, and SQLite integrity before the UI enables restore.
 - `scribeforge restore --backup <zip> --to <new-store> --json` verifies again and restores atomically into a destination that must not already exist.
 
-- `scribeforge runtime-status --json` reports the managed runtime root, hardware, bootstrap-tool availability, and per-backend state without changing anything.
-- `scribeforge setup --json [--backend mineru|paddleocr]` writes newline-delimited schema-version-1 messages to stdout. `progress` records include backend, phase, state, step name, and completed/total step counts; the final `result` contains success, any actionable failure message, and both backend states. `--backend` repairs only that backend; without it, both are configured. The legacy CLI-only Tk wizard remains the default when `--json` is omitted.
+- `scribeforge runtime-status --json` reports the managed runtime root, hardware, bootstrap-tool availability, per-backend state and a `models` block (which locked models already exist, MinerU size, PaddleOCR verification problems) without changing anything.
+- `scribeforge runtime-discover-models --json` scans the runtime root, explicit search roots and per-user application folders for model layouts. Each candidate carries `reusable`, `paddle_verified`, `problems` and `huggingface_repositories`; the command is read-only.
+- `scribeforge setup --json [--backend mineru|paddleocr]` writes newline-delimited schema-version-1 messages to stdout. `progress` records include backend, phase, state, step name, and completed/total step counts; the final `result` contains success, any actionable failure message, and both backend states. `--backend` repairs only that backend; without it, both are configured. `--json` is required for setup (the CLI has no interactive wizard).
 
 The JSON contract is versioned; unknown schema versions or malformed evidence are rejected instead of guessed. Additive fields can be ignored by clients that do not use them. Page and pair indexes in CLI/JSON are zero-based; the UI displays both page numbers and pair numbers from one.
 
