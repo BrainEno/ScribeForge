@@ -28,6 +28,13 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  Future<void> tapVisible(WidgetTester tester, Finder finder) async {
+    await tester.ensureVisible(finder);
+    await tester.pumpAndSettle();
+    await tester.tap(finder);
+    await tester.pumpAndSettle();
+  }
+
   Future<void> openTab(WidgetTester tester, String label) async {
     final navigationRail = find.byType(NavigationRail);
     await tester.tap(
@@ -278,6 +285,10 @@ void main() {
 
     expect(find.text('首次 OCR 运行时配置'), findsOneWidget);
     expect(find.text('开始安装全部后端'), findsOneWidget);
+    // Per-engine repair stays behind the support panel; the dialog opens on
+    // the journey, not on a wall of engine state.
+    expect(find.text('引擎状态与单独修复'), findsOneWidget);
+    await tapVisible(tester, find.text('引擎状态与单独修复'));
     expect(find.text('只修复 MinerU'), findsOneWidget);
     expect(find.text('只修复 PaddleOCR'), findsOneWidget);
     expect(tester.takeException(), isNull);

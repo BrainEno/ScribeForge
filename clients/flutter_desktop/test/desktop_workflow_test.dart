@@ -125,6 +125,14 @@ void main() {
     await tester.pump();
   }
 
+  /// Pages are long scroll views: scroll a control into view before tapping.
+  Future<void> tapVisible(WidgetTester tester, Finder finder) async {
+    await tester.ensureVisible(finder);
+    await tester.pumpAndSettle();
+    await tester.tap(finder);
+    await tester.pumpAndSettle();
+  }
+
   Future<void> importBook(WidgetTester tester) async {
     await openTab(tester, '书籍');
     await tester.tap(find.text('导入书籍'));
@@ -515,7 +523,7 @@ void main() {
     await tester.tap(find.text('开始安装全部后端'));
     await pumpUntil(
       tester,
-      () => find.text('配置完成').evaluate().isNotEmpty,
+      () => find.text('配置完成，可以开始处理书籍了').evaluate().isNotEmpty,
       description: 'explicit initialization instead of a module error',
     );
 
@@ -844,7 +852,10 @@ void main() {
         ),
       );
       await openTab(tester, '设置');
-      await tester.tap(find.byKey(const ValueKey('provision-backend-button')));
+      await tapVisible(
+        tester,
+        find.byKey(const ValueKey('provision-backend-button')),
+      );
       await pumpUntil(
         tester,
         () => find.text('未检测到 Python 3').evaluate().isNotEmpty,
@@ -884,9 +895,10 @@ void main() {
       ),
     );
     await openTab(tester, '设置');
-    final button = find.byKey(const ValueKey('provision-backend-button'));
-    await tester.ensureVisible(button);
-    await tester.tap(button);
+    await tapVisible(
+      tester,
+      find.byKey(const ValueKey('provision-backend-button')),
+    );
     await pumpUntil(
       tester,
       () => find.text('开始安装全部后端').evaluate().isNotEmpty,
@@ -909,8 +921,16 @@ void main() {
     await tester.tap(find.text('返回工作台'));
     await pumpUntil(
       tester,
-      () => find.text('去导入').evaluate().isNotEmpty,
-      description: 'book import after source setup',
+      () => find.text('环境已就绪').evaluate().isNotEmpty,
+      description: 'the post-setup import offer',
+    );
+    await tester.tap(find.text('稍后再说'));
+    await tester.pump();
+    await pumpUntil(
+      tester,
+      () =>
+          find.byKey(const ValueKey('first-run-action')).evaluate().isNotEmpty,
+      description: 'the library keeps one clear first action',
     );
   });
 
@@ -930,7 +950,7 @@ void main() {
       );
 
       // The journey says it up front, before anything is downloaded.
-      expect(find.textContaining('已检测到本机已有模型，将直接复用'), findsOneWidget);
+      expect(find.textContaining('已在本机，可复用'), findsOneWidget);
       expect(find.byKey(const ValueKey('model-reuse-card')), findsOneWidget);
       expect(find.text('MinerU 模型已在本机'), findsOneWidget);
       expect(find.text('PaddleOCR 模型已在本机'), findsOneWidget);
