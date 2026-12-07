@@ -89,18 +89,18 @@ void main() {
     );
 
     expect(find.text('首次 OCR 运行时配置'), findsOneWidget);
-    // Engine details stay collapsed until asked for; the journey is what the
-    // first screen shows.
-    expect(find.text('MinerU'), findsNothing);
+    // Core engines are visible from the first frame, with their own repair
+    // action; only the optional engines sit behind a disclosure.
+    expect(find.text('MinerU'), findsOneWidget);
+    expect(find.text('PaddleOCR'), findsOneWidget);
     await tester.tap(find.text('开始安装全部后端'));
     await tester.pumpAndSettle();
 
     // The wizard reports through the journey, the banner, and the engine list
     // (which auto-expands after a run) — never through a bare toast.
     expect(find.textContaining('配置完成'), findsWidgets);
-    await tapVisible(tester, find.text('引擎状态与单独修复'));
     expect(find.text('就绪'), findsNWidgets(2));
-    expect(find.text('重新安装 MinerU'), findsOneWidget);
+    expect(find.text('只修复 MinerU'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -289,11 +289,9 @@ void main() {
     await tester.tap(find.text('打开配置'));
     await tester.pumpAndSettle();
 
-    // Engine details (core and optional, #215) stay collapsed behind the
-    // support panel so the first-run journey is not a wall of state.
+    // Core engines render as top-level cards; the optional ones stay collapsed
+    // inside the advanced section (#215).
     expect(find.text('引擎状态与单独修复'), findsOneWidget);
-    expect(find.text('MinerU'), findsNothing);
-    await tapVisible(tester, find.text('引擎状态与单独修复'));
     expect(find.text('MinerU'), findsOneWidget);
     expect(find.text('PaddleOCR'), findsOneWidget);
     expect(find.text('高级 / 实验性引擎（可选）'), findsOneWidget);
@@ -432,8 +430,7 @@ void main() {
     );
     await tester.tap(find.text('打开配置'));
     await tester.pumpAndSettle();
-    // Expand the engine panel, then the advanced section, and install.
-    await tapVisible(tester, find.text('引擎状态与单独修复'));
+    // Expand the advanced section and install the optional engine.
     await tapVisible(tester, find.text('高级 / 实验性引擎（可选）'));
     await tapVisible(tester, find.text('安装 Surya'));
     expect(find.textContaining('Surya：完成'), findsWidgets);

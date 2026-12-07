@@ -665,7 +665,10 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
               const SizedBox(width: ScribeSpacing.x2),
               Expanded(
                 child: Text(
-                  reusable != null ? '已找到可直接复用的模型，无需重新下载' : '已检测到本机已有模型',
+                  reusable != null &&
+                          reusable.root != managed?.modelsRoot
+                      ? '已找到可直接复用的模型，无需重新下载'
+                      : '已检测到本机已有模型',
                   style: const TextStyle(fontWeight: FontWeight.w600),
                 ),
               ),
@@ -728,7 +731,9 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                           ),
-                          if (!candidate.reusable)
+                          if (!candidate.reusable &&
+                              candidate.problems.isNotEmpty &&
+                              candidate.root != managed?.modelsRoot)
                             for (final problem in candidate.problems.take(2))
                               Text(
                                 '· $problem',
@@ -1012,9 +1017,11 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
     );
   }
 
+  /// Core engines are always visible with their state and their own repair
+  /// action: "which engine is broken" must never hide behind a disclosure.
   Widget _engineSection() {
     return Column(
-      key: const ValueKey('setup-engines-section'),
+      key: const ValueKey('core-engines'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         Text('引擎状态与单独修复', style: Theme.of(context).textTheme.titleSmall),
@@ -1065,12 +1072,9 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
     final snapshot = widget.runtimeStatus?.backends[backend];
     final failedStep = _failedSteps[backend] ?? snapshot?.failedStep;
     final isTarget = _activeTarget == null || _activeTarget == backend;
-    final actionLabel = switch (state) {
-      'ready' => '重新安装 ${_backendLabel(backend)}',
-      _ when optional => '安装 ${_backendLabel(backend)}',
-      'missing' => '安装 ${_backendLabel(backend)}',
-      _ => '只修复 ${_backendLabel(backend)}',
-    };
+    final actionLabel = optional
+        ? '安装 ${_backendLabel(backend)}'
+        : '只修复 ${_backendLabel(backend)}';
     final (kind, icon) = switch (state) {
       'ready' => (ScribeStatusKind.success, Icons.check_circle_outline),
       'failed' => (ScribeStatusKind.error, Icons.error_outline),
