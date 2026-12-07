@@ -453,7 +453,12 @@ void main() {
   ) async {
     final harness = await createHarness(tester);
     await openTab(tester, '设置');
-    expect(find.textContaining('默认关闭'), findsOneWidget);
+    // Both the section description and the VLM row say it stays off; pick the
+    // row's own sentence so a second mention cannot make this ambiguous.
+    expect(
+      find.textContaining('未明确启用时不会发送复核裁切图'),
+      findsOneWidget,
+    );
     await tester.ensureVisible(find.text('配置 VLM 复核'));
     await tester.pump();
     await tester.tap(find.text('配置 VLM 复核'));
