@@ -1,0 +1,38 @@
+name: Format (temp)
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: clients/flutter_desktop
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: dart format
+        shell: bash
+        run: dart format lib test | tail -5
+      - name: Commit any formatting
+        shell: bash
+        run: |
+          git config user.name "scribeforge-format-bot"
+          git config user.email "format-bot@users.noreply.github.com"
+          if git diff --quiet; then echo "already formatted"; exit 0; fi
+          git add -A clients/flutter_desktop
+          git commit -m "style(desktop): dart format (automated, no manual edits)"
+          git push origin "HEAD:$GITHUB_REF_NAME"
