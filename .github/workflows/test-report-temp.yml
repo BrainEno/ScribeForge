@@ -1,0 +1,77 @@
+name: Flutter Test Report (temp)
+
+# Temporary: surfaces every failing test in one annotation block, because the
+# standard job only keeps the first exception. Delete once the suite is green.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: clients/flutter_desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - name: Run all tests
+        id: tests
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -o pipefail
+          flutter test --reporter expanded --no-color --timeout 3m 2>&1 | tee full.txt
+      - name: Report every failure
+        if: always()
+        shell: bash
+        run: |
+          python - <<'PY'
+          import re
+          from pathlib import Path
+
+          log = Path("full.txt")
+          if not log.exists():
+              print("::error title=No output::the test run produced no log")
+              raise SystemExit(0)
+          lines = log.read_text(errors="replace").splitlines()
+
+          MARK = "[" + "E" + "]"
+          failing = []
+          for line in lines:
+              if MARK not in line:
+                  continue
+              head, _, tail = line.partition("test/")
+              if not _ or "flutter_desktop/" not in head:
+                  continue
+              name, _, _rest = tail.partition(".dart: ")
+              failing.append(name + ".dart :: " + _rest.replace(MARK, "").strip())
+
+          blocks = []
+          for index, line in enumerate(lines):
+              if "EXCEPTION CAUGHT" in line:
+                  snippet = [l.strip()[:300] for l in lines[index:index + 18]]
+                  first = next((l for l in snippet if "was thrown" in l or "Failed assertion" in l or "Timed out" in l), "")
+                  detail = next((l for l in snippet if l.startswith("Expected:")), "")
+                  actual = next((l for l in snippet if l.startswith("Actual:")), "")
+                  where = next((l for l in snippet if "flutter_desktop/test" in l), "")
+                  blocks.append(" | ".join(x for x in [first, detail, actual, where] if x))
+
+          payload = ["FAILURES (%d):" % len(failing)] + failing + ["", "DETAIL:"] + blocks
+          message = "%0A".join(p.replace("%", "%25") for p in payload[:60])
+          print("::error title=All failing tests::%s" % message)
+          PY
+      - name: Upload log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: full-test-log
+          path: clients/flutter_desktop/full.txt

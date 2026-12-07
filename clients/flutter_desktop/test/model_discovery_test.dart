@@ -297,6 +297,16 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    /// The dialog body scrolls, so the rerun button can be built but outside
+    /// the viewport; scroll it in or the tap silently hits nothing.
+    Future<void> runDiscovery(WidgetTester tester) async {
+      final rerun = find.byKey(const ValueKey('model-discovery-rerun'));
+      await tester.ensureVisible(rerun);
+      await tester.pumpAndSettle();
+      await tester.tap(rerun);
+      await tester.pumpAndSettle();
+    }
+
     testWidgets('detected models are labelled as no-download-needed', (
       tester,
     ) async {
@@ -322,16 +332,16 @@ void main() {
         onReuse: (root) async => reusedRoot = root,
       );
 
-      await tester.tap(find.byKey(const ValueKey('model-discovery-rerun')));
-      await tester.pumpAndSettle();
+      await runDiscovery(tester);
       expect(find.textContaining('已找到可直接复用的模型'), findsOneWidget);
       expect(find.textContaining('Hugging Face 缓存'), findsOneWidget);
 
-      await tester.tap(
-        find.byKey(
-          const ValueKey('use-models-/data/ScribeForge/runtime/models'),
-        ),
+      final reuseButton = find.byKey(
+        const ValueKey('use-models-/data/ScribeForge/runtime/models'),
       );
+      await tester.ensureVisible(reuseButton);
+      await tester.pumpAndSettle();
+      await tester.tap(reuseButton);
       await tester.pumpAndSettle();
       expect(reusedRoot, '/data/ScribeForge/runtime/models');
       // The switch itself happens after the wizard closes; the activity log
@@ -350,8 +360,7 @@ void main() {
         onReuse: (_) async {},
       );
 
-      await tester.tap(find.byKey(const ValueKey('model-discovery-rerun')));
-      await tester.pumpAndSettle();
+      await runDiscovery(tester);
 
       expect(find.textContaining('这些位置还不能直接复用'), findsOneWidget);
       expect(find.textContaining('未通过哈希校验'), findsWidgets);
@@ -368,8 +377,7 @@ void main() {
             ModelDiscoveryReport.fromJsonText(_reusableReport),
       );
 
-      await tester.tap(find.byKey(const ValueKey('model-discovery-rerun')));
-      await tester.pumpAndSettle();
+      await runDiscovery(tester);
 
       expect(find.textContaining('设置 → 本地模型 → 复用已有模型目录'), findsOneWidget);
       expect(
@@ -391,8 +399,7 @@ void main() {
         onReuse: (_) async {},
       );
 
-      await tester.tap(find.byKey(const ValueKey('model-discovery-rerun')));
-      await tester.pumpAndSettle();
+      await runDiscovery(tester);
 
       expect(
         find.byKey(const ValueKey('model-discovery-error')),
