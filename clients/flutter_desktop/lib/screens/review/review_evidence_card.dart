@@ -179,7 +179,7 @@ class ReviewEvidenceCard extends StatelessWidget {
                       '第 ${item.pageIndex + 1} 页 · 第 ${item.pairIndex + 1} 组',
                       style: const TextStyle(
                         fontWeight: FontWeight.w600,
-                        fontSize: 14,
+                        fontSize: ScribeType.body,
                       ),
                     ),
                     Chip(

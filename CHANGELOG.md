@@ -30,8 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   "查找本机已有模型" action.
 - Shared UI components `ScribeStatusPill`, `ScribeStepList`, `ScribeTrustFooter`
   and palette tokens `surfaceMuted`, `surfaceRaised`, `neutralInk`,
-  `imageBackdrop`, `imagePlaceholder`, `selectionOutline`, `onImage`; dense
-  captions take named sizes from `ScribeType` instead of bare numbers. The help
+  `imageBackdrop`, `imagePlaceholder`, `selectionOutline`, `onImage`; the
+  recurring 12/13/14/17 px sizes live on `ScribeType` (`caption`, `label`,
+  `body`, `sectionTitle`) instead of bare numbers. The help
   dialog now teaches the same four-step journey.
 - The wizard's model search hands a verified folder to the existing
   runtime-location flow (`runtime-location-check` → `setup` → activate), so

@@ -9,7 +9,7 @@ class WorkspaceHelpDialog extends StatelessWidget {
 
   static const TextStyle _heading = TextStyle(
     fontWeight: FontWeight.w600,
-    fontSize: 13,
+    fontSize: ScribeType.label,
   );
 
   @override

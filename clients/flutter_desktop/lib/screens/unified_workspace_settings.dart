@@ -333,7 +333,7 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
                   child: Text(
                     _environmentHeadline,
                     style: const TextStyle(
-                      fontSize: 17,
+                      fontSize: ScribeType.sectionTitle,
                       fontWeight: FontWeight.w600,
                     ),
                   ),
@@ -1182,7 +1182,7 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
                     corruption.message,
                     style: TextStyle(
                       color: ScribePalette.amber,
-                      fontSize: 13,
+                      fontSize: ScribeType.label,
                     ),
                   ),
                   const SizedBox(height: ScribeSpacing.x1),
