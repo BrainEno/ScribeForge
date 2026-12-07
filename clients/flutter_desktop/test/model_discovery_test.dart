@@ -73,6 +73,32 @@ const String _partialReport = '''
 }
 ''';
 
+const String _reusableElsewhereReport = '''
+{
+  "schema_version": 1,
+  "type": "model-discovery",
+  "searched_roots": ["/mnt/backup"],
+  "skipped": [],
+  "candidates": [
+    {
+      "root": "/mnt/backup/models",
+      "kind": "unverified",
+      "sources": ["explicit"],
+      "reusable": true,
+      "backends": ["mineru", "paddleocr"],
+      "mineru_path": "/mnt/backup/models/mineru",
+      "mineru_present": true,
+      "paddle_path": "/mnt/backup/models/paddleocr/verified",
+      "paddle_present": true,
+      "paddle_verified": true,
+      "model_bytes": 12884901888,
+      "problems": [],
+      "huggingface_repositories": []
+    }
+  ]
+}
+''';
+
 const String _statusWithModels = '''
 {
   "schema_version": 1,
@@ -208,9 +234,17 @@ void main() {
         setupStepVerification,
       ]);
       // The runtime-status snapshot reports the backends missing, so a
-      // finished-but-not-ready run must not mark everything done.
+      // finished-but-not-ready run must not mark the engines done — but the
+      // models are verified on disk, so that one step really is complete.
+      expect(steps.first.state, ScribeStepState.pending);
       expect(
-        steps.every((step) => step.state == ScribeStepState.pending),
+        steps.firstWhere((step) => step.id == setupStepModels).state,
+        ScribeStepState.done,
+      );
+      expect(
+        steps
+            .where((step) => step.id != setupStepModels)
+            .every((step) => step.state == ScribeStepState.pending),
         isTrue,
       );
     });
@@ -328,22 +362,21 @@ void main() {
         tester,
         statusJson: _statusWithUnverifiedPaddle,
         discover: () async =>
-            ModelDiscoveryReport.fromJsonText(_reusableReport),
+            ModelDiscoveryReport.fromJsonText(_reusableElsewhereReport),
         onReuse: (root) async => reusedRoot = root,
       );
 
       await runDiscovery(tester);
       expect(find.textContaining('已找到可直接复用的模型'), findsOneWidget);
-      expect(find.textContaining('Hugging Face 缓存'), findsOneWidget);
 
       final reuseButton = find.byKey(
-        const ValueKey('use-models-/data/ScribeForge/runtime/models'),
+        const ValueKey('use-models-/mnt/backup/models'),
       );
       await tester.ensureVisible(reuseButton);
       await tester.pumpAndSettle();
       await tester.tap(reuseButton);
       await tester.pumpAndSettle();
-      expect(reusedRoot, '/data/ScribeForge/runtime/models');
+      expect(reusedRoot, '/mnt/backup/models');
       // The switch itself happens after the wizard closes; the activity log
       // must say so instead of implying the runtime already changed.
       expect(find.textContaining('关闭向导后会打开环境检查'), findsOneWidget);
@@ -363,6 +396,7 @@ void main() {
       await runDiscovery(tester);
 
       expect(find.textContaining('这些位置还不能直接复用'), findsOneWidget);
+      // The problem belongs to the managed folder in this fixture.
       expect(find.textContaining('未通过哈希校验'), findsWidgets);
       expect(tester.takeException(), isNull);
     });

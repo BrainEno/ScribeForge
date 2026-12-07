@@ -617,7 +617,32 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
           kind: ScribeStatusKind.warning,
         ),
     ];
-    final candidates = report?.candidates ?? const <ModelCandidate>[];
+    // The managed folder is always listed: after a search it is usually the
+    // best candidate, and it is where verification problems are reported.
+    final candidates = <ModelCandidate>[
+      if (managed != null && managed.anyPresent)
+        ModelCandidate(
+          root: managed.modelsRoot,
+          kind: 'managed',
+          sources: const <String>['runtime-layout'],
+          backends: <String>[
+            if (managed.mineruPresent) 'mineru',
+            if (managed.paddlePresent) 'paddleocr',
+          ],
+          reusable: report?.candidates.any(
+                (c) => c.root == managed.modelsRoot && c.reusable,
+              ) ??
+              false,
+          mineruPresent: managed.mineruPresent,
+          paddlePresent: managed.paddlePresent,
+          paddleVerified: managed.paddleVerified,
+          problems: managed.paddleProblems,
+          modelBytes: managed.mineruBytes,
+        ),
+      ...?report?.candidates.where(
+        (c) => c.root != managed?.modelsRoot,
+      ),
+    ];
     return Container(
       key: const ValueKey('model-reuse-card'),
       width: double.infinity,
@@ -692,13 +717,24 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
                     ),
                     const SizedBox(width: ScribeSpacing.x2),
                     Expanded(
-                      child: Text(
-                        candidate.isHuggingfaceCache
-                            ? 'Hugging Face 缓存：${candidate.root}'
-                            : '${candidate.root}（${candidate.backendLabel}，${candidate.sizeLabel}）',
-                        style: Theme.of(context).textTheme.bodySmall,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            candidate.isHuggingfaceCache
+                                ? 'Hugging Face 缓存：${candidate.root}'
+                                : '${candidate.root}（${candidate.backendLabel}，${candidate.sizeLabel}）',
+                            style: Theme.of(context).textTheme.bodySmall,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          if (!candidate.reusable)
+                            for (final problem in candidate.problems.take(2))
+                              Text(
+                                '· $problem',
+                                style: Theme.of(context).textTheme.bodySmall,
+                              ),
+                        ],
                       ),
                     ),
                     if (candidate.reusable &&
@@ -781,8 +817,6 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
     activeStepId: _activeStepId,
   );
 
-  bool get _coreReady => coreBackendsReady(widget.runtimeStatus);
-
   @override
   Widget build(BuildContext context) {
     final runtimeRoot = widget.runtimeStatus?.runtimeRoot;
@@ -862,7 +896,7 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
                   ),
                 ],
                 const SizedBox(height: ScribeSpacing.x4),
-                _engineSection(runtimeRoot),
+                _engineSection(),
                 if (_optionalBackends.isNotEmpty) ...<Widget>[
                   const SizedBox(height: ScribeSpacing.x3),
                   _optionalBackendsSection(),
@@ -922,8 +956,6 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
                 ? '磁盘空间不足，无法开始'
                 : _attempted
                 ? '重试配置'
-                : _coreReady
-                ? '重新检查全部后端'
                 : '开始安装全部后端',
           ),
         ),
@@ -980,26 +1012,23 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
     );
   }
 
-  Widget _engineSection(String? runtimeRoot) {
-    return Theme(
-      data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-      child: ExpansionTile(
-        key: const ValueKey('setup-engines-tile'),
-        tilePadding: EdgeInsets.zero,
-        childrenPadding: EdgeInsets.zero,
-        initiallyExpanded: _failed,
-        title: Text('引擎状态与单独修复', style: Theme.of(context).textTheme.titleSmall),
-        subtitle: Text(
+  Widget _engineSection() {
+    return Column(
+      key: const ValueKey('setup-engines-section'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text('引擎状态与单独修复', style: Theme.of(context).textTheme.titleSmall),
+        const SizedBox(height: ScribeSpacing.x1),
+        Text(
           '每个引擎可单独重装或修复；硬件：${_hardwareSummary()}',
           style: Theme.of(context).textTheme.bodySmall,
         ),
-        children: <Widget>[
-          for (final backend in _coreBackends) ...<Widget>[
-            _backendCard(backend),
-            const SizedBox(height: ScribeSpacing.x2),
-          ],
+        const SizedBox(height: ScribeSpacing.x2),
+        for (final backend in _coreBackends) ...<Widget>[
+          _backendCard(backend),
+          const SizedBox(height: ScribeSpacing.x2),
         ],
-      ),
+      ],
     );
   }
 

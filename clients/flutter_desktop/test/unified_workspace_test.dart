@@ -232,7 +232,8 @@ void main() {
     // CLI before anything is activated.
     await tester.tap(reuse);
     await tester.pumpAndSettle();
-    expect(find.text('运行环境与模型位置'), findsOneWidget);
+    // The settings tile and the dialog it opens share this title.
+    expect(find.text('运行环境与模型位置'), findsWidgets);
     expect(find.text('检查目录'), findsOneWidget);
     expect(find.textContaining('先检查、再配置、最后切换'), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -244,10 +245,12 @@ void main() {
     await showDesktopWorkspace(tester);
 
     expect(find.byKey(const ValueKey('first-run-onboarding')), findsOneWidget);
-    expect(find.text('第一次使用？三步就能开始'), findsOneWidget);
-    expect(find.textContaining('① 下载并配置一次 OCR 环境'), findsOneWidget);
+    // The fake runtime is ready here, so the onboarding states that and points
+    // straight at the first book instead of at a setup download.
+    expect(find.text('环境已就绪，导入第一本书开始'), findsOneWidget);
+    expect(find.textContaining('处理可以在任何时刻中断'), findsOneWidget);
     expect(find.byKey(const ValueKey('first-run-action')), findsOneWidget);
-    // The fake runtime is ready, so the action is already the import step.
+    // The runtime is ready, so the action is already the import step.
     expect(
       tester
           .widget<FilledButton>(find.byKey(const ValueKey('first-run-action')))
@@ -285,10 +288,8 @@ void main() {
 
     expect(find.text('首次 OCR 运行时配置'), findsOneWidget);
     expect(find.text('开始安装全部后端'), findsOneWidget);
-    // Per-engine repair stays behind the support panel; the dialog opens on
-    // the journey, not on a wall of engine state.
+    // Per-engine repair lives below the journey, under its own heading.
     expect(find.text('引擎状态与单独修复'), findsOneWidget);
-    await tapVisible(tester, find.text('引擎状态与单独修复'));
     expect(find.text('只修复 MinerU'), findsOneWidget);
     expect(find.text('只修复 PaddleOCR'), findsOneWidget);
     expect(tester.takeException(), isNull);

@@ -163,7 +163,6 @@ void main() {
       },
     );
 
-    await tapVisible(tester, find.text('引擎状态与单独修复'));
     await tapVisible(tester, find.text('只修复 PaddleOCR'));
 
     expect(repairedBackend, 'paddleocr');
@@ -215,7 +214,6 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('重试配置'), findsOneWidget);
-    await tapVisible(tester, find.text('引擎状态与单独修复'));
     expect(find.text('已取消'), findsWidgets);
     expect(find.text('取消配置'), findsNothing);
     expect(tester.takeException(), isNull);
