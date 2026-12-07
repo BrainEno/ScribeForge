@@ -263,7 +263,9 @@ void main() {
     await _showSetupDialog(tester, status, wasStarted: () => false);
 
     expect(find.byKey(const ValueKey('disk-budget-card')), findsOneWidget);
-    expect(find.text('开始安装全部后端'), findsOneWidget);
+    // Both engines are ready here, so the primary action offers a re-check
+    // instead of a first install.
+    expect(find.text('重新检查全部后端'), findsOneWidget);
     final button = tester.widget<FilledButton>(
       find.byKey(const ValueKey('start-setup-button')),
     );

@@ -781,6 +781,13 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
     activeStepId: _activeStepId,
   );
 
+  bool get _coreReady => coreBackendsReady(widget.runtimeStatus);
+
+  /// Weights already present means the first run skips their download, which
+  /// is worth saying in the action itself.
+  bool get _modelsOnDisk =>
+      widget.runtimeStatus?.models?.allCoreModelsPresent == true;
+
   @override
   Widget build(BuildContext context) {
     final runtimeRoot = widget.runtimeStatus?.runtimeRoot;
@@ -920,11 +927,10 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
                 ? '磁盘空间不足，无法开始'
                 : _attempted
                 ? '重试配置'
-                : _journey
-                          .firstWhere((step) => step.id == setupStepEngines)
-                          .state ==
-                      ScribeStepState.done
-                ? '开始安装全部后端（仅补齐缺少部分）'
+                : _coreReady
+                ? '重新检查全部后端'
+                : _modelsOnDisk
+                ? '开始安装全部后端（跳过模型下载）'
                 : '开始安装全部后端',
           ),
         ),
