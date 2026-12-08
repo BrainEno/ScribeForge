@@ -29,7 +29,7 @@ concurrency:
 
 jobs:
   package:
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: ${{ inputs.real_first_book && 120 || 40 }}
     steps:
       - uses: actions/checkout@v4

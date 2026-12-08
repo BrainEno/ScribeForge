@@ -111,7 +111,7 @@ jobs:
     # analyzer and tests pass there too. Windows and Intel Macs differ in
     # filesystem case-insensitivity and path handling, which is exactly where
     # the backend resolver's candidate list has gone wrong before.
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 25
     defaults:
       run:
