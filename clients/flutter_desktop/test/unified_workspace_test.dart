@@ -202,7 +202,56 @@ void main() {
     expect(find.text('配置 VLM 复核'), findsOneWidget);
     expect(find.text('运行时配置 (setup)'), findsOneWidget);
     expect(find.text('查看后端、阶段与步骤进度，或修复单个后端'), findsOneWidget);
-    expect(find.text('刷新运行时状态'), findsOneWidget);
+    expect(find.text('刷新状态'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('settings offers a validated reuse entry for existing models', (
+    tester,
+  ) async {
+    await showDesktopWorkspace(tester);
+    await openTab(tester, '设置');
+
+    final reuse = find.byKey(const ValueKey('settings-reuse-models'));
+    await tester.ensureVisible(reuse);
+    await tester.pumpAndSettle();
+    expect(reuse, findsOneWidget);
+    expect(
+      tester.widget<OutlinedButton>(reuse).onPressed,
+      isNotNull,
+      reason: 'Reusing a folder must be possible before a download is started.',
+    );
+    // The entry opens the existing location dialog, which validates with the
+    // CLI before anything is activated.
+    await tester.tap(reuse);
+    await tester.pumpAndSettle();
+    // The settings tile and the dialog it opens share this title.
+    expect(find.text('运行环境与模型位置'), findsWidgets);
+    expect(find.text('检查目录'), findsOneWidget);
+    expect(find.textContaining('先检查、再配置、最后切换'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the library page offers one first-run action before any book', (
+    tester,
+  ) async {
+    await showDesktopWorkspace(tester);
+
+    expect(find.byKey(const ValueKey('first-run-onboarding')), findsOneWidget);
+    // The fake runtime is ready here, so the onboarding states that and points
+    // straight at the first book instead of at a setup download.
+    expect(find.text('环境已就绪，导入第一本书开始'), findsOneWidget);
+    expect(find.textContaining('处理可以在任何时刻中断'), findsOneWidget);
+    expect(find.byKey(const ValueKey('first-run-action')), findsOneWidget);
+    // The runtime is ready, so the action is already the import step.
+    expect(
+      tester
+          .widget<FilledButton>(find.byKey(const ValueKey('first-run-action')))
+          .onPressed,
+      isNotNull,
+    );
+    // Past the journey there is still exactly one call to action.
+    expect(find.byKey(const ValueKey('next-step-action')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -232,6 +281,8 @@ void main() {
 
     expect(find.text('首次 OCR 运行时配置'), findsOneWidget);
     expect(find.text('开始安装全部后端'), findsOneWidget);
+    // Per-engine repair lives below the journey, under its own heading.
+    expect(find.text('引擎状态与单独修复'), findsOneWidget);
     expect(find.text('只修复 MinerU'), findsOneWidget);
     expect(find.text('只修复 PaddleOCR'), findsOneWidget);
     expect(tester.takeException(), isNull);
@@ -339,6 +390,19 @@ class _FakeCliExecutor implements ScribeForgeCliExecutor {
         '"environment_path":"/fake/mineru","environment_exists":true},'
         '"paddleocr":{"state":"ready","failed_step":null,'
         '"environment_path":"/fake/paddle","environment_exists":true}}}',
+      );
+      return 0;
+    }
+    if (arguments.first == 'runtime-discover-models') {
+      onOutput(
+        '{"schema_version":1,"type":"model-discovery",'
+        '"searched_roots":["/fake/runtime"],"skipped":[],'
+        '"candidates":[{"root":"/fake/runtime/models","kind":"managed",'
+        '"sources":["runtime-layout"],"reusable":true,'
+        '"backends":["mineru","paddleocr"],"mineru_path":"/fake/runtime/models/mineru",'
+        '"mineru_present":true,"paddle_path":"/fake/runtime/models/paddleocr/verified",'
+        '"paddle_present":true,"paddle_verified":true,"model_bytes":12884901888,'
+        '"problems":[],"huggingface_cache":null,"huggingface_repositories":[]}]}',
       );
       return 0;
     }

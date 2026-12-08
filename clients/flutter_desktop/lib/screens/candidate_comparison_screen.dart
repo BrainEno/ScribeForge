@@ -10,6 +10,7 @@ import '../services/candidate_comparison_store.dart';
 import '../services/cli_executor.dart';
 import '../services/cli_runner.dart';
 import '../services/desktop_file_picker.dart';
+import '../theme/scribe_theme.dart';
 
 /// A/B comparison is a human quality-evaluation sidecar, never an accepted OCR
 /// decision. The screen deliberately has no `resolve` or project-write action.
@@ -485,7 +486,7 @@ class _CandidateComparisonScreenState extends State<CandidateComparisonScreen> {
           const SizedBox(height: 8),
           Text(
             '并排比较原始 OCR EPUB，并单独保存人工质量评测。A/B 评测不会核准 OCR 内容、修改项目证据或解除可信导出的阻塞。',
-            style: TextStyle(color: Colors.grey.shade700, fontSize: 13),
+            style: TextStyle(color: ScribePalette.neutralInk, fontSize: 13),
           ),
           const SizedBox(height: 12),
           if (sourcePath == null)
@@ -553,7 +554,9 @@ class _CandidateComparisonScreenState extends State<CandidateComparisonScreen> {
     width: double.infinity,
     padding: const EdgeInsets.all(10),
     decoration: BoxDecoration(
-      color: _error == null ? Colors.green.shade50 : Colors.amber.shade50,
+      color: _error == null
+          ? ScribePalette.successSurface
+          : ScribePalette.amberSurface,
       borderRadius: BorderRadius.circular(8),
     ),
     child: SelectableText(_error ?? _notice!),
@@ -584,7 +587,10 @@ class _CandidateComparisonScreenState extends State<CandidateComparisonScreen> {
                   widget.canGenerateCandidates
                       ? '可直接导出原始候选；页眉页脚不会过滤，不能作为已校对成品。'
                       : '一键生成要求所有页面都已有双引擎 OCR 结果；也可以手动加载现有 EPUB。',
-                  style: TextStyle(color: Colors.grey.shade700, fontSize: 12),
+                  style: TextStyle(
+                    color: ScribePalette.neutralInk,
+                    fontSize: ScribeType.caption,
+                  ),
                 ),
               ],
             ),
@@ -616,7 +622,7 @@ class _CandidateComparisonScreenState extends State<CandidateComparisonScreen> {
               padding: const EdgeInsets.only(top: 8),
               child: Text(
                 '至少一份 EPUB 未用 page-N 文件名标记源页；当前按 spine 顺序对齐，请谨慎解释跨页差异。',
-                style: TextStyle(color: Colors.orange.shade900, fontSize: 12),
+                style: TextStyle(color: ScribePalette.amber, fontSize: 12),
               ),
             ),
           const SizedBox(height: 8),
@@ -624,7 +630,7 @@ class _CandidateComparisonScreenState extends State<CandidateComparisonScreen> {
           const SizedBox(height: 8),
           Text(
             '本页：${summary.sharedLines} 行相同 · ${summary.changedRows} 行差异',
-            style: TextStyle(color: Colors.grey.shade700, fontSize: 12),
+            style: TextStyle(color: ScribePalette.neutralInk, fontSize: 12),
           ),
           const SizedBox(height: 6),
           _buildDiffTable(),
@@ -649,11 +655,11 @@ class _CandidateComparisonScreenState extends State<CandidateComparisonScreen> {
           if (candidate.creator != null && candidate.creator!.isNotEmpty)
             Text(
               '引擎：${candidate.creator}',
-              style: TextStyle(color: Colors.grey.shade700, fontSize: 11),
+              style: TextStyle(color: ScribePalette.neutralInk, fontSize: 11),
             ),
           Text(
             'SHA-256 ${candidate.sha256.substring(0, 12)}… · 未验证',
-            style: TextStyle(color: Colors.grey.shade600, fontSize: 10),
+            style: TextStyle(color: ScribePalette.neutralInk, fontSize: 10),
           ),
         ],
       ),
@@ -742,16 +748,18 @@ class _CandidateComparisonScreenState extends State<CandidateComparisonScreen> {
     width: double.infinity,
     padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
     decoration: BoxDecoration(
-      color: changed ? Colors.amber.shade50 : Colors.white,
+      color: changed ? ScribePalette.amberSurface : ScribePalette.paper,
       borderRadius: BorderRadius.circular(5),
       border: Border.all(
-        color: changed ? Colors.amber.shade200 : Colors.grey.shade200,
+        color: changed
+            ? ScribePalette.amberSurface
+            : ScribePalette.surfaceMuted,
       ),
     ),
     child: SelectableText(
       text ?? '∅（此处无对应行）',
       style: TextStyle(
-        color: text == null ? Colors.grey.shade700 : null,
+        color: text == null ? ScribePalette.neutralInk : null,
         fontStyle: text == null ? FontStyle.italic : null,
       ),
     ),
@@ -790,7 +798,7 @@ class _CandidateComparisonScreenState extends State<CandidateComparisonScreen> {
             const SizedBox(height: 6),
             Text(
               '此选择只比较候选质量，不是对任一 OCR 文本的接受决定。',
-              style: TextStyle(color: Colors.grey.shade700, fontSize: 12),
+              style: TextStyle(color: ScribePalette.neutralInk, fontSize: 12),
             ),
             const SizedBox(height: 10),
             Wrap(
@@ -823,7 +831,7 @@ class _CandidateComparisonScreenState extends State<CandidateComparisonScreen> {
               const SizedBox(height: 6),
               SelectableText(
                 '评测旁路文件：$_savedSidecarPath',
-                style: TextStyle(color: Colors.grey.shade600, fontSize: 11),
+                style: TextStyle(color: ScribePalette.neutralInk, fontSize: 11),
               ),
             ],
           ],

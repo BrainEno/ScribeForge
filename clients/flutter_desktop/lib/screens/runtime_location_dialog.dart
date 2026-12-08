@@ -25,6 +25,7 @@ class RuntimeLocationDialog extends StatefulWidget {
     required this.filePicker,
     required this.service,
     required this.activate,
+    this.initialModelsRoot = '',
   });
 
   final RuntimeLocationPreferences preferences;
@@ -32,6 +33,11 @@ class RuntimeLocationDialog extends StatefulWidget {
   final DesktopFilePicker filePicker;
   final RuntimeLocationService service;
   final ActivateRuntimeLocation activate;
+
+  /// Pre-fills the model directory, e.g. a location found by
+  /// `runtime-discover-models`. The user still has to run the location check
+  /// and confirm, so a discovery result is never activated unseen.
+  final String initialModelsRoot;
 
   @override
   State<RuntimeLocationDialog> createState() => _RuntimeLocationDialogState();
@@ -56,7 +62,11 @@ class _RuntimeLocationDialogState extends State<RuntimeLocationDialog> {
     _runtime = TextEditingController(
       text: widget.preferences.active.runtimeRoot,
     );
-    _models = TextEditingController(text: widget.preferences.active.modelsRoot);
+    _models = TextEditingController(
+      text: widget.initialModelsRoot.isNotEmpty
+          ? widget.initialModelsRoot
+          : widget.preferences.active.modelsRoot,
+    );
   }
 
   @override
@@ -420,6 +430,16 @@ class _RuntimeLocationDialogState extends State<RuntimeLocationDialog> {
                 ],
                 if (_error case final error?) ...<Widget>[
                   const SizedBox(height: 12),
+                  if (_selection.usesExistingModels) ...<Widget>[
+                    Text(
+                      '想直接复用这份已有模型、不必先建立新环境？请回到'
+                      '「设置 → 检测结果与存储」，在环境检查完成后点击'
+                      '「使用这些模型」。那里会用同一套检查确认模型完整后再切换。',
+                      key: const ValueKey('model-reuse-guidance'),
+                      style: theme.textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: 6),
+                  ],
                   SelectableText(
                     '$error',
                     style: TextStyle(color: theme.colorScheme.error),

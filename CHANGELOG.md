@@ -6,6 +6,73 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **F-019 follow-up (Windows).** Opening the pdfium document once left a file
+  handle open for the whole import, so `verified_source_snapshot` could not
+  remove the snapshot directory on Windows and the source stayed locked
+  (`test_process_pdf_keeps_every_page_bound_to_same_snapshot` failed there).
+  `PageSource` now declares `close()`, and both the CLI import and
+  `diagnose_book` release the source before the snapshot is cleaned up.
+- **Frozen backend startup.** `pdf_pages.py` imported `typing_extensions` for
+  `Self` while the package never declared it; it was only present because the
+  dev extra pulled it in via `mypy`, so the PyInstaller build (installed with
+  `-e .` and `pyinstaller` only) crashed on the first import. The annotation is
+  now the plain class name (Python 3.10-safe) and `typing_extensions` is a
+  declared runtime dependency so no module can rely on another package pulling
+  it in.
+
+### Added
+
+- **Local model reuse.** `scribeforge runtime-discover-models [--json]` finds OCR
+  models that are already downloaded on this machine without writing anything.
+  The scan is bounded (depth 3, 50 candidates) and only marks a directory
+  `reusable` when the full managed layout exists *and* the PaddleOCR weights pass
+  their locked SHA-256 checks; an incomplete layout lists what is missing, and a
+  Hugging Face cache holding the pinned snapshots is reported separately instead
+  of being promised as reusable (`src/scribeforge/runtime/discovery.py`).
+- `runtime-status --json` now includes a `models` block (MinerU presence/size,
+  PaddleOCR verification state and problems, Hugging Face cache hits) so the
+  desktop client can label a reinstall as "already on disk".
+- Flutter **first-run wizard** rewritten as a four-step journey (machine check →
+  engine environments → models → sample self-check) with a shared step model
+  (`lib/models/setup_journey.dart`), disk budget card, model-reuse card with
+  one-click "使用这些模型", collapsed support panels and a trust footer.
+- **Library first-run banner** with exactly one primary action (connect core /
+  configure OCR / import first book); a successful setup now ends with
+  **去导入书籍** instead of the settings page.
+- Settings reorganized into grouped sections (本地模型, 检测结果与存储,
+  复核与高级配置, 运行时状态（只读）) with a model-presence summary and a
+  "查找本机已有模型" action.
+- Shared UI components `ScribeStatusPill`, `ScribeStepList`, `ScribeTrustFooter`
+  and palette tokens `surfaceMuted`, `surfaceRaised`, `neutralInk`,
+  `imageBackdrop`, `imagePlaceholder`, `selectionOutline`, `onImage`; the
+  recurring 12/13/14/17 px sizes live on `ScribeType` (`caption`, `label`,
+  `body`, `sectionTitle`) instead of bare numbers. The help
+  dialog now teaches the same four-step journey.
+- The wizard's model search hands a verified folder to the existing
+  runtime-location flow (`runtime-location-check` → `setup` → activate), so
+  "使用这些模型" is validated by the CLI before anything is switched; a failed
+  location check explains how to use the model section instead.
+- After a setup that ends without a ready runtime, the workspace lands on
+  **设置 → 本地模型** rather than repeating "download and configure", so a user
+  who declined a re-download because the models already exist has an immediate
+  next step.
+- `tool/bootstrap_desktop.{ps1,sh}` now fail with the exact fix (missing
+  Flutter, `wrong content-hash` mirror) and end with the in-app next step.
+
+### Changed
+
+- Screens no longer use raw `Colors.grey.shadeNN` / `orange` / `red` / `green`;
+  they use `ScribePalette` tokens, so neutral text meets AA contrast and every
+  state reads the same across the wizard, settings and processing pages.
+- README quick start rewritten around the in-app wizard (5-minute table,
+  privacy and disk guarantees, model-reuse rules) and the CLI examples now show
+  `setup --json` and `runtime-discover-models`; the removed `scribeforge ui`
+  command is gone from the docs. `docs/ui.md` was rewritten for the Flutter
+  client, `design-pattern.md` gained the onboarding rules, and
+  `docs/runtime-manager.md` documents model reuse.
+
 ## [0.1.2] - 2026-12-03
 
 ### Fixed

@@ -15,6 +15,38 @@ abstract final class ScribePalette {
   static const Color amberSurface = Color(0xFFFFF4DF);
   static const Color info = Color(0xFF315F8C);
   static const Color infoSurface = Color(0xFFEAF2FA);
+
+  /// Quiet neutral surfaces (metadata rows, inline measurements, skeletons).
+  /// Screens must use these instead of ad-hoc `Colors.grey.shadeNN` values so
+  /// every neutral in the workbench stays on the same warm-paper ramp.
+  static const Color surfaceMuted = Color(0xFFF0F2ED);
+  static const Color surfaceRaised = Color(0xFFFAFBF8);
+
+  /// Neutral foreground for secondary metadata that still needs AA contrast
+  /// on [paper]. Darker than a typical `grey.shade600` on purpose.
+  static const Color neutralInk = Color(0xFF5C6762);
+
+  /// Backdrop behind page imagery. Near-black, never pure black, so crops and
+  /// scan edges stay readable and the surrounding chrome remains calm.
+  static const Color imageBackdrop = Color(0xFF20211F);
+
+  /// Placeholder fill while an image is missing or still decoding.
+  static const Color imagePlaceholder = Color(0xFFE7EAE5);
+
+  /// Outline drawn around the selected region on a page raster.
+  static const Color selectionOutline = Color(0xFFF0C86A);
+
+  /// Text/labels rendered on top of [imageBackdrop].
+  static const Color onImage = Color(0xFFF7F8F4);
+}
+
+/// Type sizes that recur outside `Theme.textTheme` (badges, dense captions).
+/// Named so a reader can tell "small on purpose" from a stray number.
+abstract final class ScribeType {
+  static const double caption = 12;
+  static const double label = 13;
+  static const double body = 14;
+  static const double sectionTitle = 17;
 }
 
 /// Four-point spacing rhythm for workspace layout and shared components.
@@ -139,6 +171,35 @@ abstract final class ScribeTheme {
           size: 21,
         ),
       ),
+      snackBarTheme: const SnackBarThemeData(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: ScribePalette.ink,
+        contentTextStyle: TextStyle(
+          color: ScribePalette.paper,
+          fontSize: ScribeType.body,
+        ),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(ScribeRadii.control)),
+        ),
+      ),
+      tooltipTheme: const TooltipThemeData(
+        waitDuration: Duration(milliseconds: 500),
+      ),
+      listTileTheme: const ListTileThemeData(
+        iconColor: ScribePalette.mutedInk,
+        textColor: ScribePalette.ink,
+        contentPadding: EdgeInsets.symmetric(horizontal: ScribeSpacing.x4),
+        minVerticalPadding: ScribeSpacing.x2,
+      ),
+      expansionTileTheme: const ExpansionTileThemeData(
+        iconColor: ScribePalette.mutedInk,
+        collapsedIconColor: ScribePalette.mutedInk,
+        textColor: ScribePalette.ink,
+        collapsedTextColor: ScribePalette.ink,
+      ),
+      progressIndicatorTheme: const ProgressIndicatorThemeData(
+        linearMinHeight: 6,
+      ),
       dividerTheme: const DividerThemeData(
         color: ScribePalette.border,
         thickness: 1,
@@ -166,6 +227,19 @@ abstract final class ScribeTheme {
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.all(Radius.circular(ScribeRadii.card)),
           side: BorderSide(color: ScribePalette.border),
+        ),
+      ),
+      chipTheme: const ChipThemeData(
+        backgroundColor: ScribePalette.surfaceMuted,
+        side: BorderSide(color: ScribePalette.border),
+        labelStyle: TextStyle(
+          color: ScribePalette.ink,
+          fontSize: ScribeType.caption,
+          fontWeight: FontWeight.w500,
+        ),
+        padding: EdgeInsets.symmetric(
+          horizontal: ScribeSpacing.x2,
+          vertical: ScribeSpacing.x1,
         ),
       ),
       inputDecorationTheme: InputDecorationTheme(

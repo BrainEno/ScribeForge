@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import '../../models/textless_confirmation.dart';
 import '../../services/textless_confirmation_service.dart';
+import '../../theme/scribe_theme.dart';
 import '../evidence/ocr_evidence_list.dart';
 
 class TextlessConfirmationScreen extends StatefulWidget {
@@ -206,7 +207,7 @@ class _TextlessConfirmationScreenState
         height: 400,
         width: double.infinity,
         child: ColoredBox(
-          color: Colors.black87,
+          color: ScribePalette.imageBackdrop,
           child: InteractiveViewer(
             transformationController: _zoom,
             maxScale: 8,

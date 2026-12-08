@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'model_discovery.dart';
+
 class RuntimeStatusSnapshot {
   const RuntimeStatusSnapshot({
     required this.runtimeRoot,
@@ -9,6 +11,7 @@ class RuntimeStatusSnapshot {
     required this.paths,
     required this.backends,
     this.disk,
+    this.models,
   });
 
   final String runtimeRoot;
@@ -21,6 +24,10 @@ class RuntimeStatusSnapshot {
   /// Disk preflight for the first run (issue #214); null when the CLI did
   /// not report it (older CLI builds).
   final DiskPreflight? disk;
+
+  /// Which locked OCR models are already on disk (model reuse); null when
+  /// the CLI predates model discovery.
+  final ManagedModelsStatus? models;
 
   factory RuntimeStatusSnapshot.fromJsonText(String source) {
     final decoded = jsonDecode(source);
@@ -52,6 +59,11 @@ class RuntimeStatusSnapshot {
       disk: json['disk'] is Map
           ? DiskPreflight.fromMap(
               Map<String, dynamic>.from(json['disk'] as Map),
+            )
+          : null,
+      models: json['models'] is Map
+          ? ManagedModelsStatus.fromMap(
+              Map<String, dynamic>.from(json['models'] as Map),
             )
           : null,
     );

@@ -351,6 +351,10 @@ extension _WorkspaceProcessing on _UnifiedWorkspaceState {
       });
       return;
     }
+    // The wizard cannot open another dialog on top of itself reliably, so it
+    // records the folder the user picked and the validated runtime-location
+    // flow runs here, after it closes.
+    var reuseModelsRoot = '';
     final attempted = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
@@ -359,11 +363,30 @@ extension _WorkspaceProcessing on _UnifiedWorkspaceState {
         runSetup: _executeSetup,
         cancelSetup: _cliExecutor.cancel,
         autoStart: autoStart,
+        discoverModels: _discoverExistingModels,
+        onUseExistingModels: (modelsRoot) async => reuseModelsRoot = modelsRoot,
       ),
     );
-    if (!mounted || attempted != true) return;
+    if (!mounted) return;
+    if (reuseModelsRoot.isNotEmpty) {
+      await _openRuntimeLocations(modelsRoot: reuseModelsRoot);
+      return;
+    }
+    if (attempted != true) return;
     await _refreshRuntimeStatus();
-    if (!mounted || !_ocrRuntimeReady) return;
+    if (!mounted || !_ocrRuntimeReady) {
+      // The user may have refused to download again *because* the models are
+      // already somewhere on disk. Land on the model section instead of a
+      // dead-end banner that only repeats "download and configure".
+      _updateWorkspace(() {
+        if (_runtimeSetupActionRequired && _backendConnected) {
+          _selectedIndex = 6;
+          _notice = null;
+          _error = null;
+        }
+      });
+      return;
+    }
     _continueAfterRuntimeSetup();
   }
 
@@ -373,6 +396,61 @@ extension _WorkspaceProcessing on _UnifiedWorkspaceState {
       _notice = '环境已就绪，可以继续导入或处理书籍。';
       _runtimeSetupActionRequired = false;
     });
+    // First success should end with the user's book, not the settings page:
+    // offer the import step immediately (README: 返回工作台 → 去导入).
+    if (_pdfPath == null && mounted) {
+      unawaited(_offerFirstImport());
+    }
+  }
+
+  /// Asks the user whether to import a book right after a successful setup.
+  Future<void> _offerFirstImport() async {
+    final import = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('环境已就绪'),
+        content: const Text(
+          'OCR 环境已在本机准备完成。现在导入第一本扫描书，开始试跑吗？\n\n'
+          '也可以稍后从「书籍」页导入。',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('稍后再说'),
+          ),
+          FilledButton.icon(
+            key: const ValueKey('import-after-setup'),
+            onPressed: () => Navigator.of(context).pop(true),
+            icon: const Icon(Icons.add),
+            label: const Text('去导入书籍'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || import != true) return;
+    await _pickPdf();
+    if (mounted && _pdfPath != null) {
+      _updateWorkspace(() => _selectedIndex = 1);
+    }
+  }
+
+  /// Runs `runtime-discover-models` (read-only) for the setup wizard.
+  Future<ModelDiscoveryReport> _discoverExistingModels() async {
+    var output = '';
+    final diagnostics = StringBuffer();
+    final exitCode = await _rawCliExecutor.run(
+      executable: _cliExecutable,
+      arguments: ScribeForgeCli.discoverModelsArguments(
+        runtimeRoot: _runtimeStatus?.runtimeRoot,
+      ),
+      onOutput: (chunk) => output += chunk,
+      onError: (chunk) => diagnostics.write(chunk),
+    );
+    if (exitCode != 0) {
+      final detail = diagnostics.toString().trim();
+      throw StateError(detail.isNotEmpty ? detail : '查找本地模型失败（退出码 $exitCode）。');
+    }
+    return ModelDiscoveryReport.fromJsonText(output);
   }
 
   Future<int> _executeSetup({
@@ -418,6 +496,15 @@ extension _WorkspaceProcessing on _UnifiedWorkspaceState {
 
   // ------------------------------------------------------------------ build
 
+  /// One short line describing the current job, without deep inline nesting.
+  String _currentTaskLine() {
+    final job = _projectStatus?.currentJob;
+    if (job == null) return '正在导入页面或准备 OCR 运行时…';
+    final stage = _stageLabel(job.stage);
+    final page = job.pageIndex == null ? '' : ' · 第 ${job.pageIndex! + 1} 页';
+    return '当前任务：$stage$page';
+  }
+
   Widget _buildProcessPage() {
     final hasFailedJobs = (_projectStatus?.failedJobs ?? 0) > 0;
     final blockedReason = _processBlockedReason();
@@ -438,7 +525,7 @@ extension _WorkspaceProcessing on _UnifiedWorkspaceState {
               Text(
                 this._engineComboSummary(),
                 key: const ValueKey('engine-combo-summary'),
-                style: TextStyle(color: Colors.grey.shade600, fontSize: 12),
+                style: TextStyle(color: ScribePalette.neutralInk, fontSize: 12),
               ),
               const SizedBox(height: 20),
               WorkspaceFileField(
@@ -515,8 +602,8 @@ extension _WorkspaceProcessing on _UnifiedWorkspaceState {
                             : _runProcess),
                   style: FilledButton.styleFrom(
                     minimumSize: const Size.fromHeight(48),
-                    backgroundColor: _processing ? Colors.red.shade700 : null,
-                    foregroundColor: _processing ? Colors.white : null,
+                    backgroundColor: _processing ? ScribePalette.amber : null,
+                    foregroundColor: _processing ? ScribePalette.onImage : null,
                   ),
                 ),
               ),
@@ -529,8 +616,8 @@ extension _WorkspaceProcessing on _UnifiedWorkspaceState {
                 key: const ValueKey('process-readiness-message'),
                 style: TextStyle(
                   color: blockedReason == null
-                      ? Colors.grey.shade700
-                      : Colors.orange.shade900,
+                      ? ScribePalette.neutralInk
+                      : ScribePalette.amber,
                 ),
               ),
               if (!_projectSourceMatches && !_statusLoading && !_busy) ...[
@@ -586,24 +673,24 @@ extension _WorkspaceProcessing on _UnifiedWorkspaceState {
                 const LinearProgressIndicator(),
                 const SizedBox(height: 6),
                 Text(
-                  _projectStatus?.currentJob == null
-                      ? '正在导入页面或准备 OCR 运行时…'
-                      : '当前任务：${_stageLabel(_projectStatus!.currentJob!.stage)}'
-                            '${_projectStatus!.currentJob!.pageIndex == null ? '' : ' · 第 ${_projectStatus!.currentJob!.pageIndex! + 1} 页'}',
-                  style: TextStyle(color: Colors.grey.shade700, fontSize: 12),
+                  _currentTaskLine(),
+                  style: const TextStyle(color: ScribePalette.neutralInk),
                 ),
               ],
               if (_pdfPath != null) ...[
                 const SizedBox(height: 16),
                 const Text(
                   '项目存储目录：',
-                  style: TextStyle(fontSize: 12, color: Colors.grey),
+                  style: TextStyle(
+                    fontSize: ScribeType.caption,
+                    color: ScribePalette.neutralInk,
+                  ),
                 ),
                 const SizedBox(height: 4),
                 SelectableText(
                   _projectStorePath ??
                       ScribeForgeCli.defaultStorePath(_pdfPath!),
-                  style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+                  style: Theme.of(context).textTheme.bodySmall,
                 ),
                 Align(
                   alignment: Alignment.centerLeft,

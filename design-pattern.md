@@ -26,6 +26,21 @@ Use `ScribeTheme`, `ScribePalette`, `ScribeSpacing`, `ScribeRadii`, and the shar
 | Success | `ScribePalette.success` | Completed, healthy, verified |
 | Attention | `ScribePalette.amber` | Warnings and review-needed states |
 | Error | `ColorScheme.error` | Failed operation or blocking integrity issue |
+| Quiet surface | `ScribePalette.surfaceMuted` / `surfaceRaised` | Metadata rows, step lists, nested panels |
+| Neutral ink | `ScribePalette.neutralInk` | Secondary metadata that still needs AA contrast |
+| Image backdrop | `ScribePalette.imageBackdrop` | Behind page rasters and crops; near-black, never pure black |
+| Image placeholder | `ScribePalette.imagePlaceholder` | Missing/loading image tiles |
+| Selection outline | `ScribePalette.selectionOutline` | Region boxes drawn over a page raster |
+| On-image text | `ScribePalette.onImage` | Labels and button text on the image backdrop |
+
+**No raw color constants outside `theme/`.** `Colors.grey.shadeNN`, `Colors.orange`,
+`Colors.red`, `Colors.green`, `Colors.black87` and literal `Color(0x…)` values drifted in
+tone and contrast before v0.1.3. Use the palette tokens above; the only permitted bare
+constant is `Colors.transparent` (a structural value, not a brand color).
+
+```
+rg "Colors\.[a-zA-Z]|Color\(0x" lib | rg -v "^lib/theme/"   # must be empty
+```
 
 Use semantic `ColorScheme` roles in widgets (`primary`, `surface`, `error`, etc.). Success, attention, and error states must include an icon and text label, not just a color change. Candidate content must carry an explicit “未验证”/“候选” label.
 
@@ -38,6 +53,9 @@ Use `ScribeRadii.control` (`8` px) for controls, `ScribeRadii.card` (`12` px) fo
 ### Typography
 
 Use the platform sans-serif through the shared `TextTheme`—no per-screen font imports.
+Dense captions and badges that cannot use a `TextTheme` role take a named size from
+`ScribeType` (`caption` 12, `label` 13, `body` 14, `sectionTitle` 17) rather than a
+bare number, so a reviewer can tell a deliberate dense style from a stray `fontSize`. 
 
 | Use | Style |
 | --- | --- |
@@ -79,9 +97,43 @@ Kinds: info, success, warning, error. Each banner has an icon, concise title, an
 
 Required: icon, title, message. Optional: primary action. State the missing prerequisite and provide a direct next step when possible.
 
+### `ScribeStatusPill`
+
+Compact semantic label (icon + text + colour) for backend states, setup steps and model presence. Every place that says "ready / missing / verifying" uses this widget, so state language is identical across the wizard, settings and processing pages.
+
+### `ScribeStepList`
+
+Numbered checklist fed by `lib/models/setup_journey.dart`. The first-run wizard, settings card and help dialog render the same four steps (`environment → engines → models → verification`) so a user who learned the flow once recognises it everywhere. Long installs must always show a finite, ordered checklist plus one progress line — never a scrolling log alone.
+
+### `ScribeTrustFooter`
+
+Quiet list of concrete guarantees shown before the first big download: where data lives, that system Python is untouched, that cancelling keeps finished work, and that VLM stays off. First-run copy must answer “where does this go, how big is it, what does it touch?” before the primary button.
+
 ### Buttons and fields
 
 Use themed Material 3 `FilledButton` for the primary action, `OutlinedButton` for a secondary action, and `TextButton` for low-emphasis navigation. Use `IconButton` only for a single, discoverable icon action with a tooltip. Inputs use `InputDecorationTheme`; labels remain visible when the value is empty. Disable unavailable actions and explain the prerequisite nearby.
+
+## First-run onboarding
+
+The desktop client is the only entry point, so setup is a product surface, not a log viewer.
+
+- The Library page always shows exactly one primary next action (`_firstRunOnboarding`): connect the core, configure the runtime, or import the first book.
+- The setup wizard (`RuntimeSetupDialog`) is a four-step journey with a checklist, a budget card, a model-reuse card and one progress line. Raw phases/steps stay in a collapsed "最近进度" panel for support, not as the main content.
+- Already-downloaded models are detected before any download starts. The client runs `runtime-discover-models` (read-only) and `runtime-status`, and labels a reinstall as "模型已在本机，将跳过下载" instead of showing an unexplained wait. Reuse is only offered for directories the CLI would accept; a Hugging Face cache is reported as "已下载，仍需落地" rather than a false promise.
+- Choosing "使用这些模型" does not activate anything immediately: the wizard
+  records the folder, and the host opens the existing **运行环境与模型位置**
+  dialog after the wizard closes. That dialog runs `runtime-location-check`,
+  prepares the candidate with `setup`, and only switches on **启用此环境**.
+  Never activate a discovered directory without that check.
+- A successful setup ends with **去导入书籍**, not with the settings page. A
+  setup that ends without a ready runtime lands on **设置 → 本地模型**, so a
+  user who declined a duplicate download is not left on a dead-end banner.
+- Every failure names the failed step and offers per-engine repair; the
+  diagnostic text stays selectable.
+- Support detail (per-engine state, raw phases, diagnostics) lives in
+  `ExpansionTile`s that auto-expand only when something failed. The collapsed
+  state is the default first impression; tests must scroll controls into view
+  before tapping them in the 600 px dialog body.
 
 ## Interaction and operation states
 

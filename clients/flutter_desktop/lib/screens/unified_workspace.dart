@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 
 import '../l10n/desktop_strings.dart';
 import '../models/export_readiness.dart';
+import '../models/model_discovery.dart';
 import '../models/next_step_guidance.dart';
 import '../models/processing_report.dart';
 import '../models/project_status.dart';
@@ -170,6 +171,8 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
   String? _runtimeStatusError;
   bool _runtimeLoading = true;
   bool _runtimeCleaning = false;
+  bool _discoveringModels = false;
+  ModelDiscoveryReport? _discoveryReport;
 
   // 复核队列（来自 `scribeforge review --json` 的稳定契约）
   final List<ReviewQueueItem> _reviewQueue = [];

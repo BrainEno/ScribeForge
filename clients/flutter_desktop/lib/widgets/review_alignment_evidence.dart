@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/review_queue.dart';
+import '../theme/scribe_theme.dart';
 
 class ReviewAlignmentEvidence extends StatelessWidget {
   const ReviewAlignmentEvidence({required this.item, super.key});
@@ -46,7 +47,7 @@ class ReviewAlignmentEvidence extends StatelessWidget {
             '对齐状态：$_statusLabel',
             style: TextStyle(
               fontWeight: FontWeight.w600,
-              color: ambiguity == null ? null : Colors.orange.shade900,
+              color: ambiguity == null ? null : ScribePalette.amber,
             ),
           ),
           const SizedBox(height: 3),
@@ -63,7 +64,7 @@ class ReviewAlignmentEvidence extends StatelessWidget {
             Text(
               '结构映射不确定：请人工选择候选映射；VLM 或机器共识不能绕过此复核。',
               style: TextStyle(
-                color: Colors.orange.shade900,
+                color: ScribePalette.amber,
                 fontWeight: FontWeight.w600,
               ),
             ),

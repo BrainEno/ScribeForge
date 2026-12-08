@@ -4,11 +4,29 @@ The Runtime Manager exists so ScribeForge behaves like a normal desktop applicat
 
 ## User experience
 
-Run `scribeforge setup` before the first book is processed. The standalone
-wizard does not require a project store; it detects hardware, shows each backend
-state, and offers install-all plus per-backend repair actions. Downloads and model
-initialization run outside the UI event loop, and phase/status messages are
-streamed into the activity panel.
+The Flutter desktop client is the entry point. On first launch it shows one
+primary action (**下载并配置**) and runs `scribeforge setup --json --cancelable`
+from inside the app; users never open a terminal. The wizard is a four-step
+journey — machine check, engine environments, models, sample self-check — and
+keeps raw phase/step events in a collapsed progress panel for support.
+
+Before any download starts the client also asks two read-only questions:
+
+- `runtime-status --json` — hardware, per-backend state, disk preflight and a
+  `models` block showing which locked models already exist on this machine;
+- `runtime-discover-models --json` — bounded scan of the runtime directory,
+  explicit search roots and the per-user application folders for a complete,
+  hash-verified model layout that `--model-location` would accept.
+
+A detected model is surfaced as "已检测到本机模型，将直接复用" and a reinstall
+or repair skips the model step instead of re-downloading it. Reuse is offered
+only for directories the CLI would actually accept; a Hugging Face cache that
+holds the pinned snapshots is reported as "已下载，仍需落地" rather than a
+false promise. Discovery never writes to disk.
+
+Downloads and model initialization run outside the UI event loop, and
+phase/status messages are streamed into the wizard. A backend can be repaired by
+name without touching the other engine.
 
 On first launch the user should see setup progress such as:
 
@@ -33,7 +51,9 @@ The current lifecycle is:
 3. create each private backend environment at a unique staging path with uv's
    relocatable scripts;
 4. install only from the backend's complete universal, hash-locked requirements;
-5. prefetch required OCR models;
+5. prefetch required OCR models — an already present, integrity-checked model
+   directory is reused instead of downloaded again (`runtime/models`, or the
+   catalogue-bound directory selected for `--model-location`);
 6. verify model integrity and runtime startup using the staging executables;
 7. atomically publish the staging environment, restore any previous environment
    if publication fails, and mark the backend `ready` only after health checks pass.
@@ -137,7 +157,26 @@ All managed data stays under the ScribeForge runtime root:
 
 Environment variables route MinerU and PaddleX model storage, Hugging Face /
 ModelScope downloads, Paddle framework data, `uv` cache, and managed Python
-installations into these directories. Managed Paddle workers additionally receive
+installations into these directories.
+
+## Model reuse
+
+`runtime-discover-models` (read-only) reports every location that looks like a
+model root:
+
+- a managed layout (`mineru/` plus `paddleocr/verified/PP-OCRv4_mobile_{det,rec}/`)
+  is `reusable` only when all required files exist **and** the Paddle weights
+  pass their locked SHA-256 checks;
+- an incomplete directory lists exactly what is missing (`problems`);
+- a Hugging Face cache containing the pinned Paddle repositories is reported
+  separately, because it proves the download can be skipped but still has to be
+  materialised into the verified layout.
+
+The scan is bounded (depth 3, at most 50 candidates, directory-size walk
+capped) and failure-tolerant: unreadable directories are skipped, never
+fatal. `scribeforge runtime-clean --models` refuses to touch external model
+directories, so a reused folder always stays owned by the user.
+ Managed Paddle workers additionally receive
 `SCRIBEFORGE_PADDLE_MODELS_ROOT`; they re-verify every locked model file before
 invoking the engine and pass explicit detection/recognition model directories.
 
