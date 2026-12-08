@@ -105,3 +105,48 @@ jobs:
       - name: Run Flutter tests on Windows
         shell: bash
         run: flutter test --reporter expanded --no-color --timeout 3m
+
+  macos-desktop:
+    # macOS ships a .dmg in every release, so its toolchain has to prove the
+    # analyzer and tests pass there too. Windows and Intel Macs differ in
+    # filesystem case-insensitivity and path handling, which is exactly where
+    # the backend resolver's candidate list has gone wrong before.
+    runs-on: macos-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: clients/flutter_desktop
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+          cache: true
+      # Analyze and test the checked-in sources BEFORE `flutter create` runs.
+      # The generator rewrites analysis_options.yaml and drops the template's
+      # own lib/main.dart into the tree, so analysing afterwards would check
+      # files that are not ours and silently lose the repository's linter
+      # rules. The Windows packaging job follows the same order by only
+      # generating the runner right before its build.
+      - name: Resolve dependencies
+        run: flutter pub get
+      - name: Format Dart source
+        run: dart format --set-exit-if-changed .
+      - name: Analyze Flutter client
+        shell: bash
+        run: flutter analyze --machine
+      - name: Run Flutter tests on macOS
+        shell: bash
+        run: flutter test --reporter expanded --no-color --timeout 3m
+      - name: Generate the macOS runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Generated runner code is not committed; it is only needed to build.
+          flutter create --platforms=macos --project-name scribeforge_desktop .
+          # `flutter create` overwrites analysis_options.yaml with its template.
+          # Restore ours so a later step cannot silently lose the lint rules.
+          git checkout -- analysis_options.yaml

@@ -16,8 +16,11 @@ The project is not trying to build yet another OCR engine. It orchestrates multi
 
 包分两类，用途和可信度不同，请按需选择：
 
-- **正式 Release 包（推荐）**：打开 [Releases](https://github.com/BrainEno/ScribeForge/releases) 中最新的 `vX.Y.Z` 版本，下载 `ScribeForge-Setup-x64.exe`（安装器）或 `ScribeForge-windows-x64.zip`（便携版），并用同一页面的 `SHA256SUMS.txt` 校验下载文件（`sha256sum -c` 或 `Get-FileHash`）。Release 由 `vX.Y.Z` 标签自动发布：标签必须指向 `main` 上 `core`/`flutter-desktop`/`flutter-desktop-windows` 检查已通过的提交，打包流程与 CI 完全一致。**当前所有 Windows 资产均未签名**（尚无代码签名证书），SmartScreen/杀毒软件出现警告属预期，发布说明中亦有中英文披露。
-- **未签名的 CI 测试包（临时 artifact）**：打开 GitHub Actions 的 [Windows Desktop Package](https://github.com/BrainEno/ScribeForge/actions/workflows/windows-desktop.yml?query=branch%3Amain)，选择 `main` 上成功且产物未过期的运行，下载 `ScribeForge-windows-x64-unsigned`（需登录 GitHub）。这类 `ScribeForge-Setup-x64.exe` 与便携 ZIP 是 **CI 临时产物**，随运行过期，不属于任何版本，仅供抢先验证，出问题请以 Release 资产为准。
+- **正式 Release 包（推荐）**：打开 [Releases](https://github.com/BrainEno/ScribeForge/releases) 中最新的 `vX.Y.Z` 版本，按平台下载：
+  - **Windows**：`ScribeForge-Setup-x64.exe`（每用户安装器，无需管理员）或 `ScribeForge-windows-x64.zip`（便携版）。
+  - **macOS**：`ScribeForge-macos-universal.dmg`（Apple 芯片与 Intel 通用），打开后把 `ScribeForge.app` 拖进「应用程序」。
+  用同一页面的 `SHA256SUMS.txt` 校验下载文件（`sha256sum -c`、`shasum -a 256 -c` 或 `Get-FileHash`）。Release 由 `vX.Y.Z` 标签自动发布：标签必须指向 `main` 上 `core`/`flutter-desktop`/`flutter-desktop-windows`/`macos-desktop` 检查已通过的提交，打包流程与 CI 完全一致。发布任务会**断言每个声明平台的安装器确实存在**，缺一个 `.dmg` 或 `.exe` 都会失败而不是发出一个只有源码的 Release。**当前所有资产均未签名**（尚无代码签名证书），Windows 的 SmartScreen 警告与 macOS 的「无法验证开发者」提示属预期，发布说明中亦有中英文披露与首次打开步骤。发布时间线与流程见 [docs/release-process.md](docs/release-process.md)。
+- **未签名的 CI 测试包（临时 artifact）**：打开 GitHub Actions 的 [Windows Desktop Package](https://github.com/BrainEno/ScribeForge/actions/workflows/windows-desktop.yml?query=branch%3Amain) 或 [macOS Desktop Package](https://github.com/BrainEno/ScribeForge/actions/workflows/macos-desktop.yml?query=branch%3Amain)，选择 `main` 上成功且产物未过期的运行，下载 `ScribeForge-windows-x64-unsigned` 或 `ScribeForge-macos-universal-unsigned`（需登录 GitHub）。这类安装包是 **CI 临时产物**，随运行过期，不属于任何版本，仅供抢先验证，出问题请以 Release 资产为准。
 
 两类包的安装方式相同：运行 `ScribeForge-Setup-x64.exe`，或完整解压便携 ZIP 后打开 `scribeforge_desktop.exe`。安装器只复制程序文件，**不会**安装 Python、写入系统目录或在后台下载模型；所有运行数据都在下一步由你在应用内决定。
 
@@ -336,4 +339,4 @@ ScribeForge is released under the **Apache License 2.0** — see [LICENSE](LICEN
 Runtime-downloaded engines have their own licenses (notably Surya weights under
 OpenRAIL-M); see the full inventory in [docs/licenses.md](docs/licenses.md).
 Released versions are anchored by git tags and documented in [CHANGELOG.md](CHANGELOG.md)
-(current: v0.1.2).
+(current: v0.2.0).
