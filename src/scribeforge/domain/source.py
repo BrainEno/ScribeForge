@@ -39,12 +39,20 @@ class RenderedPage:
 
 
 class PageSource(Protocol):
-    """Read-only source of raster pages, independent of the concrete file format."""
+    """Read-only source of raster pages, independent of the concrete file format.
+
+    Implementations may hold an open handle on the file they were created from
+    (``PdfPageSource`` keeps a pdfium document open so pages do not re-parse
+    the PDF). Callers must ``close()`` the source when done: on Windows a
+    lingering handle makes the file undeletable, which breaks snapshot cleanup.
+    """
 
     @property
     def page_count(self) -> int: ...
 
     def render_page(self, page_index: int) -> RenderedPage: ...
+
+    def close(self) -> None: ...
 
 
 def page_asset_name(page_index: int, extension: str) -> str:

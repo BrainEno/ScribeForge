@@ -3612,6 +3612,9 @@ def test_process_image_uses_verified_snapshot_if_original_changes_during_import(
                 Image.new("RGB", (81, 121), "black").save(book)
                 return source.render_page(index)
 
+            def close(self) -> None:
+                source.close()
+
         return ChangedSource()
 
     monkeypatch.setattr(cli_module, "open_page_source", change_original_before_render)
@@ -3680,6 +3683,55 @@ def test_process_pdf_keeps_every_page_bound_to_same_snapshot(
     assert snapshot_paths[0] != book and not snapshot_paths[0].exists()
 
 
+def test_process_closes_the_page_source_before_removing_the_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows cannot delete a file that still has an open handle.
+
+    ``PdfPageSource`` keeps its pdfium document open for the whole import, so
+    the CLI has to close it before ``verified_source_snapshot`` removes the
+    snapshot directory. Without that the snapshot survives on Windows and the
+    source stays locked; on Linux the bug is invisible, so assert the close
+    itself rather than the deletion.
+    """
+    book = tmp_path / "book.pdf"
+    first = Image.new("RGB", (40, 60), "white")
+    second = Image.new("RGB", (40, 60), "white")
+    try:
+        first.save(book, format="PDF", save_all=True, append_images=[second])
+    finally:
+        first.close()
+        second.close()
+
+    closed: list[bool] = []
+    original_open = cli_module.open_page_source
+
+    class TrackingSource:
+        def __init__(self, source) -> None:
+            self._source = source
+            self.page_count = source.page_count
+
+        def render_page(self, index):
+            return self._source.render_page(index)
+
+        def close(self) -> None:
+            closed.append(True)
+            self._source.close()
+
+    monkeypatch.setattr(
+        cli_module, "open_page_source", lambda path: TrackingSource(original_open(path))
+    )
+    store_dir = tmp_path / "store"
+    assert (
+        run(
+            ["process", str(book), "--store", str(store_dir), "--no-preprocess"],
+            engine_factory=_factory(),
+        )
+        == 0
+    )
+    assert closed == [True], "the CLI must close the page source exactly once"
+
+
 def test_process_import_exception_cleans_source_snapshot_and_can_retry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3696,6 +3748,9 @@ def test_process_import_exception_cleans_source_snapshot_and_can_retry(
 
             def render_page(self, index):
                 raise RuntimeError("render failed")
+
+            def close(self) -> None:
+                source.close()
 
         return FailingSource()
 

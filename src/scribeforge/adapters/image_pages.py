@@ -25,6 +25,10 @@ class ImagePageSource:
     def page_count(self) -> int:
         return 1
 
+    def close(self) -> None:
+        """Nothing to release: every read opens and closes its own handle."""
+        return
+
     def render_page(self, page_index: int) -> RenderedPage:
         if page_index != 0:
             raise IndexError(f"image source has a single page, got index {page_index}")

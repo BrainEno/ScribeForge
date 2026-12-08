@@ -10,6 +10,7 @@ import re
 import sqlite3
 import sys
 from collections.abc import Callable, Sequence
+from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1658,8 +1659,13 @@ def _process(
         project = next(project for project in store.list_projects() if project.id == project_id)
         import_started = False
         try:
-            with verified_source_snapshot(book, project.source_sha256) as snapshot:
-                source = open_page_source(snapshot)
+            # Closing the source before the snapshot directory is removed
+            # matters on Windows: the PDF holds a file handle, and a still-open
+            # file cannot be deleted.
+            with (
+                verified_source_snapshot(book, project.source_sha256) as snapshot,
+                closing(open_page_source(snapshot)) as source,
+            ):
                 import_started = True
                 imported = import_source(
                     store,

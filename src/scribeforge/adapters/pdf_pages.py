@@ -4,7 +4,6 @@ from io import BytesIO
 from pathlib import Path
 
 import pypdfium2 as pdfium
-from typing_extensions import Self
 
 from scribeforge.domain.source import RenderedPage
 
@@ -74,7 +73,7 @@ class PdfPageSource:
 
         self._document.close()
 
-    def __enter__(self) -> Self:
+    def __enter__(self) -> PdfPageSource:  # noqa: PYI034 - typing_extensions is dev-only
         return self
 
     def __exit__(

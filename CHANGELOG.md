@@ -6,6 +6,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **F-019 follow-up (Windows).** Opening the pdfium document once left a file
+  handle open for the whole import, so `verified_source_snapshot` could not
+  remove the snapshot directory on Windows and the source stayed locked
+  (`test_process_pdf_keeps_every_page_bound_to_same_snapshot` failed there).
+  `PageSource` now declares `close()`, and both the CLI import and
+  `diagnose_book` release the source before the snapshot is cleaned up.
+- **Frozen backend startup.** `pdf_pages.py` imported `typing_extensions` for
+  `Self` while the package never declared it; it was only present because the
+  dev extra pulled it in via `mypy`, so the PyInstaller build (installed with
+  `-e .` and `pyinstaller` only) crashed on the first import. The annotation is
+  now the plain class name (Python 3.10-safe) and `typing_extensions` is a
+  declared runtime dependency so no module can rely on another package pulling
+  it in.
+
 ### Added
 
 - **Local model reuse.** `scribeforge runtime-discover-models [--json]` finds OCR

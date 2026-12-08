@@ -98,8 +98,13 @@ def diagnose_book(database: Path, source: Path, epub: Path) -> dict[str, object]
         if len(projects) != 1:
             raise ValueError("diagnosis requires a single-project store")
         project = projects[0]
-        with verified_source_snapshot(source, project.source_sha256) as snapshot:
-            source_count = open_page_source(snapshot).page_count
+        with (
+            verified_source_snapshot(source, project.source_sha256) as snapshot,
+            # The source holds an open handle on the snapshot; release it before
+            # the snapshot directory is cleaned up (Windows locks the file).
+            closing(open_page_source(snapshot)) as page_source,
+        ):
+            source_count = page_source.page_count
         recorded_source_count = store.source_page_count(project.id)
         pages = store.list_pages(project.id)
         indexes = {page.page_index for page in pages}
