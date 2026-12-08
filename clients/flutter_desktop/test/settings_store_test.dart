@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:scribeforge_desktop/models/recent_projects.dart';
 import 'package:scribeforge_desktop/services/settings_store.dart';
 
 void main() {
@@ -412,5 +413,125 @@ void main() {
       '${temporary.path}${Platform.pathSeparator}settings.json',
     );
     expect(await settingsFile.exists(), isFalse);
+  });
+  group('recent project library', () {
+    test('starts empty on a fresh installation', () async {
+      final store = DesktopSettingsStore(directory: temporary);
+      expect((await store.loadRecentProjects()).isEmpty, isTrue);
+    });
+
+    test('rememberProject also updates the last-project pointer', () async {
+      final store = DesktopSettingsStore(directory: temporary);
+      await store.rememberProject(
+        const RecentProject(storePath: '/books/A.scribeforge', title: 'A'),
+      );
+
+      final reopened = DesktopSettingsStore(directory: temporary);
+      expect(await reopened.loadLastProjectStore(), '/books/A.scribeforge');
+      expect((await reopened.loadRecentProjects()).entries.single.title, 'A');
+    });
+
+    test('reopening a project promotes it instead of duplicating', () async {
+      final store = DesktopSettingsStore(directory: temporary);
+      await store.rememberProject(
+        const RecentProject(storePath: '/books/A.scribeforge', title: 'A'),
+      );
+      await store.rememberProject(
+        const RecentProject(storePath: '/books/B.scribeforge', title: 'B'),
+      );
+      await store.rememberProject(
+        const RecentProject(storePath: '/books/A.scribeforge', title: 'A2'),
+      );
+
+      final recent = await DesktopSettingsStore(directory: temporary)
+          .loadRecentProjects();
+      expect(recent.entries.map((e) => e.title), <String>['A2', 'B']);
+    });
+
+    test(
+      'forgetProject clears the pointer only for the forgotten store',
+      () async {
+        final store = DesktopSettingsStore(directory: temporary);
+        await store.rememberProject(
+          const RecentProject(storePath: '/books/A.scribeforge', title: 'A'),
+        );
+        await store.rememberProject(
+          const RecentProject(storePath: '/books/B.scribeforge', title: 'B'),
+        );
+
+        // Forgetting an older entry must not hijack "resume last project".
+        await store.forgetProject('/books/A.scribeforge');
+        expect(await store.loadLastProjectStore(), '/books/B.scribeforge');
+        expect(
+          (await store.loadRecentProjects()).entries.map((e) => e.title),
+          <String>['B'],
+        );
+
+        // Forgetting the current one does clear it.
+        await store.forgetProject('/books/B.scribeforge');
+        expect(await store.loadLastProjectStore(), isNull);
+        expect((await store.loadRecentProjects()).isEmpty, isTrue);
+      },
+    );
+
+    test(
+      'an older settings file without a library still resumes its book',
+      () async {
+        // Written by a build that only knew `last_project_store`.
+        File('${temporary.path}/settings.json').writeAsStringSync(
+          jsonEncode(<String, Object?>{
+            'last_project_store': '/books/legacy.scribeforge',
+          }),
+        );
+
+        final store = DesktopSettingsStore(directory: temporary);
+        expect(await store.loadLastProjectStore(), '/books/legacy.scribeforge');
+        expect((await store.loadRecentProjects()).isEmpty, isTrue);
+
+        // Once it is reopened, the library is seeded from that single pointer.
+        await store.rememberProject(
+          const RecentProject(
+            storePath: '/books/legacy.scribeforge',
+            title: 'legacy',
+          ),
+        );
+        expect(
+          (await store.loadRecentProjects()).entries.single.title,
+          'legacy',
+        );
+      },
+    );
+
+    test(
+      'a corrupt library entry does not break the rest of the page',
+      () async {
+        File('${temporary.path}/settings.json').writeAsStringSync(
+          jsonEncode(<String, Object?>{
+            'recent_projects': <Object?>[
+              <String, Object?>{
+                'store_path': '/books/ok.scribeforge',
+                'title': 'ok',
+              },
+              <String, Object?>{'title': 'no path'},
+              'junk',
+            ],
+          }),
+        );
+
+        final recent = await DesktopSettingsStore(directory: temporary)
+            .loadRecentProjects();
+        expect(recent.entries.map((e) => e.title), <String>['ok']);
+      },
+    );
+
+    test('saveRecentProjects can clear the library', () async {
+      final store = DesktopSettingsStore(directory: temporary);
+      await store.rememberProject(
+        const RecentProject(storePath: '/books/A.scribeforge', title: 'A'),
+      );
+      await store.saveRecentProjects(RecentProjects.empty);
+
+      expect((await store.loadRecentProjects()).isEmpty, isTrue);
+    });
   });
 }

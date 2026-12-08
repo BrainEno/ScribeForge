@@ -176,9 +176,19 @@ def check_versions(root: Path, version: str) -> list[str]:
         changelog_section(root, version)
     except GateError as error:
         errors.append(str(error))
-    readme = _read(root / "README.md")
-    if f"v{version}" not in readme:
-        errors.append(f"README.md 未提到 v{version}。请更新 README 中的 current: v{version} 标注。")
+    # Both published READMEs carry the current-version pointer, so a release
+    # cannot leave the Chinese page advertising an older build.
+    for name in ("README.md", "README.zh-CN.md"):
+        path = root / name
+        if not path.is_file():
+            if name == "README.zh-CN.md":
+                continue  # optional: a fork may ship only one language
+            errors.append(f"缺少 {name}。")
+            continue
+        if f"v{version}" not in _read(path):
+            errors.append(
+                f"{name} 未提到 v{version}。请更新其中的 current / 当前：v{version} 标注。"
+            )
     return errors
 
 

@@ -46,6 +46,9 @@ def _write_repo(root: Path, *, version: str = _VERSION, skip: set[str] | None = 
         )
     if "readme" not in skip:
         (root / "README.md").write_text(f"# ScribeForge\n\ncurrent: v{version}\n", encoding="utf-8")
+        (root / "README.zh-CN.md").write_text(
+            f"# ScribeForge\n\n当前：v{version}\n", encoding="utf-8"
+        )
     if "changelog" not in skip:
         (root / "CHANGELOG.md").write_text(
             "## [Unreleased]\n\n"
@@ -617,3 +620,37 @@ def test_cli_merge_sums_and_verify_assets(tmp_path: Path) -> None:
         )
         == 0
     )
+
+
+def test_check_requires_both_readmes_to_carry_the_version(tmp_path: Path) -> None:
+    gate = _module()
+    _write_repo(tmp_path)
+    # The English page is fine; the Chinese page still advertises old.
+    (tmp_path / "README.zh-CN.md").write_text("# ScribeForge\n\n当前：v0.0.9\n", encoding="utf-8")
+
+    errors = gate.check_versions(tmp_path, _VERSION)
+
+    assert any("README.zh-CN.md" in error for error in errors)
+    assert not any("README.md 未提到" in error for error in errors)
+
+
+def test_check_accepts_a_repository_with_only_the_english_readme(
+    tmp_path: Path,
+) -> None:
+    # A fork or downstream packaging may ship one language; that is allowed,
+    # but a missing primary README is still an error.
+    gate = _module()
+    _write_repo(tmp_path)
+    (tmp_path / "README.zh-CN.md").unlink()
+
+    assert gate.check_versions(tmp_path, _VERSION) == []
+
+
+def test_check_reports_a_missing_primary_readme(tmp_path: Path) -> None:
+    gate = _module()
+    _write_repo(tmp_path)
+    (tmp_path / "README.md").unlink()
+
+    errors = gate.check_versions(tmp_path, _VERSION)
+
+    assert any("README.md" in error for error in errors)

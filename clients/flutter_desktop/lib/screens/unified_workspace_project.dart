@@ -177,14 +177,84 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
     await _refreshReviewQueue();
   }
 
+  /// Record [storePath] as the newest entry in the project library.
+  ///
+  /// The library is what makes "已导入的书籍" a list instead of a single
+  /// remembered path: without it, closing the app loses every project except
+  /// the last one and the user has to hunt for the folder again.
   void _rememberProjectStore(String storePath) {
+    // Prefer what the project itself reports, then the export title the user
+    // may have edited, and only then the folder name.
+    final statusTitle = _projectStatus?.title.trim() ?? '';
+    final exportedTitle = _exportTitleController.text.trim();
+    final title = statusTitle.isNotEmpty
+        ? statusTitle
+        : exportedTitle.isNotEmpty
+        ? exportedTitle
+        : defaultProjectTitle(storePath);
+    final project = RecentProject(
+      storePath: storePath,
+      title: title,
+      lastOpened: DateTime.now(),
+      sourcePath: _pdfPath,
+    );
+    final next = _recentProjects.upsert(project);
+    _updateWorkspace(() {
+      _recentProjects = next;
+      _recentProjectsLoading = false;
+    });
     unawaited(
-      _settingsStore.saveLastProjectStore(storePath).then((result) {
+      _settingsStore.rememberProject(project).then((result) {
         if (!result.ok && mounted) {
           _updateWorkspace(() => _error = '保存最近项目失败：${result.error}');
         }
       }),
     );
+  }
+
+  /// Open a library entry. A missing project is reported and forgotten rather
+  /// than opening a store that cannot work.
+  Future<void> _openRecentProject(RecentProject project) async {
+    if (!project.existsOnDisk()) {
+      _updateWorkspace(
+        () => _error =
+            '项目文件夹已不存在或不是 ScribeForge 项目：'
+            '${project.storePath}',
+      );
+      return;
+    }
+    await _openProjectAt(project.storePath);
+  }
+
+  /// Forget a library entry without touching the project on disk.
+  Future<void> _forgetRecentProject(RecentProject project) async {
+    final next = _recentProjects.remove(project.storePath);
+    _updateWorkspace(() => _recentProjects = next);
+    final result = await _settingsStore.forgetProject(project.storePath);
+    if (!mounted) return;
+    if (!result.ok) {
+      _updateWorkspace(() => _error = '移除最近项目失败：${result.error}');
+      return;
+    }
+    _updateWorkspace(() => _notice = '已从最近项目移除「${project.title}」，磁盘上的项目未删除。');
+  }
+
+  /// Drop entries whose store or database is gone.
+  ///
+  /// Only the ones that no longer resolve are pruned; an unplugged drive is
+  /// indistinguishable from a deleted folder, so the UI keeps showing the rest
+  /// and reports the missing entry inline instead of failing the whole list.
+  Future<void> _pruneMissingRecentProjects() async {
+    if (_recentProjects.isEmpty) return;
+    final present = _recentProjects.withoutMissing();
+    if (present.length == _recentProjects.length) return;
+    final result = await _settingsStore.saveRecentProjects(present);
+    if (!mounted) return;
+    if (!result.ok) {
+      _updateWorkspace(() => _error = '清理失效项目失败：${result.error}');
+      return;
+    }
+    _updateWorkspace(() => _recentProjects = present);
   }
 
   Future<void> _openProject() async {
@@ -394,24 +464,154 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
         const SizedBox(height: 20),
         if (_statusLoading && _projectStatus == null)
           const LinearProgressIndicator()
-        else if (_projectStatus == null)
-          const Card(
-            child: Padding(
-              padding: EdgeInsets.symmetric(
-                vertical: ScribeSpacing.x10,
-                horizontal: ScribeSpacing.x4,
-              ),
-              child: ScribeEmptyState(
-                icon: Icons.library_books_outlined,
-                title: '尚未选择书籍或打开项目。',
-                message: '支持扫描 PDF、JPG 和 PNG。导入后可检查识别结果，再生成可阅读的 EPUB。',
+        else ...[
+          if (_projectStatus != null) _buildProjectStatusCard(),
+          if (_recentProjects.isNotEmpty) ...<Widget>[
+            const SizedBox(height: ScribeSpacing.x5),
+            _buildRecentProjectsList(),
+          ] else if (_projectStatus == null && !_recentProjectsLoading)
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.symmetric(
+                  vertical: ScribeSpacing.x10,
+                  horizontal: ScribeSpacing.x4,
+                ),
+                child: ScribeEmptyState(
+                  icon: Icons.library_books_outlined,
+                  title: '尚未选择书籍或打开项目。',
+                  message: '支持扫描 PDF、JPG 和 PNG。导入后可检查识别结果，再生成可阅读的 EPUB。',
+                ),
               ),
             ),
-          )
-        else
-          _buildProjectStatusCard(),
+        ],
       ],
     );
+  }
+
+  /// The project library: every book this installation has opened, newest
+  /// first, with dead entries marked instead of hidden.
+  ///
+  /// Upgrading from a single remembered path is handled by seeding this list
+  /// the first time a project is opened again, so an older `settings.json`
+  /// never presents an empty library next to a working "resume" button.
+  Widget _buildRecentProjectsList() {
+    final statuses = _recentProjects.statuses();
+    final current = _projectStorePath;
+    return Card(
+      key: const ValueKey('recent-projects'),
+      child: Padding(
+        padding: const EdgeInsets.all(ScribeSpacing.x4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                const Icon(Icons.history, size: 18),
+                const SizedBox(width: ScribeSpacing.x2),
+                Text(
+                  '最近项目（${statuses.length}）',
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
+                const Spacer(),
+                if (_recentProjectsLoading)
+                  const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                else
+                  TextButton.icon(
+                    key: const ValueKey('prune-recent-projects'),
+                    icon: const Icon(
+                      Icons.cleaning_services_outlined,
+                      size: 16,
+                    ),
+                    label: const Text('清理失效项'),
+                    onPressed: _busy ? null : _pruneMissingRecentProjects,
+                  ),
+              ],
+            ),
+            const SizedBox(height: ScribeSpacing.x1),
+            for (final status in statuses)
+              _buildRecentProjectRow(
+                status,
+                isCurrent:
+                    current != null &&
+                    RecentProject.samePath(status.project.storePath, current),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRecentProjectRow(
+    RecentProjectStatus status, {
+    required bool isCurrent,
+  }) {
+    final project = status.project;
+    final opened = project.lastOpened;
+    final detail = <String>[
+      project.storePath,
+      if (opened != null) '上次打开：${_formatRecentTimestamp(opened)}',
+    ].join(' · ');
+    return ListTile(
+      key: ValueKey('recent-project-${project.normalizedPath}'),
+      contentPadding: const EdgeInsets.symmetric(horizontal: ScribeSpacing.x2),
+      dense: true,
+      leading: Icon(
+        status.available ? Icons.menu_book_outlined : Icons.link_off,
+        color: status.available ? null : ScribePalette.amber,
+      ),
+      title: Row(
+        children: <Widget>[
+          Flexible(
+            child: Text(
+              project.title,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontWeight: isCurrent ? FontWeight.w600 : FontWeight.w400,
+              ),
+            ),
+          ),
+          if (isCurrent) ...<Widget>[
+            const SizedBox(width: ScribeSpacing.x2),
+            const ScribeStatusPill(label: '当前', kind: ScribeStatusKind.success),
+          ],
+        ],
+      ),
+      subtitle: Text(
+        status.available ? detail : '${status.unavailableReason}',
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          TextButton(
+            onPressed: _busy || !status.available
+                ? null
+                : () => _openRecentProject(project),
+            child: const Text('打开'),
+          ),
+          IconButton(
+            tooltip: '从最近项目移除（不删除磁盘上的项目）',
+            icon: const Icon(Icons.close, size: 18),
+            onPressed: _busy ? null : () => _forgetRecentProject(project),
+          ),
+        ],
+      ),
+      onTap: _busy || !status.available
+          ? null
+          : () => _openRecentProject(project),
+    );
+  }
+
+  String _formatRecentTimestamp(DateTime value) {
+    final local = value.toLocal();
+    String two(int part) => part.toString().padLeft(2, '0');
+    return '${local.year}-${two(local.month)}-${two(local.day)} '
+        '${two(local.hour)}:${two(local.minute)}';
   }
 
   /// Three first-run states, in order: the backend could not start, the OCR

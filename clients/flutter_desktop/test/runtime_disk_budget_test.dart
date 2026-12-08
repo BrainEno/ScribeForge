@@ -6,6 +6,7 @@ import 'package:scribeforge_desktop/screens/runtime_setup_dialog.dart';
 import 'package:scribeforge_desktop/screens/unified_workspace.dart';
 import 'package:scribeforge_desktop/services/backend_resolver.dart';
 import 'package:scribeforge_desktop/services/cli_executor.dart';
+import 'package:scribeforge_desktop/models/recent_projects.dart';
 import 'package:scribeforge_desktop/services/settings_store.dart';
 
 const String _statusWithDisk = '''
@@ -166,6 +167,34 @@ class _MemorySettingsStore extends DesktopSettingsStore {
   @override
   Future<SettingsSaveResult> saveLastProjectStore(String storePath) async {
     _lastProjectStore = storePath.trim().isEmpty ? null : storePath.trim();
+    return SettingsSaveResult.ok();
+  }
+
+  RecentProjects _recentProjects = RecentProjects.empty;
+
+  @override
+  Future<RecentProjects> loadRecentProjects() async => _recentProjects;
+
+  @override
+  Future<SettingsSaveResult> rememberProject(RecentProject project) async {
+    _recentProjects = _recentProjects.upsert(project);
+    _lastProjectStore = project.storePath;
+    return SettingsSaveResult.ok();
+  }
+
+  @override
+  Future<SettingsSaveResult> forgetProject(String storePath) async {
+    _recentProjects = _recentProjects.remove(storePath);
+    if (_lastProjectStore != null &&
+        RecentProject.samePath(_lastProjectStore!, storePath)) {
+      _lastProjectStore = null;
+    }
+    return SettingsSaveResult.ok();
+  }
+
+  @override
+  Future<SettingsSaveResult> saveRecentProjects(RecentProjects recent) async {
+    _recentProjects = recent;
     return SettingsSaveResult.ok();
   }
 
