@@ -170,7 +170,6 @@ class _MemorySettingsStore extends DesktopSettingsStore {
     return SettingsSaveResult.ok();
   }
 
-
   RecentProjects _recentProjects = RecentProjects.empty;
 
   @override
