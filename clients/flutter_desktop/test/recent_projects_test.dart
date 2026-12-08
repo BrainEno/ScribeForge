@@ -22,14 +22,21 @@ void main() {
   }
 
   group('normalizeStorePath', () {
+    // Windows folds case because the filesystem there does; a test that hard
+    // coded the mixed-case result passed on Linux and macOS and failed on the
+    // Windows runner, which is exactly the platform difference this function
+    // exists to absorb.
+    String expected(String path) =>
+        Platform.isWindows ? path.toLowerCase() : path;
+
     test('collapses repeated separators and drops a trailing slash', () {
       expect(
         normalizeStorePath('/books//Scribe.scribeforge/'),
-        '/books/Scribe.scribeforge',
+        expected('/books/Scribe.scribeforge'),
       );
       expect(
         normalizeStorePath(' /books/Scribe.scribeforge  '),
-        '/books/Scribe.scribeforge',
+        expected('/books/Scribe.scribeforge'),
       );
     });
 
@@ -51,6 +58,13 @@ void main() {
 
     test('keeps a name without the suffix intact', () {
       expect(defaultProjectTitle('/books/custom-store'), 'custom-store');
+    });
+
+    test('preserves the title case even though paths fold case on Windows', () {
+      // The title is display text. Folding it with the path would render
+      // "Book A.scribeforge" as "book a" on Windows only.
+      expect(defaultProjectTitle('/books/Book A.scribeforge'), 'Book A');
+      expect(defaultProjectTitle(r'C:\Books\Book A.scribeforge'), 'Book A');
     });
   });
 

@@ -121,15 +121,20 @@ String normalizeStorePath(String path) {
 /// Projects live at `<book>.scribeforge`, so stripping the suffix leaves the
 /// book's own file stem — the closest thing to a title available without
 /// opening the database.
+///
+/// This is a *display* string, so it must not go through
+/// [normalizeStorePath]: that folds case on Windows, which would render a book
+/// called `論語.scribeforge` or `Book A.scribeforge` as `book a`. Only the
+/// separators are collapsed here.
 String defaultProjectTitle(String storePath) {
-  final normalized = normalizeStorePath(storePath);
-  final segments = normalized.split('/');
-  var name = segments.isEmpty ? normalized : segments.last;
-  for (final suffix in const <String>['.scribeforge', '.scribeforge/']) {
-    if (name.toLowerCase().endsWith(suffix)) {
-      name = name.substring(0, name.length - suffix.length);
-      break;
-    }
+  final collapsed = storePath
+      .trim()
+      .replaceAll(RegExp(r'[/\\]+'), '/')
+      .replaceFirst(RegExp(r'/+$'), '');
+  final segments = collapsed.split('/');
+  var name = segments.isEmpty ? collapsed : segments.last;
+  if (name.toLowerCase().endsWith('.scribeforge')) {
+    name = name.substring(0, name.length - '.scribeforge'.length);
   }
   return name.isEmpty ? storePath : name;
 }
