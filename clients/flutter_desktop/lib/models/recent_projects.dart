@@ -56,7 +56,8 @@ class RecentProject {
   Map<String, Object?> toJson() => <String, Object?>{
     'store_path': storePath,
     'title': title,
-    if (lastOpened != null) 'last_opened': lastOpened!.toUtc().toIso8601String(),
+    if (lastOpened != null)
+      'last_opened': lastOpened!.toUtc().toIso8601String(),
     if (sourcePath != null) 'source_path': sourcePath,
   };
 
@@ -199,8 +200,13 @@ class RecentProjects {
       .map((item) => item.toJson())
       .toList(growable: false);
 
-  static RecentProjects fromJson(Object? value, {int capacity = defaultCapacity}) {
-    if (value is! List) return RecentProjects(<RecentProject>[], capacity: capacity);
+  static RecentProjects fromJson(
+    Object? value, {
+    int capacity = defaultCapacity,
+  }) {
+    if (value is! List) {
+      return RecentProjects(<RecentProject>[], capacity: capacity);
+    }
     final byKey = <String, RecentProject>{};
     for (final raw in value) {
       final parsed = RecentProject.tryFromJson(raw);
@@ -225,5 +231,6 @@ class RecentProjectStatus {
   /// Why the entry cannot be opened, or null when it is fine.
   String? get unavailableReason => available
       ? null
-      : '项目文件夹已不存在或不是 ScribeForge 项目：${project.storePath}';
+      : '项目文件夹已不存在或不是 ScribeForge 项目：'
+            '${project.storePath}';
 }
