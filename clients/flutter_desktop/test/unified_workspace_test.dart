@@ -28,13 +28,6 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  Future<void> tapVisible(WidgetTester tester, Finder finder) async {
-    await tester.ensureVisible(finder);
-    await tester.pumpAndSettle();
-    await tester.tap(finder);
-    await tester.pumpAndSettle();
-  }
-
   Future<void> openTab(WidgetTester tester, String label) async {
     final navigationRail = find.byType(NavigationRail);
     await tester.tap(
