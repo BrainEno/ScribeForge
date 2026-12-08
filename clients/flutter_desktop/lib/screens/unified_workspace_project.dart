@@ -537,10 +537,7 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
                 status,
                 isCurrent:
                     current != null &&
-                    RecentProject.samePath(
-                      status.project.storePath,
-                      current,
-                    ),
+                    RecentProject.samePath(status.project.storePath, current),
               ),
           ],
         ),
@@ -579,10 +576,7 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
           ),
           if (isCurrent) ...<Widget>[
             const SizedBox(width: ScribeSpacing.x2),
-            const ScribeStatusPill(
-              label: '当前',
-              kind: ScribeStatusKind.success,
-            ),
+            const ScribeStatusPill(label: '当前', kind: ScribeStatusKind.success),
           ],
         ],
       ),

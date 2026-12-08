@@ -398,7 +398,9 @@ void main() {
       );
     });
 
-    testWidgets('an empty library keeps the import empty state', (tester) async {
+    testWidgets('an empty library keeps the import empty state', (
+      tester,
+    ) async {
       await createHarness(tester, settingsStore: _MemorySettingsStore());
       await openTab(tester, '书籍');
       await tester.pumpAndSettle();

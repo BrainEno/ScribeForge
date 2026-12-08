@@ -23,17 +23,24 @@ void main() {
 
   group('normalizeStorePath', () {
     test('collapses repeated separators and drops a trailing slash', () {
-      expect(normalizeStorePath('/books//Scribe.scribeforge/'),
-          '/books/Scribe.scribeforge');
-      expect(normalizeStorePath(' /books/Scribe.scribeforge  '),
-          '/books/Scribe.scribeforge');
+      expect(
+        normalizeStorePath('/books//Scribe.scribeforge/'),
+        '/books/Scribe.scribeforge',
+      );
+      expect(
+        normalizeStorePath(' /books/Scribe.scribeforge  '),
+        '/books/Scribe.scribeforge',
+      );
     });
 
-    test('treats backslashes as separators so a copied Windows path matches', () {
-      final a = normalizeStorePath(r'C:\Books\Scribe.scribeforge');
-      final b = normalizeStorePath('C:/Books/Scribe.scribeforge');
-      expect(a, b);
-    });
+    test(
+      'treats backslashes as separators so a copied Windows path matches',
+      () {
+        final a = normalizeStorePath(r'C:\Books\Scribe.scribeforge');
+        final b = normalizeStorePath('C:/Books/Scribe.scribeforge');
+        expect(a, b);
+      },
+    );
   });
 
   group('defaultProjectTitle', () {
@@ -68,8 +75,10 @@ void main() {
     test('reports a deleted project as missing', () {
       final path = makeProject('gone.scribeforge').path;
       Directory(path).deleteSync(recursive: true);
-      expect(RecentProject(storePath: path, title: 'gone').existsOnDisk(),
-          isFalse);
+      expect(
+        RecentProject(storePath: path, title: 'gone').existsOnDisk(),
+        isFalse,
+      );
     });
 
     test('round-trips through JSON', () {
@@ -89,8 +98,10 @@ void main() {
     test('drops a malformed entry instead of producing a broken row', () {
       expect(RecentProject.tryFromJson(null), isNull);
       expect(RecentProject.tryFromJson(<String, Object?>{}), isNull);
-      expect(RecentProject.tryFromJson(<String, Object?>{'store_path': '   '}),
-          isNull);
+      expect(
+        RecentProject.tryFromJson(<String, Object?>{'store_path': '   '}),
+        isNull,
+      );
       expect(RecentProject.tryFromJson('not a map'), isNull);
     });
 
@@ -166,13 +177,22 @@ void main() {
 
       final restored = RecentProjects.fromJson(recent.toJson());
       expect(restored.entries.map((e) => e.title), <String>['B', 'A']);
-      expect(restored.entries.last.lastOpened?.toUtc(), DateTime.utc(2026, 12, 6));
+      expect(
+        restored.entries.last.lastOpened?.toUtc(),
+        DateTime.utc(2026, 12, 6),
+      );
     });
 
     test('keeps the first occurrence when the stored list has duplicates', () {
       final restored = RecentProjects.fromJson(<Object?>[
-        <String, Object?>{'store_path': '/books/A.scribeforge', 'title': 'newer'},
-        <String, Object?>{'store_path': '/books/A.scribeforge/', 'title': 'older'},
+        <String, Object?>{
+          'store_path': '/books/A.scribeforge',
+          'title': 'newer',
+        },
+        <String, Object?>{
+          'store_path': '/books/A.scribeforge/',
+          'title': 'older',
+        },
       ]);
       expect(restored.length, 1);
       expect(restored.entries.single.title, 'newer');
@@ -183,7 +203,10 @@ void main() {
       expect(RecentProjects.fromJson('nonsense').isEmpty, isTrue);
       expect(
         RecentProjects.fromJson(<Object?>[
-          <String, Object?>{'store_path': '/books/ok.scribeforge', 'title': 'ok'},
+          <String, Object?>{
+            'store_path': '/books/ok.scribeforge',
+            'title': 'ok',
+          },
           null,
           42,
           <String, Object?>{'nope': 1},
@@ -204,14 +227,19 @@ void main() {
       Directory(vanished.path).deleteSync(recursive: true);
 
       final statuses = recent.statuses();
-      expect(statuses.firstWhere((s) => s.project.title == 'live').available, isTrue);
+      expect(
+        statuses.firstWhere((s) => s.project.title == 'live').available,
+        isTrue,
+      );
       final missing = statuses.firstWhere((s) => s.project.title == 'vanished');
       expect(missing.available, isFalse);
       expect(missing.unavailableReason, contains('vanished.scribeforge'));
       // The entry is still remembered, so reconnecting a drive restores it.
       expect(recent.length, 2);
 
-      expect(recent.withoutMissing().entries.map((e) => e.title), <String>['live']);
+      expect(recent.withoutMissing().entries.map((e) => e.title), <String>[
+        'live',
+      ]);
     });
   });
 }
