@@ -144,7 +144,10 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
   bool _runtimeChecked = false;
   String? _lastProjectStorePath;
   RecentProjects _recentProjects = RecentProjects.empty;
-  bool _recentProjectsLoading = true;
+  // Starts false: a settings store that never answers the library read must
+  // not leave a spinner animating forever, which would also make every
+  // `pumpAndSettle` in the widget tests time out.
+  bool _recentProjectsLoading = false;
   Object? _backendLaunchError;
   bool _runtimeSetupActionRequired = false;
   DesktopVlmSettings _vlmSettings = const DesktopVlmSettings();
@@ -265,7 +268,15 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
       backendPython = await _settingsStore.loadBackendPython();
       backendSourcePath = await _settingsStore.loadBackendSourcePath();
       lastProjectStore = await _settingsStore.loadLastProjectStore();
-      recentProjects = await _settingsStore.loadRecentProjects();
+      // A library read must never block the workspace from opening: if it
+      // throws, the page degrades to "no remembered projects" and the user can
+      // still import or pick a folder. Anything else would make one corrupt
+      // settings key a startup failure.
+      try {
+        recentProjects = await _settingsStore.loadRecentProjects();
+      } catch (_) {
+        recentProjects = RecentProjects.empty;
+      }
     } on FileSystemException catch (error) {
       if (!mounted) return;
       setState(() {
