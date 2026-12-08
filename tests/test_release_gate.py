@@ -160,6 +160,7 @@ def test_checks_accepts_green_main(tmp_path: Path) -> None:
         _check_run("core", run_id=1),
         _check_run("flutter-desktop", run_id=2),
         _check_run("flutter-desktop-windows", run_id=3),
+        _check_run("macos-desktop", run_id=4),
         _check_run("package", run_id=4),
         _check_run("Python 3.14.4 core compatibility (ubuntu-24.04)", run_id=5),
         _check_run("Python 3.14.4 core compatibility (windows-latest)", run_id=6),
@@ -173,11 +174,11 @@ def test_checks_accepts_green_main(tmp_path: Path) -> None:
 
 def test_checks_requires_each_named_check(tmp_path: Path) -> None:
     gate = _module()
-    for missing in ("core", "flutter-desktop", "flutter-desktop-windows"):
+    for missing in ("core", "flutter-desktop", "flutter-desktop-windows", "macos-desktop"):
         payload = _payload(
             *[
                 _check_run(name)
-                for name in ("core", "flutter-desktop", "flutter-desktop-windows")
+                for name in ("core", "flutter-desktop", "flutter-desktop-windows", "macos-desktop")
                 if name != missing
             ]
         )
@@ -191,6 +192,7 @@ def test_checks_rejects_failed_required_check(tmp_path: Path) -> None:
         _check_run("core", run_id=1, conclusion="failure"),
         _check_run("flutter-desktop", run_id=2),
         _check_run("flutter-desktop-windows", run_id=3),
+        _check_run("macos-desktop", run_id=4),
     )
     errors = gate.evaluate_check_runs(payload)
     assert any("core" in error and "failure" in error for error in errors)
@@ -202,6 +204,7 @@ def test_checks_rejects_pending_required_check(tmp_path: Path) -> None:
         _check_run("core", run_id=1, status="in_progress", conclusion=None),
         _check_run("flutter-desktop", run_id=2),
         _check_run("flutter-desktop-windows", run_id=3),
+        _check_run("macos-desktop", run_id=4),
     )
     errors = gate.evaluate_check_runs(payload)
     assert any("core" in error and "in_progress" in error for error in errors)
@@ -213,6 +216,7 @@ def test_checks_treats_package_and_python_as_conditional(tmp_path: Path) -> None
         _check_run("core"),
         _check_run("flutter-desktop"),
         _check_run("flutter-desktop-windows"),
+        _check_run("macos-desktop"),
     )
     # Absent: OK.
     assert gate.evaluate_check_runs(_payload(*base)) == []
@@ -231,6 +235,7 @@ def test_checks_uses_latest_attempt_per_name(tmp_path: Path) -> None:
         _check_run("core", run_id=2, conclusion="success"),
         _check_run("flutter-desktop", run_id=3),
         _check_run("flutter-desktop-windows", run_id=4),
+        _check_run("macos-desktop", run_id=5),
     )
     assert gate.evaluate_check_runs(payload) == []
 
@@ -254,6 +259,7 @@ def test_cli_checks_exit_code(tmp_path: Path) -> None:
                 _check_run("core"),
                 _check_run("flutter-desktop"),
                 _check_run("flutter-desktop-windows"),
+                _check_run("macos-desktop"),
             )
         ),
         encoding="utf-8",
@@ -449,3 +455,165 @@ def test_cli_notes_fail_on_missing_section(tmp_path: Path) -> None:
     )
     assert code == 1
     assert not out.exists()
+
+
+# --------------------------------------------------------------------------
+# Multi-platform releases: Windows installer + macOS dmg.
+# --------------------------------------------------------------------------
+
+
+def test_merge_sums_combines_platforms_and_sorts(tmp_path: Path) -> None:
+    gate = _module()
+    windows = tmp_path / "windows.txt"
+    windows.write_text(f"{'a' * 64}  ScribeForge-Setup-x64.exe\n", encoding="utf-8")
+    macos = tmp_path / "macos.txt"
+    macos.write_text(f"{'b' * 64}  ScribeForge-macos-universal.dmg\n", encoding="utf-8")
+    out = tmp_path / "SHA256SUMS.txt"
+
+    errors = gate.merge_sums([windows, macos], out)
+
+    assert errors == []
+    lines = out.read_text(encoding="utf-8").splitlines()
+    # Sorted by asset name, so the sums file stays diff-friendly.
+    assert lines == [
+        f"{'a' * 64}  ScribeForge-Setup-x64.exe",
+        f"{'b' * 64}  ScribeForge-macos-universal.dmg",
+    ]
+
+
+def test_merge_sums_rejects_conflicting_asset_names(tmp_path: Path) -> None:
+    gate = _module()
+    first = tmp_path / "one.txt"
+    first.write_text(f"{'a' * 64}  ScribeForge.zip\n", encoding="utf-8")
+    second = tmp_path / "two.txt"
+    second.write_text(f"{'b' * 64}  ScribeForge.zip\n", encoding="utf-8")
+
+    errors = gate.merge_sums([first, second], tmp_path / "out.txt")
+
+    assert len(errors) == 1
+    assert "资产名" in errors[0]
+
+
+def test_merge_sums_reports_a_missing_platform_file(tmp_path: Path) -> None:
+    gate = _module()
+    present = tmp_path / "ok.txt"
+    present.write_text(f"{'a' * 64}  ScribeForge-Setup-x64.exe\n", encoding="utf-8")
+
+    errors = gate.merge_sums([present, tmp_path / "absent.txt"], tmp_path / "out.txt")
+
+    assert errors
+    assert "absent.txt" in errors[0]
+
+
+def test_verify_assets_requires_each_requested_installer(tmp_path: Path) -> None:
+    gate = _module()
+    (tmp_path / "ScribeForge-Setup-x64.exe").write_bytes(b"installer")
+    (tmp_path / "ScribeForge-windows-x64.zip").write_bytes(b"portable")
+
+    # Windows alone is satisfied.
+    assert gate.verify_assets(tmp_path, ["windows"]) == []
+
+    # Claiming macOS without a dmg must fail: a release that promises a
+    # platform has to ship its installer, not only a source archive.
+    errors = gate.verify_assets(tmp_path, ["windows", "macos"])
+    assert len(errors) == 1
+    assert "ScribeForge-macos-universal.dmg" in errors[0]
+
+
+def test_verify_assets_accepts_both_platforms_when_present(tmp_path: Path) -> None:
+    gate = _module()
+    for name in (
+        "ScribeForge-Setup-x64.exe",
+        "ScribeForge-windows-x64.zip",
+        "ScribeForge-macos-universal.dmg",
+    ):
+        (tmp_path / name).write_bytes(b"asset")
+
+    assert gate.verify_assets(tmp_path, ["windows", "macos"]) == []
+
+
+def test_verify_assets_rejects_an_unknown_platform(tmp_path: Path) -> None:
+    gate = _module()
+
+    errors = gate.verify_assets(tmp_path, ["linux"])
+
+    assert len(errors) == 1
+    assert "未知平台" in errors[0]
+
+
+def test_notes_list_both_platform_installers() -> None:
+    gate = _module()
+
+    notes = gate.render_release_notes(
+        version=_VERSION,
+        tag=f"v{_VERSION}",
+        sha="deadbeef",
+        changelog_body="Test entry.",
+        sums_entries=None,
+        platforms=("windows", "macos"),
+    )
+
+    assert "ScribeForge-Setup-x64.exe" in notes
+    assert "ScribeForge-macos-universal.dmg" in notes
+    assert "拖进「应用程序」" in notes
+    # macOS Gatekeeper guidance must be present, not only SmartScreen.
+    assert "无法验证开发者" in notes
+
+
+def test_notes_omit_macos_when_only_windows_ships() -> None:
+    gate = _module()
+
+    notes = gate.render_release_notes(
+        version=_VERSION,
+        tag=f"v{_VERSION}",
+        sha="deadbeef",
+        changelog_body="Test entry.",
+        sums_entries=None,
+        platforms=("windows",),
+    )
+
+    assert "ScribeForge-Setup-x64.exe" in notes
+    assert "ScribeForge-macos-universal.dmg" not in notes
+
+
+def test_cli_merge_sums_and_verify_assets(tmp_path: Path) -> None:
+    gate = _module()
+    windows = tmp_path / "win.txt"
+    windows.write_text(f"{'a' * 64}  ScribeForge-Setup-x64.exe\n", encoding="utf-8")
+    macos = tmp_path / "mac.txt"
+    macos.write_text(f"{'b' * 64}  ScribeForge-macos-universal.dmg\n", encoding="utf-8")
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "ScribeForge-Setup-x64.exe").write_bytes(b"x")
+    (assets / "ScribeForge-macos-universal.dmg").write_bytes(b"y")
+    merged = tmp_path / "SHA256SUMS.txt"
+
+    assert (
+        gate.main(
+            [
+                "merge-sums",
+                "--sums",
+                str(windows),
+                "--sums",
+                str(macos),
+                "--out",
+                str(merged),
+            ]
+        )
+        == 0
+    )
+    assert merged.is_file()
+    assert (
+        gate.main(
+            [
+                "verify-assets",
+                "--dir",
+                str(assets),
+                "--platform",
+                "windows",
+                "--platform",
+                "macos",
+            ]
+        )
+        == 0
+    )

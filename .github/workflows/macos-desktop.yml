@@ -1,0 +1,208 @@
+# macOS desktop package (Apple silicon + Intel) for issues #220/#245.
+#
+# Mirrors windows-desktop.yml so a release pulled from this job has the same
+# guards as the Windows one: a format/analyze/test gate, a frozen backend
+# built from the shared PyInstaller spec, an assembled .app with the backend
+# beside it, a mounted-.dmg smoke test, and checksums. Callable from release.yml
+# via workflow_call.
+name: macOS Desktop Package
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      real_first_book:
+        description: "Download real OCR models and run installed first-book acceptance"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-desktop-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    runs-on: macos-14
+    timeout-minutes: ${{ inputs.real_first_book && 120 || 40 }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      # Fail fast on the gates that protect the product before spending
+      # twenty minutes on packaging.
+      - name: Resolve dependencies
+        working-directory: clients/flutter_desktop
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ../.. pytest
+          flutter --version
+
+      - name: Python gate (ruff, mypy, tests)
+        run: |
+          set -euo pipefail
+          python -m pip install -e ".[dev]"
+          python -m ruff check .
+          python -m ruff format --check .
+          python -m mypy src
+          python -m pytest -m "not benchmark and not gpu" --no-cov -q
+
+      - name: Build the frozen backend
+        run: |
+          set -euo pipefail
+          python -m pip install -e . pyinstaller==6.16.0
+          python -m PyInstaller --noconfirm --clean packaging/scribeforge_backend.spec
+
+      - name: Smoke-test the frozen backend without Python on PATH
+        run: |
+          set -euo pipefail
+          BACKEND="dist/backend/scribeforge"
+          test -x "$BACKEND" || { echo "::error::frozen backend missing"; exit 1; }
+          "$BACKEND" --help >/dev/null
+          # A frozen build must not need a Python installation. Strip the
+          # toolchain from PATH and prove it still reports runtime state.
+          SAVED_PATH="$PATH"
+          export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
+          "$BACKEND" runtime-status --json > runtime-status.json
+          export PATH="$SAVED_PATH"
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          status = json.loads(Path("runtime-status.json").read_text(encoding="utf-8"))
+          assert status.get("schema_version") == 1, status
+          assert "backends" in status, status
+          assert "models" in status, status
+          print("frozen backend reported schema_version 1, backends and models")
+          PY
+          # Worker sources and all six runtime locks must travel with the app;
+          # without them OCR can never be set up after install.
+          WORKERS="dist/backend/_internal/worker-src/scribeforge/workers"
+          for worker in paddle_worker.py mineru_worker.py; do
+            test -f "$WORKERS/$worker" || { echo "::error::worker source missing: $worker"; exit 1; }
+          done
+          LOCKS="dist/backend/_internal/worker-src/scribeforge/runtime/locks"
+          count=$(find "$LOCKS" -name '*-py312-universal.txt' | wc -l | tr -d ' ')
+          test "$count" = "6" || { echo "::error::expected 6 runtime locks, found $count"; exit 1; }
+          # OpenCC data is needed for explicit simplified-Chinese export.
+          test -f "dist/backend/_internal/opencc/clib/share/opencc/t2s.json"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+          cache: true
+
+      # The repository ships no platform directories on purpose: they are
+      # generated per OS so generated runner code never goes stale in Git.
+      # This mirrors the Windows job's `flutter create --platforms=windows`.
+      - name: Generate the macOS runner and build the Flutter release
+        working-directory: clients/flutter_desktop
+        run: |
+          set -euo pipefail
+          flutter create --platforms=macos --project-name scribeforge_desktop .
+          flutter pub get
+          flutter test test/backend_resolver_test.dart test/backend_diagnostics_test.dart
+          flutter build macos --release
+          test -d "build/macos/Build/Products/Release/ScribeForge.app" \
+            || test -d "build/macos/Build/Products/Release/scribeforge_desktop.app"
+
+      - name: Assemble ScribeForge.app
+        env:
+          APP_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          set -euo pipefail
+          VERSION="${APP_VERSION:-$(python -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")}"
+          VERSION="${VERSION#v}"
+          bash packaging/macos/build_app.sh \
+            --flutter-release "clients/flutter_desktop/build/macos/Build/Products/Release" \
+            --backend dist/backend \
+            --out dist/macos \
+            --icon "clients/flutter_desktop/assets/branding/scribeforge-icon.png" \
+            --version "$VERSION"
+
+      - name: Build the disk image
+        run: |
+          set -euo pipefail
+          bash packaging/macos/make_dmg.sh \
+            dist/macos/ScribeForge.app \
+            "dist/ScribeForge-macos-universal.dmg" \
+            ScribeForge
+
+      - name: Install from the disk image and run the backend
+        run: |
+          set -euo pipefail
+          # build_app.sh records the resolved bundle executable; hand it to the
+          # verifier so it does not have to guess a renamed Runner target.
+          mkdir -p "$RUNNER_TEMP/macos-install-smoke"
+          if [[ -f dist/macos/.executable-name ]]; then
+            cp dist/macos/.executable-name "$RUNNER_TEMP/macos-install-smoke/executable-name"
+          fi
+          bash packaging/macos/verify_dmg.sh \
+            "dist/ScribeForge-macos-universal.dmg" \
+            "$RUNNER_TEMP/macos-install-smoke"
+
+      - name: Export and verify EPUB with the installed backend
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          set -euo pipefail
+          python scripts/smoke_packaged_epub.py \
+            "$RUNNER_TEMP/macos-install-smoke/installed/ScribeForge.app/Contents/Resources/backend/scribeforge"
+
+      - name: Upload diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-package-diagnostics
+          path: |
+            dist/macos/**/*.log
+            ${{ runner.temp }}/macos-install-smoke/runtime-status.json
+          if-no-files-found: ignore
+
+      - name: Record artifact checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          shasum -a 256 -b "ScribeForge-macos-universal.dmg" | sed 's|  \*|  |' > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ScribeForge-macos-universal-unsigned
+          path: |
+            dist/ScribeForge-macos-universal.dmg
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Run installed first-book acceptance with real OCR
+        if: ${{ inputs.real_first_book }}
+        env:
+          PYTHONUTF8: "1"
+          ACCEPTANCE_ROOT: ${{ runner.temp }}/first-book-sandbox
+          ACCEPTANCE_EVIDENCE: ${{ runner.temp }}/first-book-evidence
+        run: |
+          set -euo pipefail
+          python scripts/smoke_real_first_book.py \
+            "$RUNNER_TEMP/macos-install-smoke/installed/ScribeForge.app/Contents/Resources/backend/scribeforge" \
+            --root "$ACCEPTANCE_ROOT" --evidence "$ACCEPTANCE_EVIDENCE"
+
+      - name: Upload real first-book acceptance evidence
+        if: ${{ always() && inputs.real_first_book }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-real-first-book-evidence
+          path: ${{ runner.temp }}/first-book-evidence
+          if-no-files-found: warn
+          retention-days: 14

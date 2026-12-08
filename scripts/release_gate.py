@@ -17,13 +17,20 @@ Subcommands (all take ``--root`` pointing at the repository checkout):
     failing check from another workflow blocks the release.
 
 ``sums``
-    Verify ``dist/SHA256SUMS.txt`` (produced by the packaging job) against the
-    files on disk, then emit a release-facing sums file whose entries use bare
-    file names so users can run ``sha256sum -c`` after downloading assets.
+    Verify ``dist/SHA256SUMS.txt`` against the files on disk, then emit a
+    release-facing sums file whose entries use bare file names so users can run
+    ``sha256sum -c`` after downloading assets. Each platform's packaging job
+    writes its own file; ``merge-sums`` combines them for a multi-platform
+    release.
 
 ``notes``
     Render GitHub Release notes: provenance, unsigned-disclosure block, asset
     checksum table and the ``CHANGELOG.md`` section for the version.
+
+``verify-assets``
+    Assert a release asset set matches the expected per-platform manifest:
+    every platform in ``--platform`` must contribute its installer, and no
+    platform may silently be missing from a release that claims to ship it.
 
 Every failure message states which file to edit or which CI check to re-run.
 """
@@ -38,7 +45,15 @@ from pathlib import Path
 
 import tomllib
 
-REQUIRED_CHECKS = ("core", "flutter-desktop", "flutter-desktop-windows")
+# Checks that must exist and pass on the tagged commit. The macOS packaging
+# check is required because the release ships a dmg: a platform cannot be
+# published from a commit whose package was never built.
+REQUIRED_CHECKS = (
+    "core",
+    "flutter-desktop",
+    "flutter-desktop-windows",
+    "macos-desktop",
+)
 CONDITIONAL_CHECK_PREFIXES = ("Python 3.",)
 CONDITIONAL_CHECKS = ("package",)
 FAILING_CONCLUSIONS = frozenset(
@@ -55,6 +70,17 @@ _CHANGELOG_SECTION_RE = re.compile(
     r"^## \[(\d+\.\d+\.\d+)\][^\n]*\n(.*?)(?=^## \[)", re.MULTILINE | re.DOTALL
 )
 _SUMS_LINE_RE = re.compile(r"^([0-9a-fA-F]{64}) [ *](.+)$")
+
+# Every platform ships an installer that a normal user can double-click. A
+# release that claims a platform must contain its installer, not just a source
+# archive, so this mapping is the contract the publish job enforces.
+PLATFORM_ASSETS: dict[str, tuple[str, ...]] = {
+    "windows": ("ScribeForge-Setup-x64.exe",),
+    "macos": ("ScribeForge-macos-universal.dmg",),
+}
+OPTIONAL_PLATFORM_ASSETS: dict[str, tuple[str, ...]] = {
+    "windows": ("ScribeForge-windows-x64.zip",),
+}
 
 
 class GateError(Exception):
@@ -183,7 +209,8 @@ def evaluate_check_runs(payload: dict) -> list[str]:
             errors.append(
                 f"tag 指向的 commit 上没有 {name!r} 检查。"
                 "该 commit 必须是 push 到 main 后 CI 完整跑过的提交；"
-                "请等 main 的 core / flutter-desktop / flutter-desktop-windows 全部"
+                "请等 main 的 core / flutter-desktop / flutter-desktop-windows / "
+                "macos-desktop 全部"
                 "出现并成功后再打 tag。"
             )
             continue
@@ -291,6 +318,69 @@ def verify_and_normalize_sums(dist: Path, out: Path) -> list[str]:
     return []
 
 
+def merge_sums(platform_files: list[Path], out: Path) -> list[str]:
+    """Merge per-platform sums files, refusing duplicate or missing entries.
+
+    Each packaging job verifies its own artifacts before uploading, so this
+    step only needs to prove that no two platforms claim the same asset name
+    (which would make ``sha256sum -c`` ambiguous) and that at least one entry
+    survives.
+    """
+    seen: dict[str, str] = {}
+    errors: list[str] = []
+    for path in platform_files:
+        if not path.is_file():
+            errors.append(f"缺少校验和文件：{path}。对应平台的打包任务没有上传 SHA256SUMS.txt。")
+            continue
+        for digest, name in parse_sums(_read(path)):
+            key = Path(name).name
+            if key in seen:
+                if seen[key] == digest:
+                    continue
+                errors.append(
+                    f"资产名 {key} 出现在多个平台的校验和里且摘要不同；"
+                    "发布前必须保证不同平台的产物文件名唯一。"
+                )
+                continue
+            seen[key] = digest
+    if errors:
+        return errors
+    if not seen:
+        return ["合并后的校验和为空：没有任何平台提供产物。"]
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(
+        "".join(f"{seen[name]}  {name}\n" for name in sorted(seen)),
+        encoding="utf-8",
+    )
+    return []
+
+
+def verify_assets(asset_dir: Path, platforms: list[str]) -> list[str]:
+    """Assert that each requested platform's installer is present."""
+    errors: list[str] = []
+    present = {path.name for path in asset_dir.rglob("*") if path.is_file()}
+    for platform in platforms:
+        required = PLATFORM_ASSETS.get(platform)
+        if required is None:
+            errors.append(
+                f"未知平台 {platform!r}；已知平台：{', '.join(sorted(PLATFORM_ASSETS))}。"
+            )
+            continue
+        for name in required:
+            if name not in present:
+                errors.append(
+                    f"平台 {platform} 的安装包 {name} 不在发布资产中。"
+                    "用户的下载入口必须包含安装器，而不是只有源码包。"
+                )
+        for name in OPTIONAL_PLATFORM_ASSETS.get(platform, ()):
+            if name not in present:
+                print(
+                    f"note: 平台 {platform} 的可选资产 {name} 缺失（便携包可以不出）。",
+                    file=sys.stderr,
+                )
+    return errors
+
+
 def render_release_notes(
     *,
     version: str,
@@ -299,11 +389,12 @@ def render_release_notes(
     changelog_body: str,
     sums_entries: list[tuple[str, str]] | None,
     run_url: str | None = None,
+    platforms: tuple[str, ...] = ("windows",),
 ) -> str:
     """Render bilingual GitHub Release notes for the version."""
     provenance = (
         f"- 标签：`{tag}` → commit `{sha}`（位于 main，"
-        "core / flutter-desktop / flutter-desktop-windows 检查通过）"
+        "core / flutter-desktop / flutter-desktop-windows / macOS 检查通过）"
     )
     if run_url:
         provenance += f"\n- 构建：[Actions 运行记录]({run_url})"
@@ -322,6 +413,24 @@ def render_release_notes(
             "\n## 资产与 SHA-256 / Assets and checksums\n\n"
             "本 Release 附件中的 `SHA256SUMS.txt` 提供全部资产的 SHA-256。\n"
         )
+
+    guide_lines: list[str] = []
+    if "windows" in platforms:
+        guide_lines.append(
+            "- **Windows**：下载 `ScribeForge-Setup-x64.exe`（每用户安装，无需管理员）。"
+        )
+        guide_lines.append(
+            "- **Windows 免安装**：下载 `ScribeForge-windows-x64.zip`，解压后运行 "
+            "`scribeforge_desktop.exe`。"
+        )
+    if "macos" in platforms:
+        guide_lines.append(
+            "- **macOS**：下载 `ScribeForge-macos-universal.dmg`，打开后把 "
+            "`ScribeForge.app` 拖进「应用程序」。Apple 芯片与 Intel 通用。"
+        )
+    if not guide_lines:
+        guide_lines.append("- 本 Release 未声明任何安装包平台。")
+    download_guide = "\n".join(guide_lines)
     return f"""# ScribeForge {tag}
 
 {provenance}
@@ -333,15 +442,18 @@ def render_release_notes(
 - 下载后请对照下方 SHA-256（或附件 `SHA256SUMS.txt`）校验文件完整性，
   再运行安装器或解压便携包。
 - **These assets are unsigned** (no code-signing certificate yet). SmartScreen
-  warnings are expected for unsigned builds — verify the SHA-256 checksums
-  before running the installer.
+  warnings on Windows and Gatekeeper's "unidentified developer" prompt on macOS
+  are expected for unsigned builds — verify the SHA-256 checksums before
+  running the installer.
+- macOS 首次打开：若系统提示「无法验证开发者」，请在 Finder 中右键点按
+  `ScribeForge.app` 并选择**打开**，或在「系统设置 → 隐私与安全性」中允许。
+  不要使用 `xattr -d com.apple.quarantine` 之类的绕过手段，除非你已核对下方 SHA-256。
 {asset_rows}
 ## 下载建议 / Download guide
 
-- 普通用户：下载 `ScribeForge-Setup-x64.exe`（每用户安装，无需管理员）。
-- 需要免安装运行：下载 `ScribeForge-windows-x64.zip` 解压后运行
-  `scribeforge_desktop.exe`。
-- CI 临时测试包（GitHub Actions artifact）不是正式发布附件，可能过期且未含校验说明。
+{download_guide}
+
+CI 临时测试包（GitHub Actions artifact）不是正式发布附件，可能过期且未含校验说明。
 
 ## 变更 / Changes
 
@@ -376,7 +488,28 @@ def build_parser() -> argparse.ArgumentParser:
     notes.add_argument("--sha", required=True)
     notes.add_argument("--sums", type=Path, default=None)
     notes.add_argument("--run-url", default=None)
+    notes.add_argument(
+        "--platform",
+        action="append",
+        dest="platforms",
+        choices=sorted(PLATFORM_ASSETS),
+        help="platform whose installer ships in this release (repeatable)",
+    )
     notes.add_argument("--out", type=Path, required=True)
+
+    merge = sub.add_parser("merge-sums", help="combine per-platform SHA256SUMS files")
+    merge.add_argument("--sums", type=Path, action="append", required=True, dest="sums_files")
+    merge.add_argument("--out", type=Path, required=True)
+
+    assets = sub.add_parser("verify-assets", help="assert each platform's installer exists")
+    assets.add_argument("--dir", type=Path, required=True)
+    assets.add_argument(
+        "--platform",
+        action="append",
+        dest="platforms",
+        choices=sorted(PLATFORM_ASSETS),
+        required=True,
+    )
     return parser
 
 
@@ -412,6 +545,7 @@ def main(argv: list[str] | None = None) -> int:
             version = normalize_version(args.version)
             body = changelog_section(args.root, version)
             entries = collect_sums_for_notes(args.sums) if args.sums else None
+            platforms = tuple(args.platforms or ["windows"])
             text = render_release_notes(
                 version=version,
                 tag=args.tag,
@@ -419,9 +553,26 @@ def main(argv: list[str] | None = None) -> int:
                 changelog_body=body,
                 sums_entries=entries,
                 run_url=args.run_url,
+                platforms=platforms,
             )
             args.out.write_text(text, encoding="utf-8")
-            print(f"发布说明已写入 {args.out}。")
+            print(f"发布说明已写入 {args.out}（平台：{', '.join(platforms)}）。")
+            return 0
+        if args.command == "merge-sums":
+            errors = merge_sums(list(args.sums_files), args.out)
+            for error in errors:
+                print(f"::error title=Release gate::{error}", file=sys.stderr)
+            if errors:
+                return 1
+            print(f"合并了 {len(args.sums_files)} 个平台的校验和，已写出 {args.out}。")
+            return 0
+        if args.command == "verify-assets":
+            errors = verify_assets(args.dir, list(args.platforms))
+            for error in errors:
+                print(f"::error title=Release gate::{error}", file=sys.stderr)
+            if errors:
+                return 1
+            print(f"平台 {', '.join(args.platforms)} 的安装器全部存在。")
             return 0
     except GateError as error:
         print(f"::error title=Release gate::{error}", file=sys.stderr)

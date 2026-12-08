@@ -1,10 +1,13 @@
-# Tag-driven GitHub Release for the Windows desktop package (issues #220/#245).
+# Tag-driven GitHub Release for the Windows and macOS desktop packages
+# (issues #220/#245).
 #
 # Flow: a vX.Y.Z tag (or a manual dispatch for an existing tag) must point at a
-# commit that is on main and whose required CI checks are already green; the
-# packaging job is then reused verbatim from windows-desktop.yml, its checksums
-# are re-verified, and the GitHub Release is created with the installer, the
-# portable ZIP, a bare-filename SHA256SUMS.txt and bilingual notes that clearly
+# commit on main whose required CI checks are already green. Both packaging
+# jobs are then reused verbatim (windows-desktop.yml / macos-desktop.yml), so a
+# release ships exactly what CI proved. Their checksums are merged and
+# re-verified, the presence of each platform's installer is asserted, and the
+# GitHub Release is created with the Windows installer + portable ZIP and the
+# macOS disk image — never a bare source archive — plus bilingual notes that
 # disclose that the artifacts are unsigned.
 name: Release
 
@@ -14,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing tag to release (e.g. v0.1.1)"
+        description: "Existing tag to release (e.g. v0.2.0)"
         required: true
         type: string
 
@@ -114,16 +117,23 @@ jobs:
           PY
           python3 scripts/release_gate.py checks --file check-runs.json
 
-  build:
+  build-windows:
     name: Package Windows desktop
     needs: validate
     uses: ./.github/workflows/windows-desktop.yml
     with:
       real_first_book: false
 
+  build-macos:
+    name: Package macOS desktop
+    needs: validate
+    uses: ./.github/workflows/macos-desktop.yml
+    with:
+      real_first_book: false
+
   publish:
     name: Publish GitHub Release
-    needs: [validate, build]
+    needs: [validate, build-windows, build-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -132,23 +142,55 @@ jobs:
         with:
           ref: ${{ needs.validate.outputs.tag }}
 
-      - name: Download the packaged artifacts
+      # Each packaging job uploads its own artifact; download them into
+      # separate directories so their SHA256SUMS.txt files cannot overwrite
+      # each other before they are merged.
+      - name: Download the Windows artifacts
         uses: actions/download-artifact@v4
         with:
           name: ScribeForge-windows-x64-unsigned
-          path: dist
+          path: dist/windows
 
-      - name: Re-verify checksums and build the release sums file
-        env:
-          VERSION: ${{ needs.validate.outputs.version }}
+      - name: Download the macOS artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: ScribeForge-macos-universal-unsigned
+          path: dist/macos
+
+      - name: Verify each platform's sums against its own artifacts
         run: |
           set -euo pipefail
           mkdir -p release-assets
-          python3 scripts/release_gate.py sums --dist dist --out release-assets/SHA256SUMS.txt
-          echo "Packaged sums:"
-          cat dist/SHA256SUMS.txt
+          python3 scripts/release_gate.py sums --dist dist/windows --out release-assets/SHA256SUMS-windows.txt
+          python3 scripts/release_gate.py sums --dist dist/macos --out release-assets/SHA256SUMS-macos.txt
+
+      - name: Merge the platform checksums into one release sums file
+        run: |
+          set -euo pipefail
+          python3 scripts/release_gate.py merge-sums \
+            --sums release-assets/SHA256SUMS-windows.txt \
+            --sums release-assets/SHA256SUMS-macos.txt \
+            --out release-assets/SHA256SUMS.txt
           echo "Release sums:"
           cat release-assets/SHA256SUMS.txt
+
+      - name: Collect the release assets flat
+        run: |
+          set -euo pipefail
+          find dist -type f \( -name '*.exe' -o -name '*.zip' -o -name '*.dmg' \) -print0 \
+            | xargs -0 -I{} cp {} release-assets/
+          ls -l release-assets
+
+      # A release that claims a platform must contain that platform's
+      # installer. This is the gate that makes "installer, not only source"
+      # a hard requirement instead of a convention.
+      - name: Assert each platform ships an installer
+        run: |
+          set -euo pipefail
+          python3 scripts/release_gate.py verify-assets \
+            --dir release-assets \
+            --platform windows \
+            --platform macos
 
       - name: Render release notes
         env:
@@ -162,8 +204,11 @@ jobs:
             --tag "$TAG" \
             --sha "$SHA" \
             --sums release-assets/SHA256SUMS.txt \
+            --platform windows \
+            --platform macos \
             --run-url "https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             --out release-assets/RELEASE_NOTES.md
+          cat release-assets/RELEASE_NOTES.md
 
       - name: Create or update the GitHub Release
         env:
@@ -171,11 +216,16 @@ jobs:
           TAG: ${{ needs.validate.outputs.tag }}
         run: |
           set -euo pipefail
-          ASSETS=(
-            "dist/installer/ScribeForge-Setup-x64.exe"
-            "dist/portable/ScribeForge-windows-x64.zip"
-            "release-assets/SHA256SUMS.txt"
+          mapfile -t ASSETS < <(
+            find release-assets -maxdepth 1 -type f \
+              \( -name '*.exe' -o -name '*.zip' -o -name '*.dmg' -o -name 'SHA256SUMS.txt' \) \
+              | sort
           )
+          if [ "${#ASSETS[@]}" -lt 3 ]; then
+            echo "::error title=Release::Expected at least a Windows installer, a macOS dmg and SHA256SUMS.txt, found ${#ASSETS[@]} assets."
+            printf '%s\n' "${ASSETS[@]}"
+            exit 1
+          fi
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $TAG already exists; refreshing assets and notes."
             gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${ASSETS[@]}"

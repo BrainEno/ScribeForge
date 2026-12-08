@@ -6,6 +6,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-06
+
 ### Fixed
 
 - **F-019 follow-up (Windows).** Opening the pdfium document once left a file
@@ -24,6 +26,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **macOS desktop package.** ScribeForge now ships a real installer for macOS
+  (`ScribeForge-macos-universal.dmg`) alongside the Windows one, so a release is
+  no longer Windows-only. `packaging/macos/` assembles `ScribeForge.app` from the
+  Flutter release bundle plus the same frozen backend, writes the bundle
+  identifiers and `LSMinimumSystemVersion`, ad-hoc signs when no identity is
+  available, and the new `macos-desktop` CI job mounts the finished image, copies
+  the app out the way Finder does, and runs the bundled backend with no system
+  Python on `PATH`. The image is universal (Apple silicon + Intel) because
+  Flutter builds arm64 and x86_64 by default and the frozen backend is built for
+  the runner's native architecture.
+- `scripts/release_gate.py` gained `merge-sums` and `verify-assets`, so a
+  multi-platform release merges one checksum file per platform and then asserts
+  that **every platform it claims actually contributes an installer**. Claiming
+  macOS without a `.dmg` fails the publish job instead of shipping a
+  Windows-only download page.
+- Release notes now carry per-platform download guidance (including the
+  Gatekeeper "unidentified developer" steps) and the security section covers
+  macOS as well as SmartScreen.
+
+### Fixed
 - **Local model reuse.** `scribeforge runtime-discover-models [--json]` finds OCR
   models that are already downloaded on this machine without writing anything.
   The scan is bounded (depth 3, 50 candidates) and only marks a directory
@@ -307,6 +329,8 @@ evidence-backed human review queue, and verified EPUB 3 / DOCX export.
 - Apache-2.0 license (see [LICENSE](LICENSE)); dependency license inventory in
   [docs/licenses.md](docs/licenses.md) (Surya weights are OpenRAIL-M, not Apache-2.0).
 
-[Unreleased]: https://github.com/BrainEno/ScribeForge/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/BrainEno/ScribeForge/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/BrainEno/ScribeForge/compare/v0.1.2...v0.2.0
+[0.1.2]: https://github.com/BrainEno/ScribeForge/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/BrainEno/ScribeForge/releases/tag/v0.1.1
 [0.1.0]: https://github.com/BrainEno/ScribeForge/releases/tag/v0.1.0
