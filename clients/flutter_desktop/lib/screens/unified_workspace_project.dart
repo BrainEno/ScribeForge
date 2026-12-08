@@ -217,7 +217,8 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
   Future<void> _openRecentProject(RecentProject project) async {
     if (!project.existsOnDisk()) {
       _updateWorkspace(
-        () => _error = '项目文件夹已不存在或不是 ScribeForge 项目：'
+        () => _error =
+            '项目文件夹已不存在或不是 ScribeForge 项目：'
             '${project.storePath}',
       );
       return;
@@ -235,9 +236,7 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
       _updateWorkspace(() => _error = '移除最近项目失败：${result.error}');
       return;
     }
-    _updateWorkspace(
-      () => _notice = '已从最近项目移除「${project.title}」，磁盘上的项目未删除。',
-    );
+    _updateWorkspace(() => _notice = '已从最近项目移除「${project.title}」，磁盘上的项目未删除。');
   }
 
   /// Drop entries whose store or database is gone.
@@ -523,7 +522,10 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
                 else
                   TextButton.icon(
                     key: const ValueKey('prune-recent-projects'),
-                    icon: const Icon(Icons.cleaning_services_outlined, size: 16),
+                    icon: const Icon(
+                      Icons.cleaning_services_outlined,
+                      size: 16,
+                    ),
                     label: const Text('清理失效项'),
                     onPressed: _busy ? null : _pruneMissingRecentProjects,
                   ),
@@ -531,8 +533,15 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
             ),
             const SizedBox(height: ScribeSpacing.x1),
             for (final status in statuses)
-              _buildRecentProjectRow(status, isCurrent: current != null &&
-                  RecentProject.samePath(status.project.storePath, current)),
+              _buildRecentProjectRow(
+                status,
+                isCurrent:
+                    current != null &&
+                    RecentProject.samePath(
+                      status.project.storePath,
+                      current,
+                    ),
+              ),
           ],
         ),
       ),

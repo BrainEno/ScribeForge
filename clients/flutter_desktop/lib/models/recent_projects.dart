@@ -159,10 +159,7 @@ class RecentProjects {
     final kept = entries.where(
       (item) => !RecentProject.samePath(item.storePath, project.storePath),
     );
-    final next = <RecentProject>[
-      project,
-      ...kept.take(capacity - 1),
-    ];
+    final next = <RecentProject>[project, ...kept.take(capacity - 1)];
     return RecentProjects(next, capacity: capacity);
   }
 
@@ -196,9 +193,8 @@ class RecentProjects {
       )
       .toList();
 
-  List<Map<String, Object?>> toJson() => entries
-      .map((item) => item.toJson())
-      .toList(growable: false);
+  List<Map<String, Object?>> toJson() =>
+      entries.map((item) => item.toJson()).toList(growable: false);
 
   static RecentProjects fromJson(
     Object? value, {

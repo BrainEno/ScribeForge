@@ -239,9 +239,8 @@ class DesktopSettingsStore {
   /// installation cannot grow `settings.json` without bound.
   Future<SettingsSaveResult> rememberProject(RecentProject project) async {
     return update((settings) {
-      final recent = RecentProjects.fromJson(
-        settings['recent_projects'],
-      ).upsert(project);
+      final recent = RecentProjects.fromJson(settings['recent_projects'])
+          .upsert(project);
       settings['recent_projects'] = recent.toJson();
       settings['last_project_store'] = project.storePath;
     });
@@ -251,9 +250,8 @@ class DesktopSettingsStore {
   /// the same directory, so removing an old entry cannot hijack "resume".
   Future<SettingsSaveResult> forgetProject(String storePath) async {
     return update((settings) {
-      final recent = RecentProjects.fromJson(
-        settings['recent_projects'],
-      ).remove(storePath);
+      final recent = RecentProjects.fromJson(settings['recent_projects'])
+          .remove(storePath);
       if (recent.isEmpty) {
         settings.remove('recent_projects');
       } else {
