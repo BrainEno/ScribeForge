@@ -41,17 +41,12 @@ jobs:
           cache-dependency-path: pyproject.toml
 
       # Fail fast on the gates that protect the product before spending
-      # twenty minutes on packaging.
-      - name: Resolve dependencies
-        working-directory: clients/flutter_desktop
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ../.. pytest
-          flutter --version
-
-      - name: Python gate (ruff, mypy, tests)
+      # twenty minutes on packaging. This runs on Python only; Flutter comes
+      # later so a broken wheel or a stale lock fails in the first minute.
+      - name: Python gate (ruff, format, mypy, tests)
         run: |
           set -euo pipefail
+          python -m pip install --upgrade pip
           python -m pip install -e ".[dev]"
           python -m ruff check .
           python -m ruff format --check .
@@ -104,6 +99,18 @@ jobs:
           channel: stable
           cache: true
 
+      # Dart checks run against the checked-in sources, before any generator
+      # touches the tree: `flutter create` rewrites analysis_options.yaml and
+      # adds the template's lib/main.dart, so analysing afterwards would grade
+      # files that are not ours and silently drop the repository's lint rules.
+      - name: Verify the Darwin-specific Dart paths
+        working-directory: clients/flutter_desktop
+        run: |
+          set -euo pipefail
+          flutter pub get
+          flutter analyze
+          flutter test test/backend_resolver_test.dart test/backend_diagnostics_test.dart
+
       # The repository ships no platform directories on purpose: they are
       # generated per OS so generated runner code never goes stale in Git.
       # This mirrors the Windows job's `flutter create --platforms=windows`.
@@ -112,11 +119,9 @@ jobs:
         run: |
           set -euo pipefail
           flutter create --platforms=macos --project-name scribeforge_desktop .
-          flutter pub get
-          flutter test test/backend_resolver_test.dart test/backend_diagnostics_test.dart
+          git checkout -- analysis_options.yaml
           flutter build macos --release
-          test -d "build/macos/Build/Products/Release/ScribeForge.app" \
-            || test -d "build/macos/Build/Products/Release/scribeforge_desktop.app"
+          ls -d build/macos/Build/Products/Release/*.app
 
       - name: Assemble ScribeForge.app
         env:

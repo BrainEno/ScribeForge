@@ -125,8 +125,12 @@ jobs:
           flutter-version: "3.47.7"
           channel: stable
           cache: true
-      - name: Generate the macOS runner
-        run: flutter create --platforms=macos --project-name scribeforge_desktop .
+      # Analyze and test the checked-in sources BEFORE `flutter create` runs.
+      # The generator rewrites analysis_options.yaml and drops the template's
+      # own lib/main.dart into the tree, so analysing afterwards would check
+      # files that are not ours and silently lose the repository's linter
+      # rules. The Windows packaging job follows the same order by only
+      # generating the runner right before its build.
       - name: Resolve dependencies
         run: flutter pub get
       - name: Format Dart source
@@ -137,3 +141,12 @@ jobs:
       - name: Run Flutter tests on macOS
         shell: bash
         run: flutter test --reporter expanded --no-color --timeout 3m
+      - name: Generate the macOS runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Generated runner code is not committed; it is only needed to build.
+          flutter create --platforms=macos --project-name scribeforge_desktop .
+          # `flutter create` overwrites analysis_options.yaml with its template.
+          # Restore ours so a later step cannot silently lose the lint rules.
+          git checkout -- analysis_options.yaml
