@@ -1,6 +1,6 @@
-# ScribeForge 新手使用指南（Windows 优先）
+# ScribeForge 新手使用指南（Windows / macOS）
 
-第一次使用请从 **Flutter 桌面工作台** 开始，参照 [README 的桌面端快速开始](../README.md#桌面端快速开始windows-优先)获取 Windows CI 测试包或从源码启动。不用先安装 CLI，也不必先阅读本页的命令行章节。
+第一次使用请从 **Flutter 桌面工作台** 开始，参照[中文 README 的安装与使用流程](../README.zh-CN.md#安装)获取正式安装包，或从源码启动。不用先安装 CLI，也不必先阅读本页的命令行章节。
 
 ## 1. 桌面端主流程
 

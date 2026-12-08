@@ -17,6 +17,7 @@ import '../models/review_queue_navigation.dart';
 import '../models/review_triage.dart';
 import '../models/superseded_review_drafts.dart';
 import '../models/runtime_health.dart';
+import '../models/recent_projects.dart';
 import '../models/runtime_location.dart';
 import '../models/runtime_setup.dart';
 import '../models/runtime_status.dart';
@@ -142,6 +143,8 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
   bool _backendConnected = false;
   bool _runtimeChecked = false;
   String? _lastProjectStorePath;
+  RecentProjects _recentProjects = RecentProjects.empty;
+  bool _recentProjectsLoading = true;
   Object? _backendLaunchError;
   bool _runtimeSetupActionRequired = false;
   DesktopVlmSettings _vlmSettings = const DesktopVlmSettings();
@@ -254,6 +257,7 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
     late final String backendPython;
     late final String backendSourcePath;
     late final String? lastProjectStore;
+    late final RecentProjects recentProjects;
     try {
       executable = await _settingsStore.loadCliExecutable();
       vlmSettings = await _settingsStore.loadVlmSettings();
@@ -261,6 +265,7 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
       backendPython = await _settingsStore.loadBackendPython();
       backendSourcePath = await _settingsStore.loadBackendSourcePath();
       lastProjectStore = await _settingsStore.loadLastProjectStore();
+      recentProjects = await _settingsStore.loadRecentProjects();
     } on FileSystemException catch (error) {
       if (!mounted) return;
       setState(() {
@@ -288,6 +293,8 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
       _backendPython = backendPython;
       _backendSourcePath = backendSourcePath;
       _lastProjectStorePath = lastProjectStore;
+      _recentProjects = recentProjects;
+      _recentProjectsLoading = false;
       if (corruption != null) {
         _settingsCorruption = corruption;
         _notice = corruption.message;
@@ -471,9 +478,14 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
         await _openProjectAt(lastStore);
         if (mounted && _error != null) {
           // The remembered store is gone; forget it so the banner falls
-          // back to the plain import guidance.
-          setState(() => _lastProjectStorePath = null);
-          unawaited(_settingsStore.saveLastProjectStore(''));
+          // back to the plain import guidance. The library entry goes too:
+          // leaving a dead row on the home page would offer a click that
+          // cannot work.
+          setState(() {
+            _lastProjectStorePath = null;
+            _recentProjects = _recentProjects.remove(lastStore);
+          });
+          unawaited(_settingsStore.forgetProject(lastStore));
         }
       case NextStepAction.relinkSource:
         await _relinkSource();

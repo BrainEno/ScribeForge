@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:scribeforge_desktop/models/recent_projects.dart';
 import 'package:scribeforge_desktop/models/runtime_location.dart';
 import 'package:scribeforge_desktop/screens/unified_workspace.dart';
 import 'package:scribeforge_desktop/services/backend_environment.dart';
@@ -259,6 +260,153 @@ void main() {
       expect(File(harness.cli.lastExportPath!).existsSync(), isTrue);
     },
   );
+
+  group('project library', () {
+    testWidgets('lists remembered projects newest first', (tester) async {
+      final root = Directory.systemTemp.createTempSync('scribeforge-library-');
+      addTearDown(() => root.deleteSync(recursive: true));
+      String makeProject(String name) {
+        final directory = Directory('${root.path}/$name')
+          ..createSync(recursive: true);
+        File('${directory.path}/project.sqlite3').writeAsBytesSync(<int>[1]);
+        return directory.path;
+      }
+
+      final store = _MemorySettingsStore();
+      await store.rememberProject(
+        RecentProject(
+          storePath: makeProject('甲.scribeforge'),
+          title: '甲書',
+          lastOpened: DateTime(2026, 12, 1, 9, 0),
+        ),
+      );
+      await store.rememberProject(
+        RecentProject(
+          storePath: makeProject('乙.scribeforge'),
+          title: '乙書',
+          lastOpened: DateTime(2026, 12, 6, 9, 0),
+        ),
+      );
+
+      await createHarness(tester, settingsStore: store);
+      await openTab(tester, '书籍');
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('recent-projects')), findsOneWidget);
+      expect(find.text('最近项目（2）'), findsOneWidget);
+      expect(
+        tester.getTopLeft(find.text('乙書')).dy,
+        lessThan(tester.getTopLeft(find.text('甲書')).dy),
+      );
+    });
+
+    testWidgets('marks a project whose folder is gone without hiding it', (
+      tester,
+    ) async {
+      final root = Directory.systemTemp.createTempSync('scribeforge-library-');
+      addTearDown(() => root.deleteSync(recursive: true));
+      final live = Directory('${root.path}/live.scribeforge')
+        ..createSync(recursive: true);
+      File('${live.path}/project.sqlite3').writeAsBytesSync(<int>[1]);
+      final vanished = Directory('${root.path}/gone.scribeforge')
+        ..createSync(recursive: true);
+      File('${vanished.path}/project.sqlite3').writeAsBytesSync(<int>[1]);
+      vanished.deleteSync(recursive: true);
+
+      final store = _MemorySettingsStore();
+      await store.rememberProject(
+        RecentProject(storePath: live.path, title: '在架'),
+      );
+      await store.rememberProject(
+        RecentProject(storePath: vanished.path, title: '已搬走'),
+      );
+
+      await createHarness(tester, settingsStore: store);
+      await openTab(tester, '书籍');
+      await tester.pumpAndSettle();
+
+      expect(find.text('已搬走'), findsOneWidget);
+      expect(
+        find.textContaining('项目文件夹已不存在或不是 ScribeForge 项目'),
+        findsOneWidget,
+      );
+      // The dead row offers no working "open" action.
+      final buttons = tester.widgetList<TextButton>(
+        find.widgetWithText(TextButton, '打开'),
+      );
+      expect(buttons.where((button) => button.onPressed == null).length, 1);
+    });
+
+    testWidgets('removing an entry keeps the project on disk', (tester) async {
+      final root = Directory.systemTemp.createTempSync('scribeforge-library-');
+      addTearDown(() => root.deleteSync(recursive: true));
+      final project = Directory('${root.path}/kept.scribeforge')
+        ..createSync(recursive: true);
+      File('${project.path}/project.sqlite3').writeAsBytesSync(<int>[1]);
+
+      final store = _MemorySettingsStore();
+      await store.rememberProject(
+        RecentProject(storePath: project.path, title: '保留'),
+      );
+
+      await createHarness(tester, settingsStore: store);
+      await openTab(tester, '书籍');
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('从最近项目移除（不删除磁盘上的项目）'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('保留'), findsNothing);
+      expect((await store.loadRecentProjects()).isEmpty, isTrue);
+      expect(project.existsSync(), isTrue);
+      expect(File('${project.path}/project.sqlite3').existsSync(), isTrue);
+    });
+
+    testWidgets('pruning drops only entries that no longer resolve', (
+      tester,
+    ) async {
+      final root = Directory.systemTemp.createTempSync('scribeforge-library-');
+      addTearDown(() => root.deleteSync(recursive: true));
+      final live = Directory('${root.path}/live.scribeforge')
+        ..createSync(recursive: true);
+      File('${live.path}/project.sqlite3').writeAsBytesSync(<int>[1]);
+      final gone = Directory('${root.path}/gone.scribeforge')
+        ..createSync(recursive: true);
+      File('${gone.path}/project.sqlite3').writeAsBytesSync(<int>[1]);
+      gone.deleteSync(recursive: true);
+
+      final store = _MemorySettingsStore();
+      await store.rememberProject(
+        RecentProject(storePath: live.path, title: '在架'),
+      );
+      await store.rememberProject(
+        RecentProject(storePath: gone.path, title: '已删'),
+      );
+
+      await createHarness(tester, settingsStore: store);
+      await openTab(tester, '书籍');
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('prune-recent-projects')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('在架'), findsOneWidget);
+      expect(find.text('已删'), findsNothing);
+      expect(
+        (await store.loadRecentProjects()).entries.map((e) => e.title),
+        <String>['在架'],
+      );
+    });
+
+    testWidgets('an empty library keeps the import empty state', (tester) async {
+      await createHarness(tester, settingsStore: _MemorySettingsStore());
+      await openTab(tester, '书籍');
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('recent-projects')), findsNothing);
+      expect(find.text('尚未选择书籍或打开项目。'), findsOneWidget);
+    });
+  });
 
   testWidgets(
     'a cancelled import does not invoke processing or create a project',
@@ -1166,6 +1314,34 @@ class _MemorySettingsStore extends DesktopSettingsStore {
   Future<SettingsSaveResult> saveLastProjectStore(String storePath) async {
     final value = storePath.trim();
     _lastProjectStore = value.isEmpty ? null : value;
+    return SettingsSaveResult.ok();
+  }
+
+  RecentProjects _recentProjects = RecentProjects.empty;
+
+  @override
+  Future<RecentProjects> loadRecentProjects() async => _recentProjects;
+
+  @override
+  Future<SettingsSaveResult> rememberProject(RecentProject project) async {
+    _recentProjects = _recentProjects.upsert(project);
+    _lastProjectStore = project.storePath;
+    return SettingsSaveResult.ok();
+  }
+
+  @override
+  Future<SettingsSaveResult> forgetProject(String storePath) async {
+    _recentProjects = _recentProjects.remove(storePath);
+    if (_lastProjectStore != null &&
+        RecentProject.samePath(_lastProjectStore!, storePath)) {
+      _lastProjectStore = null;
+    }
+    return SettingsSaveResult.ok();
+  }
+
+  @override
+  Future<SettingsSaveResult> saveRecentProjects(RecentProjects recent) async {
+    _recentProjects = recent;
     return SettingsSaveResult.ok();
   }
 

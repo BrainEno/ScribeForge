@@ -6,6 +6,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Project library.** The desktop client no longer remembers a single book.
+  Every project you open is now recorded in `settings.json` under a capped,
+  newest-first list, and the **已导入的书籍** page renders it as a real library:
+  each row shows the title, the store path and when it was last opened, the
+  currently open project is labelled, and a click reopens it. Reopening a book
+  promotes its row instead of appending a duplicate, and a trailing-slash or
+  Windows backslash/forward-slash variant of the same path is recognised as the
+  same project. Entries whose folder or `project.sqlite3` is gone stay visible
+  and are marked unavailable rather than silently vanishing (an unplugged drive
+  should not forget your library), with an explicit **清理失效项** action to
+  prune them; removing an entry never deletes anything on disk. An older
+  `settings.json` that only knew `last_project_store` keeps working and seeds the
+  library the next time that book is opened.
+- `README.zh-CN.md`: the README is now a proper English/Chinese pair with a
+  language switcher at the top of both files.
+
+### Changed
+
+- Both READMEs were rewritten against the current product instead of the
+  feature history. They now describe the actual shipped workflow (install →
+  five-minute wizard → import → review → export), the real per-platform
+  downloads, the library, and an honest capability table. Removed: the
+  `scribeforge ui` command section, which documented a Tkinter shell that no
+  longer exists; and the claim that "prebuilt desktop installers are not yet
+  published", which has been false since v0.2.0 shipped a Windows installer and
+  a macOS dmg (issue #276).
+- `release_gate.py check` now requires the version pointer in **both** READMEs,
+  so a release cannot leave the Chinese page advertising an older build. A fork
+  that ships only `README.md` is still accepted; a missing `README.md` is not.
+- `docs/user-guide-zh.md` no longer links to the deleted
+  `#桌面端快速开始windows-优先` anchor and no longer claims Windows-only support.
+
 ## [0.2.0] - 2026-12-06
 
 ### Fixed

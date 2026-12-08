@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../models/recent_projects.dart';
 import '../models/runtime_location.dart';
 import 'settings_file_lock.dart';
 
@@ -217,6 +218,61 @@ class DesktopSettingsStore {
         settings.remove('last_project_store');
       } else {
         settings['last_project_store'] = value;
+      }
+    });
+  }
+
+  /// The project library: every store the user has opened, newest first.
+  ///
+  /// Kept separate from `last_project_store` so an older settings file still
+  /// opens the book it remembered. [rememberProject] writes both, which keeps
+  /// the two keys from disagreeing after an upgrade.
+  Future<RecentProjects> loadRecentProjects() async {
+    final settings = await _enqueue(_readSettings);
+    return RecentProjects.fromJson(settings['recent_projects']);
+  }
+
+  /// Record [project] as the most recently opened project.
+  ///
+  /// Reopening an existing book promotes it rather than appending a duplicate,
+  /// and the list is capped by [RecentProjects.defaultCapacity] so a long-lived
+  /// installation cannot grow `settings.json` without bound.
+  Future<SettingsSaveResult> rememberProject(RecentProject project) async {
+    return update((settings) {
+      final recent = RecentProjects.fromJson(
+        settings['recent_projects'],
+      ).upsert(project);
+      settings['recent_projects'] = recent.toJson();
+      settings['last_project_store'] = project.storePath;
+    });
+  }
+
+  /// Forget one project. The last-project pointer follows only when it named
+  /// the same directory, so removing an old entry cannot hijack "resume".
+  Future<SettingsSaveResult> forgetProject(String storePath) async {
+    return update((settings) {
+      final recent = RecentProjects.fromJson(
+        settings['recent_projects'],
+      ).remove(storePath);
+      if (recent.isEmpty) {
+        settings.remove('recent_projects');
+      } else {
+        settings['recent_projects'] = recent.toJson();
+      }
+      final last = settings['last_project_store'];
+      if (last is String && RecentProject.samePath(last, storePath)) {
+        settings.remove('last_project_store');
+      }
+    });
+  }
+
+  /// Replace the whole library, used when pruning entries whose store is gone.
+  Future<SettingsSaveResult> saveRecentProjects(RecentProjects recent) async {
+    return update((settings) {
+      if (recent.isEmpty) {
+        settings.remove('recent_projects');
+      } else {
+        settings['recent_projects'] = recent.toJson();
       }
     });
   }
