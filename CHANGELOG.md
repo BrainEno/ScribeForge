@@ -6,6 +6,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-06
+
 ### Added
 
 - **Project library.** The desktop client no longer remembers a single book.
@@ -23,6 +25,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   library the next time that book is opened.
 - `README.zh-CN.md`: the README is now a proper English/Chinese pair with a
   language switcher at the top of both files.
+
+### Fixed
+
+- **Book titles lost their case on Windows.** `defaultProjectTitle` stripped
+  the `.scribeforge` suffix by reusing the path normaliser, which folds case on
+  Windows because the filesystem does. A project at `Book A.scribeforge`
+  therefore rendered as `book a`, and any Chinese title was mangled the same
+  way. Display text no longer goes through path normalisation.
+- **The library read could hang the whole workspace.** The recent-projects
+  spinner started at `true` and only cleared on the success path, so a settings
+  store that never answered left a `CircularProgressIndicator` animating
+  forever and every `pumpAndSettle` in the widget tests timed out. It now
+  starts false, and the read is isolated in its own `try/catch`: a corrupt key
+  degrades to an empty library instead of a startup failure.
+- The Windows and macOS Flutter jobs now tee test output and turn failures into
+  annotations. A bare "Process completed with exit code 1" is not diagnosable.
 
 ### Changed
 
@@ -363,7 +381,8 @@ evidence-backed human review queue, and verified EPUB 3 / DOCX export.
 - Apache-2.0 license (see [LICENSE](LICENSE)); dependency license inventory in
   [docs/licenses.md](docs/licenses.md) (Surya weights are OpenRAIL-M, not Apache-2.0).
 
-[Unreleased]: https://github.com/BrainEno/ScribeForge/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/BrainEno/ScribeForge/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/BrainEno/ScribeForge/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/BrainEno/ScribeForge/compare/v0.1.2...v0.2.0
 [0.1.2]: https://github.com/BrainEno/ScribeForge/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/BrainEno/ScribeForge/releases/tag/v0.1.1

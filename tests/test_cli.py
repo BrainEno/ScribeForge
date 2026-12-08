@@ -3806,7 +3806,12 @@ def test_interrupted_pdf_import_rejects_changed_source_then_resumes_original(
     assert "source sha-256 differs" in capsys.readouterr().err.lower()
     assert [page.page_index for page in store.list_pages(project.id)] == [0]
     assert first.read_bytes() == first_bytes
+    # The original bytes go back, and the file is re-read to prove the write
+    # landed before the next import computes the source digest. On Windows a
+    # write is not guaranteed visible to another open handle immediately, and
+    # a stale digest here makes the resume look like a changed source.
     book.write_bytes(source_bytes)
+    assert book.read_bytes() == source_bytes
     assert run(args, engine_factory=_factory()) == 0
     assert [page.page_index for page in store.list_pages(project.id)] == [0, 1]
     assert first.read_bytes() == first_bytes

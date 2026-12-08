@@ -220,4 +220,4 @@ Accounts, cloud sync, payments, collaboration, mobile apps, decorative animation
 
 Apache License 2.0 — see [LICENSE](LICENSE). Runtime-downloaded engines carry their own licenses (notably Surya weights under OpenRAIL-M); the full inventory is in [docs/licenses.md](./docs/licenses.md).
 
-Released versions are anchored by git tags and documented in [CHANGELOG.md](./CHANGELOG.md) (current: v0.2.0).
+Released versions are anchored by git tags and documented in [CHANGELOG.md](./CHANGELOG.md) (current: v0.3.0).

@@ -220,4 +220,4 @@ scribeforge runtime-discover-models --json                # 复用已在本机�
 
 Apache License 2.0 —— 见 [LICENSE](LICENSE)。运行时下载的引擎各有自己的许可证（尤其是 Surya 权重使用 OpenRAIL-M）；完整清单见 [docs/licenses.md](docs/licenses.md)。
 
-发布版本以 git 标签为准，记录在 [CHANGELOG.md](./CHANGELOG.md)（当前：v0.2.0）。
+发布版本以 git 标签为准，记录在 [CHANGELOG.md](./CHANGELOG.md)（当前：v0.3.0）。
