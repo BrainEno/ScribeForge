@@ -181,6 +181,8 @@ validate ──┬── build-windows  ──┐
 | `merge-sums` 报重名 | 两个平台产出了同名文件 | 让产物名带平台后缀 |
 | macOS job 在 `flutter create` 后失败 | Runner 缓存了旧脚手架 | 该 job 不缓存 `build/`，检查 `flutter --version` |
 | 安装后后端报 `ModuleNotFoundError` | 新依赖没进 PyInstaller | 用 `pyinstaller` 单装的干净环境复现，见 CHANGELOG 0.2.0 的 `typing_extensions` 案例 |
+| 提交后 PR 上**没有任何检查** | 上一个提交由 `GITHUB_TOKEN` 推送（如自动化机器人），而 GitHub 不会为它触发其他 workflow | 推一个空提交重跑：`git commit --allow-empty -m "ci: re-run" && git push` |
+| `dart format --set-exit-if-changed` 失败但本机无 Dart SDK | 只能在有 Flutter 的环境里产出真实格式 | 用 CI 跑 `dart format` 并把结果提交回分支，不要靠猜格式规则 |
 
 ---
 
