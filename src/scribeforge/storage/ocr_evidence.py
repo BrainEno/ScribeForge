@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
@@ -81,9 +82,16 @@ def _page_overview(connection: sqlite3.Connection, page: sqlite3.Row) -> dict[st
         else "NULL AS frame_kind, NULL AS frame_sha256, NULL AS frame_width, NULL AS frame_height"
     )
     frame_join = "LEFT JOIN ocr_input_frames f ON f.run_id=e.id" if has_frames else ""
+    run_columns = {
+        str(row[1]) for row in connection.execute("PRAGMA table_info(engine_runs)").fetchall()
+    }
+    evidence_column = (
+        "e.raw_evidence_json" if "raw_evidence_json" in run_columns else "NULL AS raw_evidence_json"
+    )
     runs = connection.execute(
         f"""
         SELECT e.id, e.engine, e.engine_version, e.created_at, {frame_columns},
+               {evidence_column},
                (SELECT COUNT(*) FROM ocr_lines l WHERE l.run_id=e.id) AS line_count
         FROM engine_runs e {frame_join}
         WHERE e.page_id=? ORDER BY e.id DESC LIMIT 101
@@ -98,10 +106,24 @@ def _page_overview(connection: sqlite3.Connection, page: sqlite3.Row) -> dict[st
         """,
         (page_id,),
     ).fetchall()
+    ocr_runs: list[dict[str, object]] = []
+    for row in runs[:100]:
+        item = dict(row)
+        raw_evidence_json = item.pop("raw_evidence_json", None)
+        item["raw_evidence_available"] = raw_evidence_json is not None
+        if raw_evidence_json is None:
+            item["diagnostics"] = []
+        elif isinstance(raw_evidence_json, str):
+            evidence = json.loads(raw_evidence_json)
+            diagnostics = evidence.get("diagnostics", []) if isinstance(evidence, dict) else []
+            item["diagnostics"] = diagnostics
+        else:
+            raise ValueError("stored OCR worker evidence is not text")
+        ocr_runs.append(item)
     return {
         "width": page["width"],
         "height": page["height"],
-        "ocr_runs": [dict(row) for row in runs[:100]],
+        "ocr_runs": ocr_runs,
         "verifications": [dict(row) for row in verifications[:100]],
         "older_ocr_runs_omitted": len(runs) > 100,
         "older_verifications_omitted": len(verifications) > 100,

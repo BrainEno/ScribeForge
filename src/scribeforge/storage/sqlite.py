@@ -280,7 +280,7 @@ class CropInputEvidence:
 
 
 class SQLiteStore:
-    SCHEMA_VERSION = 20
+    SCHEMA_VERSION = 21
 
     def __init__(self, path: Path, *, read_only: bool = False) -> None:
         self._path = path
@@ -491,6 +491,30 @@ class SQLiteStore:
                 self._migrate_v19(connection)
             if version < 20:
                 self._migrate_v20(connection)
+            if version < 21:
+                self._migrate_v21(connection)
+
+    @staticmethod
+    def _migrate_v21(connection: sqlite3.Connection) -> None:
+        """Retain optional worker diagnostics and source-evidence metadata.
+
+        Canonical OCR lines/blocks remain unchanged. The JSON column keeps
+        original engine labels, bboxes, reading order, source paths, structured
+        diagnostics, and raw unsupported content together with the run that
+        produced them. Historical rows remain NULL rather than inventing evidence.
+        """
+
+        connection.execute("SAVEPOINT worker_evidence_v21")
+        try:
+            columns = {str(row[1]) for row in connection.execute("PRAGMA table_info(engine_runs)")}
+            if "raw_evidence_json" not in columns:
+                connection.execute("ALTER TABLE engine_runs ADD COLUMN raw_evidence_json TEXT")
+            connection.execute("PRAGMA user_version = 21")
+        except Exception:
+            connection.execute("ROLLBACK TO worker_evidence_v21")
+            connection.execute("RELEASE worker_evidence_v21")
+            raise
+        connection.execute("RELEASE worker_evidence_v21")
 
     @staticmethod
     def _migrate_v20(connection: sqlite3.Connection) -> None:
@@ -2239,8 +2263,10 @@ class SQLiteStore:
             page_id = self._page_id(connection, project_id, result.page_index)
             cursor = connection.execute(
                 """
-                INSERT INTO engine_runs(page_id, engine, engine_version, direction, scope)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO engine_runs(
+                    page_id, engine, engine_version, direction, scope, raw_evidence_json
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
                 (
                     page_id,
@@ -2248,6 +2274,11 @@ class SQLiteStore:
                     result.engine_version,
                     result.direction.value if result.direction_declared else None,
                     scope,
+                    (
+                        None
+                        if result.raw_evidence is None
+                        else json.dumps(result.raw_evidence, ensure_ascii=False, sort_keys=True)
+                    ),
                 ),
             )
             run_id = self._last_id(cursor)
@@ -2337,7 +2368,7 @@ class SQLiteStore:
             run = connection.execute(
                 """
                 SELECT engine_runs.engine, engine_runs.engine_version,
-                       engine_runs.direction, pages.page_index
+                       engine_runs.direction, engine_runs.raw_evidence_json, pages.page_index
                 FROM engine_runs
                 JOIN pages ON pages.id = engine_runs.page_id
                 WHERE engine_runs.id = ?
@@ -2430,6 +2461,10 @@ class SQLiteStore:
             )
 
             direction = run["direction"]
+            raw_evidence_json = run["raw_evidence_json"]
+            raw_evidence = None if raw_evidence_json is None else json.loads(raw_evidence_json)
+            if raw_evidence is not None and not isinstance(raw_evidence, dict):
+                raise ValueError("stored OCR worker evidence must be a JSON object")
             return PageOCRResult(
                 page_index=int(run["page_index"]),
                 engine=str(run["engine"]),
@@ -2442,6 +2477,7 @@ class SQLiteStore:
                     else PageDirection(str(direction))
                 ),
                 direction_declared=direction is not None,
+                raw_evidence=raw_evidence,
             )
 
     @staticmethod

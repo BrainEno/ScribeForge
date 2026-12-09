@@ -39,7 +39,7 @@ def test_initialize_creates_versioned_core_schema(tmp_path: Path) -> None:
             row[0]
             for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
-    assert version == 20
+    assert version == 21
     assert {
         "projects",
         "pages",
@@ -57,6 +57,50 @@ def test_ocr_evidence_round_trips_with_geometry_and_confidence(tmp_path: Path) -
     restored = store.load_ocr_run(run_id)
 
     assert restored == _result("乌鸦")
+
+
+def test_worker_raw_evidence_round_trips_with_the_ocr_run(tmp_path: Path) -> None:
+    store, project_id = _prepared_store(tmp_path)
+    result = _result("乌鸦")
+    result = PageOCRResult(
+        page_index=result.page_index,
+        engine=result.engine,
+        engine_version=result.engine_version,
+        lines=result.lines,
+        raw_evidence={
+            "diagnostics": [{"code": "unknown_item_type", "raw": {"type": "future"}}],
+            "blocks": [{"block_index": 0, "source_type": "index", "reading_order": 1}],
+        },
+    )
+
+    run_id = store.record_ocr(project_id, result)
+    restored = store.load_ocr_run(run_id)
+
+    assert restored.raw_evidence == result.raw_evidence
+    from scribeforge.storage.ocr_evidence import EvidenceQuery, read_ocr_evidence
+
+    overview = read_ocr_evidence(
+        tmp_path / "project.sqlite3", EvidenceQuery(project_id, "page", page=0)
+    )
+    assert overview["ocr_runs"][0]["raw_evidence_available"] is True
+    assert overview["ocr_runs"][0]["diagnostics"] == result.raw_evidence["diagnostics"]
+
+
+def test_v21_migration_adds_worker_evidence_without_inventing_history(tmp_path: Path) -> None:
+    store, project_id = _prepared_store(tmp_path)
+    run_id = store.record_ocr(project_id, _result("历史"))
+    database = tmp_path / "project.sqlite3"
+    with sqlite3.connect(database) as connection:
+        connection.execute("ALTER TABLE engine_runs DROP COLUMN raw_evidence_json")
+        connection.execute("PRAGMA user_version = 20")
+
+    store.initialize()
+
+    with sqlite3.connect(database) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 21
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(engine_runs)")}
+    assert "raw_evidence_json" in columns
+    assert store.load_ocr_run(run_id).raw_evidence is None
 
 
 def test_unknown_and_reported_empty_tokens_round_trip_distinctly(tmp_path: Path) -> None:

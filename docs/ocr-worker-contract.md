@@ -69,11 +69,22 @@ decides it (e.g. PaddleOCR-VL's layout stage); do not echo a constant.
 | `lines[].tokens[].box` | yes, when a token exists | The token's own normalized geometry; never copy the enclosing line/block box as a token box. |
 | `lines[].tokens[].confidence` | optional | Per-token score in 0..1, only when the engine reports one. |
 | `blocks[]` | v2 | Structural regions covering a contiguous run of lines. |
+| `diagnostics[]` | optional | Structured parser diagnostics. Each entry includes `code`, `severity`, `path`, `block_index`, `block_type`, `value_type`, `raw`, and `message`. |
+| `blocks[].source_type` | optional | Original engine block label, retained alongside the canonical `type`. |
+| `blocks[].source_index` | optional | Original engine block index when one was reported. |
+| `blocks[].source_bbox` | optional | Original engine bbox before conversion to `[x, y, width, height]`. |
+| `blocks[].reading_order` | optional | Zero-based preorder position emitted by the worker. |
+| `blocks[].source_path` | optional | JSON path of the source block in the engine payload. |
+| `blocks[].raw_content` | optional | Unmodified content retained for non-text, empty, or unsupported blocks. |
+| `lines[].source_paths` | optional | JSON paths of all text leaves contributing to the line. |
+| `lines[].source_type` | optional | Original engine item discriminator. |
+| `lines[].source_bbox` | optional | Original engine item bbox, when reported. |
 
 ### Blocks
 
-`line_start` is inclusive, `line_end` is exclusive, and both index `lines`. A block
-whose range covers no lines is not reported.
+`line_start` is inclusive, `line_end` is exclusive, and both index `lines`. A
+textless structural region, or a region whose content could not be decoded,
+uses an empty range so the region and its raw evidence are not silently lost.
 
 `type` is one of:
 
@@ -90,6 +101,28 @@ Blocks are evidence, not decoration. They drive three downstream behaviours:
 - `header`/`footer` are page furniture and are excluded from the readable text layer.
 - `figure`/`table` are non-text and are excluded from the text layer.
 - `title` identifies chapter headings; `footnote` keeps notes out of the body flow.
+
+### MinerU middle-JSON content extraction
+
+MinerU 4 middle-JSON is schema 2.0 and uses structured inline spans. A text
+item's `content` may be a string, a list of spans, a nested span object, or
+null. The MinerU worker recursively expands supported text, equation, code, and
+hyperlink spans in source order. List members are inline fragments and are
+joined without inserting whitespace or punctuation; the worker never rewrites
+the recognized text.
+
+Unknown item types, null text, unsupported primitives, and missing fields are
+reported in `diagnostics` with their JSON path and raw value. Valid siblings are
+still emitted. Visual bodies remain structural evidence rather than readable
+body text, while nested captions and footnotes retain their own readable line
+ranges. Original block labels, indexes, bboxes, reading order, and source paths
+are emitted alongside the canonical contract fields.
+
+The real MinerU 4.0.12 regression fixture is
+`tests/fixtures/mineru-4.0.12-page-000017.json`. Its `index` block contains 18
+`text` items whose `content` is a nested list of text spans; the worker emits
+those 18 lines plus the page title without raising the former
+`MinerU text content must be a string` error.
 
 ### Confidence and token absence
 
@@ -118,6 +151,10 @@ mapping PaddleX's serialized `text_word` / `text_word_boxes` fields (see the
 - A v1 document has no blocks, so **every line counts as text**. Absence of block
   evidence must never silently delete content.
 - Unknown block labels degrade to `unknown`, which is also retained as text.
+- Optional diagnostics and source-evidence fields are retained by the adapter in
+  `PageOCRResult.raw_evidence` and persisted with the OCR run as JSON. Schema v21
+  adds the nullable evidence column; historical rows remain `NULL` and are not
+  rewritten or treated as if they had supplied evidence.
 
 ## Why this boundary exists
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
-from typing import Protocol
+from typing import Any, Protocol
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,6 +149,10 @@ class PageOCRResult:
     # otherwise a v1 worker (which cannot report one) looks like an engine that
     # examined the page and pronounced it horizontal.
     direction_declared: bool = False
+    # Optional worker-side evidence that does not change canonical OCR semantics:
+    # structured diagnostics, original engine labels/bboxes, source JSON paths,
+    # and raw unsupported content. ``None`` means the worker supplied none.
+    raw_evidence: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if self.page_index < 0:

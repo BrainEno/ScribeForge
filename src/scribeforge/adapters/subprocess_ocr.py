@@ -83,6 +83,52 @@ def direction_from_value(value: object) -> PageDirection:
     return PageDirection.HORIZONTAL_LR
 
 
+def _worker_evidence(raw: dict[str, Any]) -> dict[str, Any] | None:
+    """Retain optional worker evidence without changing canonical OCR fields."""
+
+    evidence: dict[str, Any] = {}
+    diagnostics = raw.get("diagnostics")
+    if diagnostics is not None:
+        if not isinstance(diagnostics, list) or any(
+            not isinstance(item, dict) for item in diagnostics
+        ):
+            raise TypeError("OCR worker diagnostics must be a list of objects")
+        evidence["diagnostics"] = diagnostics
+
+    line_extras: list[dict[str, Any]] = []
+    raw_lines = raw.get("lines", [])
+    if isinstance(raw_lines, list):
+        for index, item in enumerate(raw_lines):
+            if not isinstance(item, dict):
+                continue
+            extra = {
+                key: value
+                for key, value in item.items()
+                if key not in {"text", "box", "tokens", "confidence"}
+            }
+            if extra:
+                line_extras.append({"line_index": index, **extra})
+    if line_extras:
+        evidence["lines"] = line_extras
+
+    block_extras: list[dict[str, Any]] = []
+    raw_blocks = raw.get("blocks", [])
+    if isinstance(raw_blocks, list):
+        for index, item in enumerate(raw_blocks):
+            if not isinstance(item, dict):
+                continue
+            extra = {
+                key: value
+                for key, value in item.items()
+                if key not in {"type", "box", "line_start", "line_end"}
+            }
+            if extra:
+                block_extras.append({"block_index": index, **extra})
+    if block_extras:
+        evidence["blocks"] = block_extras
+    return evidence or None
+
+
 class SubprocessOCREngine:
     """Adapter for isolated OCR workers using a versioned JSON stdout contract.
 
@@ -172,15 +218,19 @@ class SubprocessOCREngine:
         if raw.get("page_index") != page_index:
             raise ValueError("OCR worker page identity mismatch")
 
+        engine_version = raw.get("engine_version")
+        if not isinstance(engine_version, str):
+            raise TypeError("OCR worker engine_version must be a string")
         lines = tuple(self._line(item) for item in raw.get("lines", []))
         result = PageOCRResult(
             page_index=page_index,
             engine=self._name,
-            engine_version=str(raw["engine_version"]),
+            engine_version=engine_version,
             lines=lines,
             blocks=self._blocks(raw.get("blocks", []), line_count=len(lines)),
             direction=direction_from_value(raw.get("direction")),
             direction_declared=raw.get("direction") is not None,
+            raw_evidence=_worker_evidence(raw),
         )
         return result
 
@@ -225,19 +275,29 @@ class SubprocessOCREngine:
         else:
             if not isinstance(raw_tokens, list):
                 raise TypeError("OCR worker line tokens must be a list or null")
-            tokens = tuple(
-                OCRToken(
-                    text=str(token["text"]),
-                    confidence=(
-                        None if token.get("confidence") is None else float(token["confidence"])
-                    ),
-                    box=cls._box(token["box"]),
+            token_entries: list[OCRToken] = []
+            for token in raw_tokens:
+                if not isinstance(token, dict):
+                    raise TypeError("OCR worker token must be an object")
+                token_text = token.get("text")
+                if not isinstance(token_text, str):
+                    raise TypeError("OCR worker token text must be a string")
+                token_entries.append(
+                    OCRToken(
+                        text=token_text,
+                        confidence=(
+                            None if token.get("confidence") is None else float(token["confidence"])
+                        ),
+                        box=cls._box(token["box"]),
+                    )
                 )
-                for token in raw_tokens
-            )
+            tokens = tuple(token_entries)
         raw_confidence = raw.get("confidence")
+        line_text = raw.get("text")
+        if not isinstance(line_text, str):
+            raise TypeError("OCR worker line text must be a string")
         return OCRLine(
-            text=str(raw["text"]),
+            text=line_text,
             box=cls._box(raw["box"]),
             tokens=tokens,
             confidence=None if raw_confidence is None else float(raw_confidence),

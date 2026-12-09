@@ -104,6 +104,22 @@ def test_result_document_v2_carries_blocks_and_direction() -> None:
     ]
 
 
+def test_result_document_carries_optional_structured_diagnostics() -> None:
+    diagnostics = [
+        {
+            "code": "unsupported_content_type",
+            "severity": "error",
+            "path": "pages[0].blocks[0].content",
+            "raw": 7,
+        }
+    ]
+
+    doc = result_document("mineru", "4.0.12", 0, [], diagnostics=diagnostics)
+
+    assert doc["diagnostics"] == diagnostics
+    assert "diagnostics" not in result_document("mineru", "4.0.12", 0, [])
+
+
 def test_result_document_v1_stays_supported() -> None:
     """A worker still on v1 must keep producing a parseable document."""
 

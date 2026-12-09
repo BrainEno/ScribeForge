@@ -45,6 +45,25 @@ _ENGINE_LABEL_ALIASES = {
     "aside_text": "marginalia",
     "list": "text",
     "ref_text": "text",
+    # MinerU 4 middle-JSON block labels.
+    "doc_title": "title",
+    "paragraph_title": "title",
+    "index": "text",
+    "image_caption": "text",
+    "table_caption": "text",
+    "chart_caption": "text",
+    "code_caption": "text",
+    "image_footnote": "footnote",
+    "table_footnote": "footnote",
+    "chart_footnote": "footnote",
+    "code_footnote": "footnote",
+    "page_number": "footer",
+    "equation": "formula",
+    "image_body": "figure",
+    "table_body": "table",
+    "chart_body": "figure",
+    "code_body": "text",
+    "algorithm_body": "text",
     # Surya layout labels.
     "picture": "figure",
     "diagram": "figure",
@@ -145,6 +164,7 @@ def result_document(
     *,
     blocks: list[dict[str, Any]] | None = None,
     direction: str | None = None,
+    diagnostics: list[dict[str, Any]] | None = None,
     schema_version: int = 2,
 ) -> dict[str, Any]:
     """Build the versioned JSON document a worker prints on stdout.
@@ -175,6 +195,8 @@ def result_document(
         if direction is not None:
             document["direction"] = direction
         document["blocks"] = blocks if blocks is not None else []
+        if diagnostics is not None:
+            document["diagnostics"] = diagnostics
     return document
 
 

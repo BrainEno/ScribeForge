@@ -48,10 +48,20 @@ def test_mineru_extract_lines_rejects_bad_payloads() -> None:
         mineru_worker.extract_lines([])
     with pytest.raises(ValueError, match="pages"):
         mineru_worker.extract_lines({"pages": []})
-    with pytest.raises(TypeError, match="content"):
-        mineru_worker.extract_lines(
-            {"pages": [{"blocks": [{"bbox": [0, 0, 1, 1], "content": "bad"}]}]}
-        )
+    # MinerU 4 can emit a plain string for a leaf block. It is valid evidence,
+    # not a reason to coerce or reject the whole page.
+    assert mineru_worker.extract_lines(
+        {"pages": [{"blocks": [{"bbox": [0, 0, 1, 1], "content": "bad"}]}]}
+    ) == [
+        {
+            "text": "bad",
+            "box": [0.0, 0.0, 1.0, 1.0],
+            "tokens": None,
+            "reading_order": 0,
+            "source_paths": ["pages[0].blocks[0].content"],
+            "source_path": "pages[0].blocks[0].content",
+        }
+    ]
     assert (
         mineru_worker.extract_lines(
             {"pages": [{"blocks": [{"bbox": [0, 0, 1, 1], "content": []}]}]}
@@ -73,6 +83,267 @@ def test_mineru_extract_lines_rejects_bad_payloads() -> None:
                 ]
             }
         )
+
+
+def test_mineru_real_page_17_nested_index_content_is_preserved() -> None:
+    """Regression for the MinerU 4.0.12 page that previously raised TypeError.
+
+    The fixture is the unmodified 227-line middle-JSON supplied from the real
+    Windows acceptance run. Its index block contains text items whose content
+    is itself a list of text spans.
+    """
+
+    fixture = Path(__file__).parent / "fixtures" / "mineru-4.0.12-page-000017.json"
+    raw = json.loads(fixture.read_text(encoding="utf-8"))
+    diagnostics: list[dict[str, object]] = []
+
+    lines, blocks = mineru_worker.extract_page(raw, diagnostics=diagnostics)
+
+    assert [line["text"] for line in lines] == [
+        "目录",
+        "第一章 本尼·普鲁费恩，一个大傻瓜蛋，活人溜溜球，溜达到远手点",
+        "第 二 章 全病帮 41",
+        "第三章 速变艺术家斯坦西尔饰演了八个人 60",
+        "第四章 埃斯特做了鼻子整形手术 99",
+        "第 五 章 斯坦西尔险险乎与鳄鱼一起上西天 117",
+        "第六章 普鲁费恩回到了街面上 142",
+        "第 七章 她悬挂在西面的墙上 162",
+        "第八章 蕾切尔取回了溜溜球，鲁尼唱了一支歌曲，",
+        "斯坦西尔拜访了布拉迪·奇克立茨 227",
+        "第 九 章蒙多根的故事 245",
+        "第 十 章 各种组合的青年人相聚 300",
+        "第十一章 福斯托·马伊斯特罗尔忏悔录 328",
+        "第十二章 事情不很有趣 379",
+        "第十三章 溜溜球的拉线显示一种心态 403",
+        "第十四章 恋爱中的 V. 433",
+        "第十五章 沙哈 456",
+        "第十六章 瓦莱塔 466",
+        "尾声 1919 年 502",
+    ]
+    assert diagnostics == []
+    assert [(block["type"], block["line_start"], block["line_end"]) for block in blocks] == [
+        ("title", 0, 1),
+        ("text", 1, 19),
+    ]
+    assert blocks[0]["source_type"] == "paragraph_title"
+    assert blocks[0]["source_index"] == 0
+    assert blocks[0]["source_bbox"] == [0.145, 0.097, 0.249, 0.122]
+    assert blocks[0]["reading_order"] == 0
+    assert blocks[1]["source_type"] == "index"
+    assert blocks[1]["source_index"] == 1
+    assert blocks[1]["source_bbox"] == [0.143, 0.402, 0.868, 0.858]
+    assert blocks[1]["reading_order"] == 1
+    assert lines[1]["source_paths"] == ["pages[0].blocks[1].content[0].content[0].content"]
+    assert lines[1]["box"] == pytest.approx([0.143, 0.402, 0.725, 0.456])
+
+
+def test_mineru_real_page_17_contract_and_storage_round_trip(tmp_path: Path) -> None:
+    from scribeforge.adapters.subprocess_ocr import SubprocessOCREngine
+    from scribeforge.storage.sqlite import SQLiteStore
+
+    fixture = Path(__file__).parent / "fixtures" / "mineru-4.0.12-page-000017.json"
+    raw = json.loads(fixture.read_text(encoding="utf-8"))
+    diagnostics: list[dict[str, object]] = []
+    lines, blocks = mineru_worker.extract_page(raw, diagnostics=diagnostics)
+    document = protocol.result_document(
+        "mineru",
+        "4.0.12",
+        17,
+        lines,
+        blocks=blocks,
+        diagnostics=diagnostics,  # type: ignore[arg-type]
+    )
+
+    parsed = SubprocessOCREngine("mineru", ("unused",)).parse_document(document, 17)
+
+    assert len(parsed.lines) == 19
+    assert parsed.raw_evidence is not None
+    assert parsed.raw_evidence["blocks"][1]["source_type"] == "index"
+    store = SQLiteStore(tmp_path / "project.sqlite3")
+    store.initialize()
+    project_id = store.create_project("V", "V..pdf", "hash")
+    store.add_page(project_id, 17, "pages/000018.png", 893, 1342)
+    run_id = store.record_ocr(project_id, parsed)
+    assert store.load_ocr_run(run_id).raw_evidence == parsed.raw_evidence
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("整段文字", ["整段文字"]),
+        ({"type": "text", "content": "字典内容"}, ["字典内容"]),
+        ([{"type": "text", "content": ["甲", "乙"]}], ["甲乙"]),
+        ([{"type": "text", "content": {"type": "text", "content": "嵌套"}}], ["嵌套"]),
+    ],
+)
+def test_mineru_content_extractor_accepts_supported_shapes(content, expected) -> None:
+    raw = {
+        "pages": [{"blocks": [{"type": "text", "bbox": [0.1, 0.2, 0.9, 0.4], "content": content}]}]
+    }
+    diagnostics: list[dict[str, object]] = []
+
+    lines, _blocks = mineru_worker.extract_page(raw, diagnostics=diagnostics)
+
+    assert [line["text"] for line in lines] == expected
+    assert diagnostics == []
+
+
+@pytest.mark.parametrize(
+    ("content", "expected_code", "expected_raw"),
+    [
+        (None, "null_content", None),
+        (7, "unsupported_content_type", 7),
+        (
+            {"type": "future_text", "content": "未来文本"},
+            "unknown_item_type",
+            {"type": "future_text", "content": "未来文本"},
+        ),
+    ],
+)
+def test_mineru_unsupported_content_is_diagnosed_without_losing_the_block(
+    content, expected_code, expected_raw
+) -> None:
+    raw = {
+        "pages": [
+            {
+                "blocks": [
+                    {
+                        "type": "text",
+                        "index": 4,
+                        "bbox": [0.1, 0.2, 0.9, 0.4],
+                        "content": content,
+                    }
+                ]
+            }
+        ]
+    }
+    diagnostics: list[dict[str, object]] = []
+
+    lines, blocks = mineru_worker.extract_page(raw, diagnostics=diagnostics)
+
+    assert lines == []
+    assert len(blocks) == 1
+    assert blocks[0]["line_start"] == blocks[0]["line_end"] == 0
+    assert blocks[0]["raw_content"] == content
+    assert len(diagnostics) == 1
+    assert diagnostics[0]["code"] == expected_code
+    assert diagnostics[0]["path"] == "pages[0].blocks[0].content"
+    assert diagnostics[0]["block_index"] == 4
+    assert diagnostics[0]["raw"] == expected_raw
+
+
+def test_mineru_mixed_content_keeps_valid_text_and_reports_each_bad_item() -> None:
+    raw = {
+        "pages": [
+            {
+                "blocks": [
+                    {
+                        "type": "text",
+                        "bbox": [0.1, 0.2, 0.9, 0.4],
+                        "content": [
+                            {"type": "text", "content": "保留"},
+                            None,
+                            {"type": "text", "content": 42},
+                            {"type": "future_text", "content": "未知"},
+                        ],
+                    }
+                ]
+            }
+        ]
+    }
+    diagnostics: list[dict[str, object]] = []
+
+    lines, blocks = mineru_worker.extract_page(raw, diagnostics=diagnostics)
+
+    assert [line["text"] for line in lines] == ["保留"]
+    assert [item["code"] for item in diagnostics] == [
+        "null_item",
+        "unsupported_content_type",
+        "unknown_item_type",
+    ]
+    assert [item["path"] for item in diagnostics] == [
+        "pages[0].blocks[0].content[1]",
+        "pages[0].blocks[0].content[2].content",
+        "pages[0].blocks[0].content[3]",
+    ]
+    assert diagnostics[1]["raw"] == 42
+    assert diagnostics[2]["raw"] == {"type": "future_text", "content": "未知"}
+    assert blocks[0]["raw_content"] == raw["pages"][0]["blocks"][0]["content"]
+
+
+def test_mineru_preserves_unknown_and_non_text_block_evidence() -> None:
+    raw = {
+        "pages": [
+            {
+                "blocks": [
+                    {"type": "image", "bbox": [0.1, 0.1, 0.2, 0.2], "content": None},
+                    {
+                        "type": "table",
+                        "bbox": [0.1, 0.3, 0.9, 0.5],
+                        "content": [{"type": "table_body", "content": "<table></table>"}],
+                    },
+                    {
+                        "type": "future_region",
+                        "bbox": [0.1, 0.6, 0.9, 0.7],
+                        "content": [{"type": "text", "content": "未来文本"}],
+                    },
+                ]
+            }
+        ]
+    }
+    diagnostics: list[dict[str, object]] = []
+
+    lines, blocks = mineru_worker.extract_page(raw, diagnostics=diagnostics)
+
+    assert [line["text"] for line in lines] == ["未来文本"]
+    assert blocks[0]["type"] == "figure"
+    assert blocks[0]["raw_content"] is None
+    assert blocks[1]["type"] == "table"
+    assert blocks[1]["line_start"] == blocks[1]["line_end"] == 0
+    assert blocks[2]["type"] == "unknown"
+    assert blocks[2]["source_type"] == "future_region"
+    assert blocks[2]["line_start"] == 0
+    assert blocks[2]["line_end"] == 1
+    assert [item["code"] for item in diagnostics] == ["unknown_block_type"]
+
+
+def test_mineru_nested_table_caption_remains_readable_text() -> None:
+    raw = {
+        "pages": [
+            {
+                "blocks": [
+                    {
+                        "type": "table",
+                        "bbox": [0.1, 0.2, 0.9, 0.6],
+                        "content": [
+                            {
+                                "type": "table_caption",
+                                "bbox": [0.1, 0.2, 0.9, 0.25],
+                                "content": [{"type": "text", "content": "表 1"}],
+                            },
+                            {
+                                "type": "table_body",
+                                "bbox": [0.1, 0.3, 0.9, 0.6],
+                                "content": "<table></table>",
+                            },
+                        ],
+                    }
+                ]
+            }
+        ]
+    }
+    diagnostics: list[dict[str, object]] = []
+
+    lines, blocks = mineru_worker.extract_page(raw, diagnostics=diagnostics)
+
+    assert [line["text"] for line in lines] == ["表 1"]
+    assert diagnostics == []
+    assert [(block["type"], block["line_start"], block["line_end"]) for block in blocks] == [
+        ("table", 0, 0),
+        ("text", 0, 1),
+    ]
+    assert [block["source_type"] for block in blocks] == ["table", "table_caption"]
+    assert blocks[0]["raw_content"] == raw["pages"][0]["blocks"][0]["content"]
 
 
 def test_mineru_main_emits_worker_contract(monkeypatch, capsys, tmp_path: Path) -> None:
@@ -387,6 +658,55 @@ def test_mineru_main_emits_contract_v2(monkeypatch, capsys, tmp_path: Path) -> N
     assert emitted["schema_version"] == 2
     assert emitted["blocks"][0]["type"] == "title"
     assert emitted["lines"][0]["tokens"] is None
+
+
+def test_mineru_main_emits_structured_content_diagnostics(
+    monkeypatch, capsys, tmp_path: Path
+) -> None:
+    raw = {
+        "metadata": {"producer": {"name": "mineru", "version": "4.0.12"}},
+        "pages": [
+            {
+                "blocks": [
+                    {
+                        "type": "text",
+                        "bbox": [0.1, 0.2, 0.9, 0.4],
+                        "content": [
+                            {"type": "text", "content": "可读"},
+                            {"type": "text", "content": 42},
+                        ],
+                    }
+                ]
+            }
+        ],
+    }
+    image = tmp_path / "page.png"
+    image.write_bytes(b"fixture")
+
+    def fake_run(argv, **kwargs):
+        output = Path(argv[argv.index("-o") + 1])
+        (output / "page.json").write_text(json.dumps(raw), encoding="utf-8")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(protocol.subprocess, "run", fake_run)
+    monkeypatch.setattr(sys, "argv", ["mineru-worker", "--image", str(image), "--page-index", "3"])
+
+    mineru_worker.main()
+
+    emitted = json.loads(capsys.readouterr().out)
+    assert [line["text"] for line in emitted["lines"]] == ["可读"]
+    assert emitted["diagnostics"] == [
+        {
+            "code": "unsupported_content_type",
+            "severity": "error",
+            "path": "pages[0].blocks[0].content[1].content",
+            "block_index": 0,
+            "block_type": "text",
+            "value_type": "integer",
+            "raw": 42,
+            "message": "MinerU content must be a string, list, object, or null",
+        }
+    ]
 
 
 def test_paddle_worker_reports_no_blocks_without_layout_output() -> None:
