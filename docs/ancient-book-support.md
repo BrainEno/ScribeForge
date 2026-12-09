@@ -68,7 +68,7 @@
 | 完整证据链 | SQLite schema v4，每次决策引用 verification/engine/VLM run |
 | 原子写入 | `export_common.write_atomic`、`importing._write_asset` |
 | 导出自检 | `adapters/export_check.py` 重新读取并比对已接受文本 |
-| 工程纪律 | 465 测试、92% 覆盖率、ruff、mypy strict、CI |
+| 工程纪律 | 2293 测试、93% 覆盖率、ruff、mypy strict、CI |
 
 ### 3.2 不具备（本次目标的核心缺口）
 
