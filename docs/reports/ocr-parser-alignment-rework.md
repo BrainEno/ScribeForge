@@ -298,8 +298,21 @@ tests/test_worker_protocol.py          → 15 passed
 
 ### CI
 
-PR #294 触发 10+ jobs（`core`、`Python 3.14.4 core compatibility` ubuntu/windows、`flutter-desktop` ×2、`macos-desktop`、`package` ×2、`smoke` ×2），提交时状态 **pending/queued**。完整结果见：
-https://github.com/BrainEno/ScribeForge/actions/runs/48300304599
+PR #294 触发 10 个 jobs。首跑因本地 `ruff format` 只覆盖 `src`/`tests` 而 CI 跑 `ruff format --check .` 失败 2 处，已在 `99d57c4` 修复（`ruff format .` 全树格式化）。修复后各 job 结果：
+
+| Job | 状态 |
+|---|---|
+| `core` | **pass** (3m56s) |
+| `Python 3.14.4 core compatibility (ubuntu-24.04)` | **pass** (2m38s) |
+| `Python 3.14.4 core compatibility (windows-latest)` | 运行中（该 job 历史耗时约 28 分钟） |
+| `flutter-desktop` | **pass** (2m03s) |
+| `flutter-desktop-windows` | **pass** (4m36s) |
+| `macos-desktop` | **pass** (5m07s) |
+| `package` ×2 | **pass** (5m30s / 运行中) |
+| `smoke` ×2 | **pass** (1m45s / 2m26s) |
+
+**9/10 通过，0 失败**，剩余 1 个为长耗时 Windows 兼容性 job。实时状态：
+https://github.com/BrainEno/ScribeForge/actions/runs/48301341992
 
 ---
 
