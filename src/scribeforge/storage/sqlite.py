@@ -7,7 +7,7 @@ import os
 import sqlite3
 import tempfile
 import threading
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -280,7 +280,7 @@ class CropInputEvidence:
 
 
 class SQLiteStore:
-    SCHEMA_VERSION = 20
+    SCHEMA_VERSION = 21
 
     def __init__(self, path: Path, *, read_only: bool = False) -> None:
         self._path = path
@@ -384,12 +384,26 @@ class SQLiteStore:
             for project_id, page_index in tuple(self._writer_locks):
                 self._release_project_writer_lock(project_id, page_index)
 
+    #: Seconds a connection waits for a competing writer before SQLite raises
+    #: ``OperationalError: database is locked``.  CPython's default is 5s,
+    #: which a loaded Windows CI runner can exhaust while several threads run
+    #: ``ensure_job``/``start_job``/``complete_job`` back to back (issue #265).
+    #: 10s is twice CPython's default -- long enough to ride out a loaded
+    #: runner, short enough that a genuinely stuck writer still fails fast.
+    #: Waiting longer only defers the same error for genuinely stuck writers;
+    #: it never changes what is written.
+    BUSY_TIMEOUT_SECONDS = 10.0
+
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
         connection = (
-            sqlite3.connect(f"{self._path.resolve().as_uri()}?mode=ro", uri=True)
+            sqlite3.connect(
+                f"{self._path.resolve().as_uri()}?mode=ro",
+                uri=True,
+                timeout=self.BUSY_TIMEOUT_SECONDS,
+            )
             if self._read_only
-            else sqlite3.connect(self._path)
+            else sqlite3.connect(self._path, timeout=self.BUSY_TIMEOUT_SECONDS)
         )
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
@@ -491,6 +505,58 @@ class SQLiteStore:
                 self._migrate_v19(connection)
             if version < 20:
                 self._migrate_v20(connection)
+            if version < 21:
+                self._migrate_v21(connection)
+
+    @staticmethod
+    def _migrate_v21(connection: sqlite3.Connection) -> None:
+        """Retain optional worker evidence and structured parse failures.
+
+        Canonical OCR lines/blocks are untouched. ``raw_evidence_json`` keeps
+        structured diagnostics, original engine labels/bboxes/source paths and
+        the run-level provenance blob beside the run that produced them;
+        ``ocr_parse_failures`` records pages whose payload could not be parsed
+        at all, including the original middle-JSON when it fit. Historical rows
+        stay NULL rather than inventing evidence, and failures append -- a new
+        failure never overwrites an earlier one.
+        """
+
+        connection.execute("SAVEPOINT worker_evidence_v21")
+        try:
+            columns = {str(row[1]) for row in connection.execute("PRAGMA table_info(engine_runs)")}
+            if "raw_evidence_json" not in columns:
+                connection.execute("ALTER TABLE engine_runs ADD COLUMN raw_evidence_json TEXT")
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS ocr_parse_failures (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE RESTRICT,
+                    engine TEXT NOT NULL,
+                    job_id INTEGER,
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    error_type TEXT NOT NULL,
+                    error_message TEXT NOT NULL,
+                    error_path TEXT,
+                    traceback TEXT,
+                    parser_version TEXT,
+                    source_sha256 TEXT,
+                    source_bytes INTEGER,
+                    source_json TEXT,
+                    diagnostics_json TEXT NOT NULL DEFAULT '[]',
+                    evidence_json TEXT
+                )
+                """
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_ocr_parse_failures_page "
+                "ON ocr_parse_failures(page_id, id)"
+            )
+            connection.execute("PRAGMA user_version = 21")
+        except Exception:
+            connection.execute("ROLLBACK TO worker_evidence_v21")
+            connection.execute("RELEASE worker_evidence_v21")
+            raise
+        connection.execute("RELEASE worker_evidence_v21")
 
     @staticmethod
     def _migrate_v20(connection: sqlite3.Connection) -> None:
@@ -2239,8 +2305,10 @@ class SQLiteStore:
             page_id = self._page_id(connection, project_id, result.page_index)
             cursor = connection.execute(
                 """
-                INSERT INTO engine_runs(page_id, engine, engine_version, direction, scope)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO engine_runs(
+                    page_id, engine, engine_version, direction, scope, raw_evidence_json
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
                 """,
                 (
                     page_id,
@@ -2248,6 +2316,7 @@ class SQLiteStore:
                     result.engine_version,
                     result.direction.value if result.direction_declared else None,
                     scope,
+                    self._bounded_evidence_json(result.raw_evidence),
                 ),
             )
             run_id = self._last_id(cursor)
@@ -2320,6 +2389,60 @@ class SQLiteStore:
                 )
             return run_id
 
+    #: Serialized worker evidence larger than this is reduced before it reaches
+    #: SQLite. One pathological page must not double the database: the digest
+    #: and byte count always survive, only the bulky source payload is dropped.
+    MAX_RAW_EVIDENCE_JSON_BYTES = 1024 * 1024
+
+    @classmethod
+    def _bounded_evidence_json(cls, evidence: dict[str, Any] | None) -> str | None:
+        """Serialise worker evidence, shedding the bulky source payload first.
+
+        ``source_json`` (the inlined middle-JSON of a failed page) is the
+        largest field and the first to go; ``source_sha256``/``source_bytes``
+        keep the original file identifiable either way. If the remainder is
+        still oversized the payload degrades to its metadata keys, never to a
+        truncated half-value that would read as complete evidence.
+        """
+
+        if evidence is None:
+            return None
+        payload = json.dumps(evidence, ensure_ascii=False)
+        if len(payload.encode("utf-8")) <= cls.MAX_RAW_EVIDENCE_JSON_BYTES:
+            return payload
+        slim = {key: value for key, value in evidence.items() if key != "source_json"}
+        slim["source_json_omitted"] = "exceeds_storage_limit"
+        payload = json.dumps(slim, ensure_ascii=False)
+        if len(payload.encode("utf-8")) <= cls.MAX_RAW_EVIDENCE_JSON_BYTES:
+            return payload
+        minimal_keys = (
+            "parser_version",
+            "captured_at",
+            "engine",
+            "engine_version",
+            "page_index",
+            "source_sha256",
+            "source_bytes",
+            "diagnostics_error_count",
+            "source_json_omitted",
+        )
+        minimal = {key: slim[key] for key in minimal_keys if key in slim}
+        parse_error = slim.get("parse_error")
+        if isinstance(parse_error, dict):
+            bounded = dict(parse_error)
+            traceback_text = bounded.get("traceback")
+            if isinstance(traceback_text, str) and len(traceback_text) > 8192:
+                bounded["traceback"] = traceback_text[:8192] + "...<truncated>"
+            minimal["parse_error"] = bounded
+        diagnostics = slim.get("diagnostics")
+        if isinstance(diagnostics, list):
+            minimal["diagnostics_error_count"] = sum(
+                1
+                for item in diagnostics
+                if isinstance(item, dict) and item.get("severity") == "error"
+            )
+        return json.dumps(minimal, ensure_ascii=False)
+
     def load_ocr_frame(self, run_id: int) -> OCRInputFrame | None:
         with self._connection() as connection:
             row = connection.execute(
@@ -2337,7 +2460,8 @@ class SQLiteStore:
             run = connection.execute(
                 """
                 SELECT engine_runs.engine, engine_runs.engine_version,
-                       engine_runs.direction, pages.page_index
+                       engine_runs.direction, engine_runs.raw_evidence_json,
+                       pages.page_index
                 FROM engine_runs
                 JOIN pages ON pages.id = engine_runs.page_id
                 WHERE engine_runs.id = ?
@@ -2346,6 +2470,13 @@ class SQLiteStore:
             ).fetchone()
             if run is None:
                 raise KeyError(f"unknown OCR run: {run_id}")
+            raw_evidence_json = run["raw_evidence_json"]
+            raw_evidence: dict[str, Any] | None = None
+            if raw_evidence_json is not None:
+                decoded = json.loads(raw_evidence_json)
+                if not isinstance(decoded, dict):
+                    raise ValueError("stored OCR worker evidence is not an object")
+                raw_evidence = decoded
 
             line_rows = connection.execute(
                 """
@@ -2442,7 +2573,143 @@ class SQLiteStore:
                     else PageDirection(str(direction))
                 ),
                 direction_declared=direction is not None,
+                raw_evidence=raw_evidence,
             )
+
+    def record_ocr_parse_failure(
+        self,
+        *,
+        project_id: int,
+        page_index: int,
+        engine: str,
+        parse_error: Mapping[str, Any],
+        raw_evidence: Mapping[str, Any] | None = None,
+        diagnostics: Sequence[Mapping[str, Any]] = (),
+        job_id: int | None = None,
+    ) -> int:
+        """Append one structured parse failure for a page.
+
+        Append-only by design: a rerun that fails the same way again adds a row
+        instead of overwriting the first, so the history of a stubborn page
+        stays complete. ``source_json`` (the original middle-JSON, when the
+        worker inlined it) is bounded the same way as run evidence -- the digest
+        always survives, the payload may not. Saving evidence must never mask
+        the original failure, so this method only raises for its own storage
+        problems; callers keep their original exception.
+        """
+
+        error_type = str(parse_error.get("type") or "unknown")
+        error_message = str(parse_error.get("message") or "")
+        error_path = parse_error.get("path")
+        traceback_text = parse_error.get("traceback")
+        evidence = dict(raw_evidence) if raw_evidence else {}
+        source_json = evidence.pop("source_json", None)
+        if source_json is not None and not isinstance(source_json, str):
+            raise TypeError("OCR parse failure source_json must be a string")
+        if source_json is not None and len(source_json.encode("utf-8")) > (
+            self.MAX_RAW_EVIDENCE_JSON_BYTES
+        ):
+            source_json = None
+            evidence["source_json_omitted"] = "exceeds_storage_limit"
+        bounded = self._bounded_evidence_json(evidence) if evidence else None
+        with self._connection() as connection:
+            page_id = self._page_id(connection, project_id, page_index)
+            cursor = connection.execute(
+                """
+                INSERT INTO ocr_parse_failures(
+                    page_id, engine, job_id, error_type, error_message, error_path,
+                    traceback, parser_version, source_sha256, source_bytes,
+                    source_json, diagnostics_json, evidence_json
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    page_id,
+                    engine,
+                    job_id,
+                    error_type,
+                    error_message[:4000],
+                    None if error_path is None else str(error_path),
+                    None if not isinstance(traceback_text, str) else traceback_text[: 64 * 1024],
+                    None
+                    if not isinstance(evidence.get("parser_version"), str)
+                    else str(evidence["parser_version"]),
+                    None
+                    if not isinstance(evidence.get("source_sha256"), str)
+                    else str(evidence["source_sha256"]),
+                    None
+                    if not isinstance(evidence.get("source_bytes"), int)
+                    else int(evidence["source_bytes"]),
+                    source_json,
+                    json.dumps(list(diagnostics), ensure_ascii=False),
+                    bounded,
+                ),
+            )
+            return self._last_id(cursor)
+
+    def list_ocr_parse_failures(
+        self, project_id: int, page_index: int | None = None
+    ) -> tuple[dict[str, Any], ...]:
+        """Return recorded parse failures, newest first, as plain dictionaries."""
+
+        with self._connection() as connection:
+            if page_index is None:
+                rows = connection.execute(
+                    """
+                    SELECT f.id, p.page_index, f.engine, f.job_id, f.created_at,
+                           f.error_type, f.error_message, f.error_path,
+                           f.parser_version, f.source_sha256, f.source_bytes,
+                           f.diagnostics_json, f.evidence_json,
+                           f.source_json IS NOT NULL AS has_source_json
+                    FROM ocr_parse_failures f
+                    JOIN pages p ON p.id = f.page_id
+                    JOIN projects pr ON pr.id = p.project_id
+                    WHERE pr.id = ?
+                    ORDER BY f.id DESC
+                    """,
+                    (project_id,),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    """
+                    SELECT f.id, p.page_index, f.engine, f.job_id, f.created_at,
+                           f.error_type, f.error_message, f.error_path,
+                           f.parser_version, f.source_sha256, f.source_bytes,
+                           f.diagnostics_json, f.evidence_json,
+                           f.source_json IS NOT NULL AS has_source_json
+                    FROM ocr_parse_failures f
+                    JOIN pages p ON p.id = f.page_id
+                    JOIN projects pr ON pr.id = p.project_id
+                    WHERE pr.id = ? AND p.page_index = ?
+                    ORDER BY f.id DESC
+                    """,
+                    (project_id, page_index),
+                ).fetchall()
+            failures: list[dict[str, Any]] = []
+            for row in rows:
+                diagnostics = json.loads(row["diagnostics_json"] or "[]")
+                evidence = (
+                    None if row["evidence_json"] is None else json.loads(row["evidence_json"])
+                )
+                failures.append(
+                    {
+                        "id": int(row["id"]),
+                        "page_index": int(row["page_index"]),
+                        "engine": str(row["engine"]),
+                        "job_id": None if row["job_id"] is None else int(row["job_id"]),
+                        "created_at": str(row["created_at"]),
+                        "error_type": str(row["error_type"]),
+                        "error_message": str(row["error_message"]),
+                        "error_path": row["error_path"],
+                        "parser_version": row["parser_version"],
+                        "source_sha256": row["source_sha256"],
+                        "source_bytes": row["source_bytes"],
+                        "has_source_json": bool(row["has_source_json"]),
+                        "diagnostics": diagnostics,
+                        "evidence": evidence,
+                    }
+                )
+            return tuple(failures)
 
     @staticmethod
     def _engine_evidence(connection: sqlite3.Connection, run_id: int) -> sqlite3.Row:

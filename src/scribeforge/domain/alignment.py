@@ -972,6 +972,409 @@ def _pair_columns(
     return pairs, tuple(structural_ambiguities)
 
 
+#: Minimum assembled-text similarity for a granularity re-join.  Deliberately
+#: strict: this stage exists to recognise *the same paragraph printed at two
+#: different granularities*, not to manufacture extra matches by loosening a
+#: threshold.
+_REJOIN_MIN_SIMILARITY = 0.85
+#: Longest run of one-side lines that may be rejoined against a single line on
+#: the other side.  Bounded so a runaway paragraph cannot swallow a column.
+_REJOIN_MAX_RUN = 8
+#: Maximum gap between consecutive lines of one run, in page units.
+_REJOIN_MAX_GAP = 0.05
+#: Both axes must overlap the opposite box by at least this fraction of the
+#: shorter side, so text that merely shares a column is never rejoined.
+_REJOIN_MIN_AXIS_OVERLAP = 0.5
+
+
+def _reading_order_indexes(
+    indexes: Sequence[int], lines: Sequence[OCRLine], direction: PageDirection
+) -> list[int]:
+    return sorted(indexes, key=lambda index: (*reading_order_key(lines[index], direction), index))
+
+
+def _geometric_runs(
+    order: Sequence[int], lines: Sequence[OCRLine], direction: PageDirection
+) -> list[list[int]]:
+    """Split reading-ordered indexes into runs of geometrically adjacent lines."""
+
+    runs: list[list[int]] = []
+    current: list[int] = []
+    for index in order:
+        if current:
+            previous = lines[current[-1]].box
+            box = lines[index].box
+            if direction.is_vertical:
+                gap = _interval_gap(
+                    previous.x, previous.x + previous.width, box.x, box.x + box.width
+                )
+            else:
+                gap = _interval_gap(
+                    previous.y, previous.y + previous.height, box.y, box.y + box.height
+                )
+            if gap > _REJOIN_MAX_GAP:
+                runs.append(current)
+                current = []
+        current.append(index)
+        if len(current) >= _REJOIN_MAX_RUN:
+            runs.append(current)
+            current = []
+    if current:
+        runs.append(current)
+    return runs
+
+
+def _axes_overlap(first: BoundingBox, second: BoundingBox) -> bool:
+    horizontal = _overlap_ratio(first.x, first.x + first.width, second.x, second.x + second.width)
+    vertical = _overlap_ratio(first.y, first.y + first.height, second.y, second.y + second.height)
+    return horizontal >= _REJOIN_MIN_AXIS_OVERLAP and vertical >= _REJOIN_MIN_AXIS_OVERLAP
+
+
+def _union_box(lines: Sequence[OCRLine], indexes: Sequence[int]) -> BoundingBox:
+    """Smallest box covering every line in ``indexes``.
+
+    Absorption is judged against this envelope rather than any single line: a
+    leftover has to overlap the *whole* opposite group's region, which is what
+    keeps a footnote or the next column's first line from joining a paragraph
+    it merely sits beside.
+    """
+
+    boxes = [lines[index].box for index in indexes]
+    if not boxes:  # pragma: no cover - callers only pass non-empty groups
+        raise ValueError("a union box needs at least one line")
+    left = min(box.x for box in boxes)
+    top = min(box.y for box in boxes)
+    right = max(box.x + box.width for box in boxes)
+    bottom = max(box.y + box.height for box in boxes)
+    return BoundingBox(left, top, right - left, bottom - top)
+
+
+def _best_rejoin(
+    run: Sequence[int],
+    candidates: Sequence[int],
+    run_lines: Sequence[OCRLine],
+    other_lines: Sequence[OCRLine],
+    covered: set[int],
+) -> tuple[int, float] | None:
+    """Best opposite-side single line matching ``run``, or ``None``.
+
+    Requires real box overlap *and* high assembled-text similarity, so a
+    neighbouring paragraph in the same column can never be rejoined just
+    because it is close.
+    """
+
+    if len(run) < 2:
+        return None
+    run_box = _union_boxes([run_lines[index] for index in run])
+    run_text = assemble_group_text(run_lines[index].text for index in run)
+    best: tuple[int, float] | None = None
+    for index in candidates:
+        if index in covered:
+            continue
+        other_box = other_lines[index].box
+        if not _axes_overlap(run_box, other_box):
+            continue
+        similarity = similarity_for_comparison(run_text, other_lines[index].text)
+        if similarity < _REJOIN_MIN_SIMILARITY:
+            continue
+        if best is None or similarity > best[1]:
+            best = (index, similarity)
+    return best
+
+
+def _rebuilt_group(
+    group: _Candidate | LineAlignment,
+    primary_indexes: list[int],
+    secondary_indexes: list[int],
+    similarity: float,
+    primary: PageOCRResult,
+    secondary: PageOCRResult,
+) -> _Candidate | LineAlignment:
+    """Re-emit ``group`` with more members, preserving what made it special."""
+
+    primary_text = assemble_group_text(primary.lines[i].text for i in primary_indexes)
+    secondary_text = assemble_group_text(secondary.lines[i].text for i in secondary_indexes)
+    conflicts = _diff_text(primary_text, secondary_text)
+    if isinstance(group, _Candidate):
+        return _Candidate(
+            tuple(primary_indexes),
+            tuple(secondary_indexes),
+            4.0 * similarity,
+            similarity,
+            group.cross_axis_distance,
+        )
+    # LineAlignment is frozen and validates that the scalar index is the first
+    # group member and that every ambiguity alternative stays inside the region,
+    # both of which hold after adding members at reading-order positions.
+    return LineAlignment(
+        primary_indexes[0],
+        secondary_indexes[0],
+        similarity,
+        group.cross_axis_distance,
+        conflicts,
+        primary_line_indexes=tuple(primary_indexes),
+        secondary_line_indexes=tuple(secondary_indexes),
+        status=group.status,
+        ambiguity=group.ambiguity,
+    )
+
+
+def _reconcile_granularity(
+    groups: list[_Candidate | LineAlignment],
+    primary: PageOCRResult,
+    secondary: PageOCRResult,
+    direction: PageDirection,
+) -> list[_Candidate | LineAlignment]:
+    """Resolve granularity differences the line-level DP could not express.
+
+    The DP caps group size, so a paragraph one engine prints as a single block
+    is matched against only *some* of the other engine's visual lines; the
+    leftovers survive inside ``groups`` as single-sided candidates scored at
+    ``text_similarity = 0.0``.  This stage:
+
+    1. grows an existing pair -- matched or ambiguous -- by absorbing
+       geometrically adjacent leftovers whenever the assembled text moves
+       strictly closer to the opposite side *and* the leftover overlaps the
+       opposite group's envelope on both axes (a footnote below a paragraph
+       improves the score while belonging to another region);
+    2. pairs leftovers that remain on *both* sides into a new candidate;
+    3. re-emits whatever is still unmatched, unchanged.
+
+    Only indexes the DP left free are ever absorbed, so no verified pair is
+    discarded, and each absorption must strictly improve similarity *and* clear
+    ``_REJOIN_MIN_SIMILARITY``, so a neighbouring paragraph in the same column
+    is never pulled in merely because it is close.  Ambiguity evidence survives
+    a growth: the alternatives remain subsets of the enlarged region.
+    """
+
+    matched: list[_Candidate | LineAlignment] = []
+    others: list[_Candidate | LineAlignment] = []
+    leftover_primary: set[int] = set()
+    leftover_secondary: set[int] = set()
+
+    for group in groups:
+        primary_indexes = group.primary_line_indexes
+        secondary_indexes = group.secondary_line_indexes
+        if primary_indexes and secondary_indexes:
+            matched.append(group)
+        elif isinstance(group, _Candidate):
+            # Single-sided ambiguity/unmatched evidence is re-emitted verbatim;
+            # only plain candidates act as absorbable leftovers.
+            if primary_indexes:
+                leftover_primary.update(primary_indexes)
+            elif secondary_indexes:
+                leftover_secondary.update(secondary_indexes)
+            else:
+                others.append(group)
+        else:
+            others.append(group)
+
+    # Stage 1: absorb leftovers into a pair that only partly matched.
+    expanded: list[_Candidate | LineAlignment] = []
+    for group in matched:
+        grown_primary = list(group.primary_line_indexes)
+        grown_secondary = list(group.secondary_line_indexes)
+        similarity = group.text_similarity
+        absorbed = True
+        while absorbed:
+            absorbed = False
+            for index in _reading_order_indexes(
+                sorted(leftover_secondary), secondary.lines, direction
+            ):
+                if index in grown_secondary:
+                    continue
+                trial = _reading_order_indexes(
+                    [*grown_secondary, index], secondary.lines, direction
+                )
+                if not _runs_are_adjacent(trial, secondary.lines, direction):
+                    continue
+                # Cross-side geometry: the leftover must overlap the opposite
+                # group's whole envelope on both axes. Same-side adjacency plus
+                # a better score is not enough -- a footnote directly below a
+                # paragraph improves the concatenation while belonging to a
+                # different region entirely. Prefer an unresolved pair over a
+                # wrong merge.
+                if not _axes_overlap(
+                    _union_box(primary.lines, grown_primary), secondary.lines[index].box
+                ):
+                    continue
+                primary_text = assemble_group_text(primary.lines[i].text for i in grown_primary)
+                secondary_text = assemble_group_text(secondary.lines[i].text for i in trial)
+                candidate = similarity_for_comparison(primary_text, secondary_text)
+                if candidate <= similarity or candidate < _REJOIN_MIN_SIMILARITY:
+                    continue
+                grown_secondary = trial
+                similarity = candidate
+                leftover_secondary.discard(index)
+                absorbed = True
+                break
+            if absorbed:
+                continue
+            for index in _reading_order_indexes(sorted(leftover_primary), primary.lines, direction):
+                if index in grown_primary:
+                    continue
+                trial = _reading_order_indexes([*grown_primary, index], primary.lines, direction)
+                if not _runs_are_adjacent(trial, primary.lines, direction):
+                    continue
+                if not _axes_overlap(
+                    _union_box(secondary.lines, grown_secondary), primary.lines[index].box
+                ):
+                    continue
+                primary_text = assemble_group_text(primary.lines[i].text for i in trial)
+                secondary_text = assemble_group_text(
+                    secondary.lines[i].text for i in grown_secondary
+                )
+                candidate = similarity_for_comparison(primary_text, secondary_text)
+                if candidate <= similarity or candidate < _REJOIN_MIN_SIMILARITY:
+                    continue
+                grown_primary = trial
+                similarity = candidate
+                leftover_primary.discard(index)
+                absorbed = True
+                break
+
+        if len(grown_primary) == len(group.primary_line_indexes) and len(grown_secondary) == len(
+            group.secondary_line_indexes
+        ):
+            expanded.append(group)
+        else:
+            expanded.append(
+                _rebuilt_group(
+                    group, grown_primary, grown_secondary, similarity, primary, secondary
+                )
+            )
+
+    # Stage 2: pair leftovers that survive on both sides.
+    rejoined, joined_primary, joined_secondary = _rejoin_granularity_mismatch(
+        primary,
+        secondary,
+        tuple(sorted(leftover_primary)),
+        tuple(sorted(leftover_secondary)),
+        direction,
+    )
+    leftover_primary -= joined_primary
+    leftover_secondary -= joined_secondary
+
+    result: list[_Candidate | LineAlignment] = [*expanded, *rejoined, *others]
+    result.extend(
+        _Candidate((index,), (), _UNMATCHED_SCORE, 0.0, None) for index in sorted(leftover_primary)
+    )
+    result.extend(
+        _Candidate((), (index,), _UNMATCHED_SCORE, 0.0, None)
+        for index in sorted(leftover_secondary)
+    )
+    return result
+
+
+def _runs_are_adjacent(
+    indexes: Sequence[int], lines: Sequence[OCRLine], direction: PageDirection
+) -> bool:
+    """True when every consecutive pair in ``indexes`` touches on the page."""
+
+    ordered = list(indexes)
+    if len(ordered) < 2:
+        return True
+    for first, second in pairwise(ordered):
+        first_box = lines[first].box
+        second_box = lines[second].box
+        if direction.is_vertical:
+            gap = _interval_gap(
+                first_box.x,
+                first_box.x + first_box.width,
+                second_box.x,
+                second_box.x + second_box.width,
+            )
+        else:
+            gap = _interval_gap(
+                first_box.y,
+                first_box.y + first_box.height,
+                second_box.y,
+                second_box.y + second_box.height,
+            )
+        if gap > _REJOIN_MAX_GAP:
+            return False
+    return True
+
+
+def _rejoin_granularity_mismatch(
+    primary: PageOCRResult,
+    secondary: PageOCRResult,
+    unmatched_primary: Sequence[int],
+    unmatched_secondary: Sequence[int],
+    direction: PageDirection,
+) -> tuple[list[_Candidate], set[int], set[int]]:
+    """Re-join lines one engine split against a block the other kept whole.
+
+    The line-level DP caps group size (``MAX_GROUP_SIZE_LIMIT``) so a runaway
+    match cannot swallow the column.  That leaves a paragraph MinerU reports as
+    one block only partly matched against PaddleOCR's five visual lines -- and
+    every unmatched pair is stored with ``text_similarity = 0.0``, which is what
+    drags a page's mean similarity towards zero even when both engines read the
+    same words.
+
+    This stage runs *after* the DP and only ever looks at indexes the DP left
+    unmatched, so no existing pair is rewritten.  A join needs contiguous
+    reading-order lines, geometric adjacency inside the run, box overlap against
+    the opposite line, and assembled-text similarity at or above
+    ``_REJOIN_MIN_SIMILARITY``; meeting all four recognises a genuine
+    granularity difference rather than inventing agreement.
+    """
+
+    primary_order = _reading_order_indexes(unmatched_primary, primary.lines, direction)
+    secondary_order = _reading_order_indexes(unmatched_secondary, secondary.lines, direction)
+    primary_runs = _geometric_runs(primary_order, primary.lines, direction)
+    secondary_runs = _geometric_runs(secondary_order, secondary.lines, direction)
+
+    covered_primary: set[int] = set()
+    covered_secondary: set[int] = set()
+    rejoined: list[_Candidate] = []
+
+    # Longest runs first: a whole paragraph is stronger evidence than two words.
+    ordered_primary = sorted(primary_runs, key=len, reverse=True)
+    ordered_secondary = sorted(secondary_runs, key=len, reverse=True)
+
+    for run in ordered_primary:
+        match = _best_rejoin(
+            run, secondary_order, primary.lines, secondary.lines, covered_secondary
+        )
+        if match is None:
+            continue
+        other_index, similarity = match
+        covered_primary.update(run)
+        covered_secondary.add(other_index)
+        rejoined.append(
+            _Candidate(
+                tuple(run),
+                (other_index,),
+                4.0 * similarity,
+                similarity,
+                0.0,
+            )
+        )
+
+    for run in ordered_secondary:
+        if all(index in covered_secondary for index in run):
+            continue
+        run = [index for index in run if index not in covered_secondary]
+        match = _best_rejoin(run, primary_order, secondary.lines, primary.lines, covered_primary)
+        if match is None:
+            continue
+        other_index, similarity = match
+        covered_secondary.update(run)
+        covered_primary.add(other_index)
+        rejoined.append(
+            _Candidate(
+                (other_index,),
+                tuple(run),
+                4.0 * similarity,
+                similarity,
+                0.0,
+            )
+        )
+
+    return rejoined, covered_primary, covered_secondary
+
+
 def _line_alignment(
     candidate: _Candidate,
     primary: PageOCRResult,
@@ -1114,6 +1517,14 @@ def align_pages(
     for index in range(len(secondary.lines)):
         if index not in covered_secondary:
             groups.append(_Candidate((), (index,), _UNMATCHED_SCORE, 0.0, None))
+
+    # Granularity reconcile: one engine printed a paragraph the other split into
+    # visual lines, and the DP's group cap cannot express that. Absorb leftovers
+    # into the pair that only partly matched, then pair whatever survives on both
+    # sides. Only indexes the DP left free are ever touched, so no verified pair
+    # is discarded -- and a page whose engines read the same words no longer
+    # stores every such pair at similarity 0.0.
+    groups = _reconcile_granularity(groups, primary, secondary, page_direction)
 
     pairs = [
         group if isinstance(group, LineAlignment) else _line_alignment(group, primary, secondary)

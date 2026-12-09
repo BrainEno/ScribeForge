@@ -9,6 +9,7 @@ and keep the project-wide lock.
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
@@ -189,3 +190,67 @@ def test_concurrent_claim_of_the_same_page_yields_exactly_one_winner(tmp_path: P
     assert outcomes.count("winner") == 1
     assert outcomes.count("conflict") == 7
     store.complete_job(job_id)
+
+
+def test_concurrent_readers_and_writers_wait_instead_of_failing_locked(
+    tmp_path: Path,
+) -> None:
+    """A read/write storm must wait out a competing writer, not raise locked.
+
+    Windows Py3.14 CI (issue #265) reported
+    ``OperationalError('database is locked')`` when many threads ran
+    ``ensure_job``/``start_job``/``complete_job`` back to back: CPython's
+    default 5-second busy timeout is exhausted on a loaded runner.  Every
+    connection now waits longer (``SQLiteStore.BUSY_TIMEOUT_SECONDS``), and
+    this test pins the mixed-traffic behaviour -- readers interleaved with a
+    write storm collect no lock errors.
+    """
+
+    import threading
+
+    store = _store(tmp_path, "mixed.sqlite3")
+    project_id = _project(store)
+    page_count = 5
+    for index in range(page_count):
+        _add_page(store, project_id, index)
+
+    errors: list[BaseException] = []
+    write_done = threading.Event()
+
+    def writer(page_index: int) -> None:
+        try:
+            for stage in (JobStage.PRIMARY_OCR, JobStage.SECONDARY_OCR, JobStage.VERIFY):
+                job_id = store.ensure_job(project_id, stage, page_index=page_index)
+                store.start_job(job_id)
+                store.complete_job(job_id)
+        except BaseException as exc:  # noqa: BLE001 - collected and asserted below
+            errors.append(exc)
+
+    def reader() -> None:
+        try:
+            while not write_done.is_set():
+                # Touch a read path while writers hold the file. The pause
+                # matters: a tight connect/query/close loop starves writers on
+                # loaded runners and can push every busy timeout to its limit.
+                store.list_ocr_parse_failures(project_id)
+                time.sleep(0.01)
+        except BaseException as exc:  # noqa: BLE001 - collected and asserted below
+            errors.append(exc)
+
+    writers = [threading.Thread(target=writer, args=(i,)) for i in range(page_count)]
+    # daemon=True: a straggler stuck in a busy wait must not keep pytest alive
+    # after the joins below have already bounded the wait.
+    readers = [threading.Thread(target=reader, daemon=True) for _ in range(2)]
+    for thread in readers + writers:
+        thread.start()
+    for thread in writers:
+        thread.join(timeout=60)
+    write_done.set()
+    for thread in readers:
+        thread.join(timeout=30)
+
+    assert errors == []
+    for index in range(page_count):
+        for stage in (JobStage.PRIMARY_OCR, JobStage.SECONDARY_OCR, JobStage.VERIFY):
+            job_id = store.ensure_job(project_id, stage, page_index=index)
+            assert store.load_job(job_id).state is JobState.SUCCEEDED
