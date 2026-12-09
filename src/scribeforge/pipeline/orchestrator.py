@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextvars
 import shutil
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed, wait
@@ -47,6 +48,55 @@ T = TypeVar("T")
 # within this grace period. Never wait indefinitely for a third-party engine.
 _CANCELLATION_DRAIN_SECONDS = 2.0
 
+# A worker that has already left its engine and is writing its terminal state
+# normally commits in milliseconds; this only bounds the wait when the database
+# itself is slow to accept the commit (issue #265).
+_FINALIZE_TIMEOUT_SECONDS = 30.0
+
+
+class _FinalizeTracker:
+    """Stage jobs whose owner is currently committing a terminal state.
+
+    Cancellation is usually observed by a *different* page than the one that
+    requested it: a page whose stages all already succeeded raises out of
+    ``_run_stage``'s leading ``raise_if_cancelled()`` before it ever claims a
+    job, so its exception alone cannot tell the caller that some other page is
+    still writing its failure down. Waiting on this tracker instead of a fixed
+    timeout makes job state final when ``process_book`` returns, while pages
+    whose engines have not yet noticed the cancellation are deliberately not
+    waited for -- they legitimately stay ``running`` until they do (issue #70).
+    """
+
+    __slots__ = ("_idle", "_lock", "_pending")
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending: set[tuple[int, int | None, JobStage]] = set()
+        self._idle = threading.Event()
+        self._idle.set()
+
+    def begin(self, key: tuple[int, int | None, JobStage]) -> None:
+        """Record that ``key``'s owner is about to write a terminal state."""
+        with self._lock:
+            self._pending.add(key)
+            self._idle.clear()
+
+    def end(self, key: tuple[int, int | None, JobStage]) -> None:
+        """Record that ``key``'s terminal state has been written."""
+        with self._lock:
+            self._pending.discard(key)
+            if not self._pending:
+                self._idle.set()
+
+    def wait(self, timeout: float) -> bool:
+        """Block until every reported commit finished; ``False`` on timeout."""
+        return self._idle.wait(timeout)
+
+    def pending_pages(self) -> list[int]:
+        """Physical page numbers whose terminal write has not landed yet."""
+        with self._lock:
+            return sorted(key[1] + 1 for key in self._pending if key[1] is not None)
+
 
 @dataclass(frozen=True, slots=True)
 class PageOutcome:
@@ -78,6 +128,7 @@ def _run_stage(
     resolve: Callable[[], T],
     *,
     event_log: EventLog | None = None,
+    tracker: _FinalizeTracker | None = None,
 ) -> T:
     """Drive one page-scoped stage, skipping it when it already succeeded.
 
@@ -85,6 +136,10 @@ def _run_stage(
     error so the stage stays resumable and does not invalidate the whole book.
     When ``event_log`` is given, a ``stage_finished`` event carries the wall
     time of the executed stage (skipped stages emit nothing).
+
+    ``tracker`` reports the window between leaving the engine and the commit
+    that makes this job terminal, so a cancelling caller can wait for that
+    commit instead of racing it (issue #265).
     """
 
     raise_if_cancelled()
@@ -95,7 +150,14 @@ def _run_stage(
         try:
             compute()
         except Exception as exc:
-            store.fail_job(job_id, str(exc).strip() or type(exc).__name__)
+            key = (project_id, page_index, stage)
+            if tracker is not None:
+                tracker.begin(key)
+            try:
+                store.fail_job(job_id, str(exc).strip() or type(exc).__name__)
+            finally:
+                if tracker is not None:
+                    tracker.end(key)
             raise
         store.complete_job(job_id)
         if event_log is not None:
@@ -119,6 +181,7 @@ def process_page(
     crops_dir: Path,
     preprocess: PreprocessSettings | None = None,
     event_log: EventLog | None = None,
+    tracker: _FinalizeTracker | None = None,
 ) -> PageOutcome:
     """Run every remaining pipeline stage for one page, resumably and page-granular."""
 
@@ -206,6 +269,7 @@ def process_page(
         compute_primary,
         lambda: store.latest_engine_run(project_id, page_index, primary_name),
         event_log=event_log,
+        tracker=tracker,
     )
 
     if store.load_ocr_frame(primary_run_id) != frame:
@@ -222,6 +286,7 @@ def process_page(
         compute_secondary,
         lambda: store.latest_engine_run(project_id, page_index, secondary_name),
         event_log=event_log,
+        tracker=tracker,
     )
 
     if store.load_ocr_frame(secondary_run_id) != frame:
@@ -243,6 +308,7 @@ def process_page(
         compute_verify,
         lambda: store.latest_verification_id(project_id, page_index),
         event_log=event_log,
+        tracker=tracker,
     )
 
     verified_frame, _ = verification_frame(store, project_id, page, verification_id)
@@ -288,6 +354,7 @@ def process_page(
             compute_vlm,
             lambda: len(store.reviewed_pair_indexes(verification_id)),
             event_log=event_log,
+            tracker=tracker,
         )
 
     validate_vlm_evidence()
@@ -328,6 +395,7 @@ def _run_one_page(
     crops_dir: Path,
     preprocess: PreprocessSettings | None,
     event_log: EventLog | None = None,
+    tracker: _FinalizeTracker | None = None,
 ) -> tuple[PageOutcome | None, tuple[int, str] | None]:
     """Run one page, returning either its outcome or a (page_index, error) pair.
 
@@ -350,6 +418,7 @@ def _run_one_page(
             crops_dir=crops_dir,
             preprocess=preprocess,
             event_log=event_log,
+            tracker=tracker,
         )
     except (ProcessingCancelled, JobAlreadyRunningError):
         # A busy project is not a failed page: another process still owns its
@@ -395,6 +464,9 @@ def _run_pages_parallel(
     submitted: dict[Future[tuple[PageOutcome | None, tuple[int, str] | None]], int] = {}
     outcomes: list[PageOutcome | None] = [None] * len(pages)
     failures: list[tuple[int, str] | None] = [None] * len(pages)
+    # Workers report the commit of their terminal job state here so cancellation
+    # can wait for writes that are already in flight rather than racing them.
+    tracker = _FinalizeTracker()
 
     pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="scribeforge-page")
     try:
@@ -419,6 +491,7 @@ def _run_pages_parallel(
                     crops_dir=crops_dir,
                     preprocess=preprocess,
                     event_log=event_log,
+                    tracker=tracker,
                 )
 
             future = pool.submit(task)
@@ -438,6 +511,15 @@ def _run_pages_parallel(
             future.cancel()
         active = [future for future in submitted if not future.cancelled()]
         done, unfinished = wait(active, timeout=_CANCELLATION_DRAIN_SECONDS)
+        # Cancellation is frequently observed by a page whose stages all already
+        # succeeded: it raises out of raise_if_cancelled() before claiming any
+        # job, so its exception reaches the caller while a *different* page is
+        # still committing the failure it recorded. Wait for those commits
+        # rather than racing them, or the caller reads a job mid-write as
+        # permanently running (issue #265). Pages that have not yet left their
+        # engine are not waited for; they stay running until they do (#70).
+        committing = tracker.wait(_FINALIZE_TIMEOUT_SECONDS)
+        done, unfinished = wait(active, timeout=0)
         problem_pages: list[int] = []
         for future in done:
             try:
@@ -457,6 +539,12 @@ def _run_pages_parallel(
             notices.append(
                 f"page workers still stopping for physical pages {pages_still_stopping}; "
                 "job state may still change and locks remain held until workers exit"
+            )
+        if not committing:
+            notices.append(
+                f"page workers still committing job state for physical pages "
+                f"{tracker.pending_pages()}; their terminal state has not been "
+                "written yet"
             )
         if problem_pages:
             notices.append(
