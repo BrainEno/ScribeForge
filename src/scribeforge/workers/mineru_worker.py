@@ -175,9 +175,7 @@ def _item_box(item: dict[str, Any], fallback: list[float]) -> list[float]:
 def _geometry_source(candidate: dict[str, Any], inherited: dict[str, Any] | None) -> dict[str, Any]:
     """Pick the nearest ancestor that actually carries geometry or a score."""
 
-    if isinstance(candidate.get("bbox"), list) or isinstance(
-        candidate.get("score"), (int, float)
-    ):
+    if isinstance(candidate.get("bbox"), list) or isinstance(candidate.get("score"), (int, float)):
         return candidate
     return inherited if inherited is not None else candidate
 
@@ -221,9 +219,7 @@ def _collect_text(
             _collect_text(item, path=f"{path}[{index}]", inherited=inherited, out=out)
         return
     if not isinstance(content, dict):
-        raise MinerUContentError(
-            "unsupported MinerU content value", path=path, value=content
-        )
+        raise MinerUContentError("unsupported MinerU content value", path=path, value=content)
 
     source = _geometry_source(content, inherited)
     kind = content.get("type")
@@ -332,9 +328,7 @@ def extract_page(raw: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         block_box = _box(block.get("bbox"))
         start = len(lines)
         collected: list[tuple[str, dict[str, Any]]] = []
-        _collect_text(
-            content, path=f"{block_path}.content", inherited=block, out=collected
-        )
+        _collect_text(content, path=f"{block_path}.content", inherited=block, out=collected)
         for text, source in collected:
             entry: dict[str, Any] = {
                 "text": text,

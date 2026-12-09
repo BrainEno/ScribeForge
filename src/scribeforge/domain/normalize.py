@@ -703,9 +703,7 @@ def fold_for_alignment(text: str) -> str:
     folded = fold_for_comparison(text)
     if not any(character in _LINE_BREAK_CHARACTERS for character in folded):
         return folded
-    return "".join(
-        character for character in folded if character not in _LINE_BREAK_CHARACTERS
-    )
+    return "".join(character for character in folded if character not in _LINE_BREAK_CHARACTERS)
 
 
 def similarity_for_comparison(left: str, right: str) -> float:
