@@ -50,7 +50,7 @@ def summarize_engine_votes(engine_texts: Sequence[str | None]) -> EngineVoteSumm
     for text in present:
         for cluster in clusters:
             head = cluster[0]
-            if text == head or is_variant_only_difference(text, head):
+            if text.strip() == head.strip() or is_variant_only_difference(text, head):
                 cluster.append(text)
                 break
         else:
@@ -192,7 +192,9 @@ def _engine_agreement(present: list[str]) -> tuple[str, str] | None:
     for index, text in enumerate(present):
         for group in groups:
             representative = present[group[0]]
-            if text == representative or is_variant_only_difference(text, representative):
+            if text.strip() == representative.strip() or is_variant_only_difference(
+                text, representative
+            ):
                 group.append(index)
                 break
         else:
@@ -206,7 +208,7 @@ def _engine_agreement(present: list[str]) -> tuple[str, str] | None:
     if len(best) == len(present):
         # Every engine sits in the same cluster: exact agreement when all are
         # identical, variant-only agreement otherwise.
-        if all(text == first for text in present):
+        if all(text.strip() == first.strip() for text in present):
             return first, "engines_agree"
         return first, "variant_agreement"
     return first, "majority_agreement"

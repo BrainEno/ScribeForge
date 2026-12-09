@@ -93,3 +93,26 @@ def test_a_vlm_reading_of_a_glyph_variant_still_corroborates() -> None:
 
     assert result.actor is DecisionActor.VLM
     assert result.selected_text == "爲"
+
+
+def test_engines_agree_ignores_trailing_space_from_line_splitting() -> None:
+    """A line-breaking trailing space must not vote the engines into disagreement.
+
+    Before the fix ``adjudicate_pair("目录 ", "目录", None)`` returned
+    ``engines_disagree`` even though similarity was 1.0 after folding, so the
+    pair stayed unresolved and never entered the final text.
+    """
+
+    result = adjudicate_pair("目录 ", "目录", None)
+
+    assert result.resolved
+    assert result.rationale == "engines_agree"
+    assert result.selected_text.strip() == "目录"
+
+
+def test_real_inner_text_difference_still_disagrees() -> None:
+    """Stripping edges must not make genuinely different readings agree."""
+
+    result = adjudicate_pair("目录 ", "目録", None)
+
+    assert not result.resolved

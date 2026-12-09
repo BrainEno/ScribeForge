@@ -80,6 +80,12 @@ _ENGINE_LABEL_ALIASES = {
     "table_footnote": "footnote",
     "chart_footnote": "footnote",
     "code_footnote": "footnote",
+    # Visual bodies report their parent's canonical label so a stray body block
+    # still lands in the right structural bucket instead of "unknown".
+    "image_body": "figure",
+    "table_body": "table",
+    "chart_body": "figure",
+    "code_body": "text",
 }
 
 
@@ -163,6 +169,8 @@ def result_document(
     *,
     blocks: list[dict[str, Any]] | None = None,
     direction: str | None = None,
+    diagnostics: list[dict[str, Any]] | None = None,
+    raw_evidence: dict[str, Any] | None = None,
     schema_version: int = 2,
 ) -> dict[str, Any]:
     """Build the versioned JSON document a worker prints on stdout.
@@ -170,6 +178,12 @@ def result_document(
     Version 2 adds ``blocks`` (structural regions with a label and a line range)
     and ``direction`` (reading order). Version 1 remains supported by the adapter
     so an out-of-date worker degrades to "no block evidence" instead of failing.
+
+    ``diagnostics`` records content the parser could not turn into text (with
+    the raw value and its JSON path) and ``raw_evidence`` carries provenance
+    for the run: parser version, source digest, capture time and, when the page
+    failed to parse, the original middle-JSON plus the traceback. Both are
+    optional so v1/v2 workers that predate them keep working unchanged.
 
     ``direction`` is omitted unless the worker really knows it. Emitting a
     constant ``horizontal-lr`` would be read as "this engine inspected the page
@@ -193,6 +207,10 @@ def result_document(
         if direction is not None:
             document["direction"] = direction
         document["blocks"] = blocks if blocks is not None else []
+        if diagnostics is not None:
+            document["diagnostics"] = diagnostics
+        if raw_evidence is not None:
+            document["raw_evidence"] = raw_evidence
     return document
 
 

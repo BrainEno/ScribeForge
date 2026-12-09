@@ -71,9 +71,13 @@ class Consensus:
 
 
 def _same_reading(left: str, right: str) -> bool:
-    """True when two texts are the same reading modulo orthography."""
+    """True when two texts are the same reading modulo orthography.
 
-    return left == right or is_variant_only_difference(left, right)
+    Line-edge whitespace is an artefact of where the engine ended the line,
+    so it does not make two readings disagree; interior spacing still does.
+    """
+
+    return left.strip() == right.strip() or is_variant_only_difference(left, right)
 
 
 def _groups(usable: Sequence[Reading]) -> list[list[Reading]]:

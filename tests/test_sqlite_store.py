@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from pathlib import Path
 
@@ -39,7 +40,7 @@ def test_initialize_creates_versioned_core_schema(tmp_path: Path) -> None:
             row[0]
             for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
-    assert version == 20
+    assert version == 21
     assert {
         "projects",
         "pages",
@@ -249,3 +250,86 @@ def test_relink_project_source_updates_path_only_when_recorded_hash_matches(
     unchanged = store.list_projects()[0]
     assert unchanged.source_uri == "/archive/source.pdf"
     assert unchanged.source_sha256 == "abc123"
+
+
+def test_raw_evidence_over_the_storage_limit_degrades_to_digest(tmp_path: Path) -> None:
+    """A huge middle-JSON must not bloat SQLite: the digest always survives."""
+
+    store, project_id = _prepared_store(tmp_path)
+    result = _result("行")
+    huge = "x" * (SQLiteStore.MAX_RAW_EVIDENCE_JSON_BYTES + 1024)
+    evidence = {
+        "parser_version": "scribeforge-mineru-worker/3",
+        "source_sha256": "abc123",
+        "source_bytes": len(huge),
+        "source_json": huge,
+    }
+    result = PageOCRResult(
+        page_index=result.page_index,
+        engine=result.engine,
+        engine_version=result.engine_version,
+        lines=result.lines,
+        raw_evidence=evidence,
+    )
+
+    run_id = store.record_ocr(project_id, result)
+    reloaded = store.load_ocr_run(run_id)
+
+    assert reloaded is not None
+    stored = reloaded.raw_evidence
+    assert stored is not None
+    # The payload is bounded, but provenance is never silently dropped.
+    assert stored["source_sha256"] == "abc123"
+    assert stored["parser_version"] == "scribeforge-mineru-worker/3"
+    assert len(json.dumps(stored).encode("utf-8")) <= (
+        SQLiteStore.MAX_RAW_EVIDENCE_JSON_BYTES + 4096
+    )
+    # Either the JSON was trimmed or the oversized source was dropped with a marker.
+    assert "source_json" not in stored or len(stored["source_json"]) < len(huge)
+
+
+def test_ocr_parse_failure_is_append_only_and_round_trips(tmp_path: Path) -> None:
+    """Failure evidence stays readable and a rerun adds a row, never overwrites."""
+
+    store, project_id = _prepared_store(tmp_path)
+    parse_error = {
+        "type": "MinerUContentError",
+        "message": "unsupported content",
+        "path": "pages[0].blocks[3].content",
+        "traceback": "Traceback ...",
+    }
+    evidence = {
+        "parser_version": "scribeforge-mineru-worker/3",
+        "source_sha256": "deadbeef",
+        "source_bytes": 1234,
+        "source_json": '{"pages": []}',
+    }
+
+    first = store.record_ocr_parse_failure(
+        project_id=project_id,
+        page_index=0,
+        engine="mineru",
+        parse_error=parse_error,
+        raw_evidence=evidence,
+        diagnostics=[{"code": "unsupported_dict", "severity": "error"}],
+        job_id=None,
+    )
+    second = store.record_ocr_parse_failure(
+        project_id=project_id,
+        page_index=0,
+        engine="mineru",
+        parse_error=parse_error,
+        raw_evidence=evidence,
+        diagnostics=[{"code": "unsupported_dict", "severity": "error"}],
+    )
+
+    failures = store.list_ocr_parse_failures(project_id, page_index=0)
+    assert len(failures) == 2  # append-only: the rerun added, never replaced
+    newest = failures[0]
+    assert newest["error_type"] == "MinerUContentError"
+    assert newest["error_path"] == "pages[0].blocks[3].content"
+    assert newest["source_sha256"] == "deadbeef"
+    assert newest["parser_version"] == "scribeforge-mineru-worker/3"
+    assert newest["has_source_json"] is True
+    assert newest["diagnostics"][0]["code"] == "unsupported_dict"
+    assert first != second

@@ -21,7 +21,6 @@ import json
 import pytest
 
 from scribeforge.workers import mineru_worker
-from scribeforge.workers.mineru_worker import MinerUContentError
 
 
 def _page(blocks: list[dict]) -> dict:
@@ -147,8 +146,16 @@ def test_index_container_walks_child_blocks_recursively() -> None:
         "第二回 .... 17",
         "第三回 .... 42",
     ]
-    # The container's block range still covers every line it produced.
-    assert [(b["type"], b["line_start"], b["line_end"]) for b in blocks] == [("text", 0, 3)]
+    # Each child is its own reported block; the container parents stay as
+    # empty structural regions (line_start == line_end) so the hierarchy is
+    # visible through parent_path instead of collapsing into one blob.
+    assert [(b["type"], b["line_start"], b["line_end"]) for b in blocks] == [
+        ("text", 0, 0),  # index container
+        ("text", 0, 1),  # 第一回
+        ("text", 1, 1),  # list container
+        ("text", 1, 2),  # 第二回
+        ("text", 2, 3),  # 第三回
+    ]
 
 
 def test_nested_container_keeps_geometry_from_the_nearest_ancestor() -> None:
@@ -196,11 +203,12 @@ def test_null_content_on_a_text_block_produces_no_line() -> None:
 # --- 5. unknown structure --------------------------------------------------
 
 
-def test_unknown_content_structure_raises_a_diagnosable_error() -> None:
-    """An unrecognised node fails loudly with its JSON path and a snippet.
+def test_unknown_content_structure_is_diagnosed_with_path_and_raw_value() -> None:
+    """An unrecognised node is reported with its JSON path and raw value.
 
-    Silently dropping it would hide real content; ``str()``-coercing it would
-    fabricate text the page never printed.
+    The mixed page keeps its valid text; the bad node is neither coerced
+    (``str()`` would fabricate prose) nor silently dropped -- the diagnostic
+    carries the original value so evidence stays complete.
     """
 
     raw = _page(
@@ -208,40 +216,62 @@ def test_unknown_content_structure_raises_a_diagnosable_error() -> None:
             {
                 "type": "text",
                 "bbox": [0.1, 0.1, 0.9, 0.2],
-                "content": [{"type": "text", "content": {"unexpected": "payload"}}],
+                "content": [
+                    {"type": "text", "content": "有效正文"},
+                    {"type": "text", "content": {"unexpected": "payload"}},
+                ],
             }
         ]
     )
-    with pytest.raises(MinerUContentError) as excinfo:
-        mineru_worker.extract_page(raw)
+    diagnostics: list[dict] = []
+    lines, _blocks = mineru_worker.extract_page(raw, diagnostics=diagnostics)
 
-    message = str(excinfo.value)
-    assert "pages[0].blocks[0].content[0].content" in message
-    assert "unexpected" in message  # the original value is preserved
-    assert isinstance(excinfo.value, TypeError)  # stays catchable as before
+    assert [line["text"] for line in lines] == ["有效正文"]
+    codes = [d["code"] for d in diagnostics]
+    assert "unsupported_dict" in codes
+    bad = next(d for d in diagnostics if d["code"] == "unsupported_dict")
+    assert bad["path"] == "pages[0].blocks[0].content[1].content"
+    assert bad["value_type"] == "object"
+    assert bad["raw"] == {"unexpected": "payload"}  # the original value survives
+    assert bad["severity"] == "error"
 
 
 def test_unrecognised_span_type_is_reported_not_dropped() -> None:
+    """The unknown span type is diagnosed, not coerced into the text layer."""
+
     raw = _page(
         [
             {
                 "type": "text",
                 "bbox": [0, 0, 1, 1],
-                "content": [{"type": "quantum_flux", "content": "正文"}],
+                "content": [
+                    {"type": "text", "content": "已知正文"},
+                    {"type": "quantum_flux", "content": "正文"},
+                ],
             }
         ]
     )
-    with pytest.raises(MinerUContentError, match="quantum_flux"):
-        mineru_worker.extract_page(raw)
+    diagnostics: list[dict] = []
+    lines, _blocks = mineru_worker.extract_page(raw, diagnostics=diagnostics)
+
+    assert [line["text"] for line in lines] == ["已知正文"]
+    bad = next(d for d in diagnostics if d["code"] == "unknown_item_type")
+    assert bad["path"] == "pages[0].blocks[0].content[1]"
+    assert bad["raw"]["type"] == "quantum_flux"  # the original value survives
 
 
-def test_block_content_that_is_not_a_list_is_rejected() -> None:
-    """Schema 2.0 types every block ``content`` as a list; a bare string is not text."""
+def test_block_content_string_is_extracted_not_coerced_from_other_types() -> None:
+    """A bare string content is MinerU 4's leaf shape: extracted as one line.
 
-    with pytest.raises(MinerUContentError, match="must be a list"):
-        mineru_worker.extract_page(
-            _page([{"type": "text", "bbox": [0, 0, 1, 1], "content": "bad"}])
-        )
+    What must never happen is ``str()``-coercing a *non-string* (dict/list)
+    payload into fabricated prose -- that case is diagnosed instead.
+    """
+
+    lines, blocks = mineru_worker.extract_page(
+        _page([{"type": "text", "bbox": [0, 0, 1, 1], "content": "bad"}])
+    )
+    assert [line["text"] for line in lines] == ["bad"]
+    assert [(b["type"], b["line_start"], b["line_end"]) for b in blocks] == [("text", 0, 1)]
 
 
 # --- 6. blank page ---------------------------------------------------------
@@ -371,9 +401,12 @@ def test_table_of_contents_page_parses_without_type_error() -> None:
     assert lines[0]["text"] == "目錄"
     assert lines[1]["text"] == "第 1 回 .... 1"
     assert lines[-1]["text"] == "第 12 回 .... 78"
+    # Title, then the index container as an empty structural parent, then one
+    # block per entry -- the entries stay individually traceable.
     assert [(b["type"], b["line_start"], b["line_end"]) for b in blocks] == [
         ("title", 0, 1),
-        ("text", 1, 13),
+        ("text", 1, 1),  # index container
+        *[("text", i, i + 1) for i in range(1, 13)],  # 12 entries
     ]
 
 
@@ -438,8 +471,12 @@ def test_table_caption_is_text_while_table_body_is_not() -> None:
     )
     lines, blocks = mineru_worker.extract_page(raw)
     assert [line["text"] for line in lines] == ["表一 戰績"]
-    assert blocks[0]["type"] == "table"
-    assert blocks[0]["line_start"] == 0 and blocks[0]["line_end"] == 1
+    # The table region stays an empty visual block (HTML never enters the text
+    # layer); the caption is its own annotation block covering the caption line.
+    assert [(b["type"], b["line_start"], b["line_end"]) for b in blocks] == [
+        ("table", 0, 0),
+        ("text", 0, 1),
+    ]
 
 
 def test_two_columns_keep_reading_order_and_independent_ranges() -> None:
@@ -471,7 +508,7 @@ def test_two_columns_keep_reading_order_and_independent_ranges() -> None:
 
 
 def test_error_message_round_trips_through_json_serialisation() -> None:
-    """The structured error must survive being logged as text."""
+    """The structured diagnostic must survive being logged as JSON text."""
 
     raw = _page(
         [
@@ -482,9 +519,9 @@ def test_error_message_round_trips_through_json_serialisation() -> None:
             }
         ]
     )
-    with pytest.raises(MinerUContentError) as excinfo:
-        mineru_worker.extract_page(raw)
-    assert json.dumps(
-        {"path": excinfo.value.path, "snippet": excinfo.value.value_snippet}, ensure_ascii=False
-    )
-    assert "中" in excinfo.value.value_snippet
+    diagnostics: list[dict] = []
+    mineru_worker.extract_page(raw, diagnostics=diagnostics)
+    assert diagnostics
+    blob = json.dumps({"diagnostics": diagnostics}, ensure_ascii=False)
+    assert "中" in blob
+    assert "pages[0].blocks[0].content[0].content" in blob

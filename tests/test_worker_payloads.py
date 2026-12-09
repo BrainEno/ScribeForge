@@ -48,10 +48,20 @@ def test_mineru_extract_lines_rejects_bad_payloads() -> None:
         mineru_worker.extract_lines([])
     with pytest.raises(ValueError, match="pages"):
         mineru_worker.extract_lines({"pages": []})
-    with pytest.raises(TypeError, match="content"):
-        mineru_worker.extract_lines(
-            {"pages": [{"blocks": [{"bbox": [0, 0, 1, 1], "content": "bad"}]}]}
-        )
+    # MinerU 4 can emit a plain string for a leaf block: valid evidence, not a
+    # schema violation. It extracts as one line instead of failing the page.
+    assert mineru_worker.extract_lines(
+        {"pages": [{"blocks": [{"bbox": [0, 0, 1, 1], "content": "bad"}]}]}
+    ) == [
+        {
+            "text": "bad",
+            "box": [0.0, 0.0, 1.0, 1.0],
+            "tokens": None,
+            "reading_order": 0,
+            "source_path": "pages[0].blocks[0].content",
+            "source_paths": ["pages[0].blocks[0].content"],
+        }
+    ]
     assert (
         mineru_worker.extract_lines(
             {"pages": [{"blocks": [{"bbox": [0, 0, 1, 1], "content": []}]}]}

@@ -258,3 +258,136 @@ def test_line_break_fold_does_not_leak_into_adjudication_keys() -> None:
     # But a pure line-break difference is reported as variant-only there too,
     # because no reader-visible character differs.
     assert fold_for_comparison("新\n冊") != fold_for_comparison("新冊")
+
+
+# --- cross-side geometry: never merge text from another region --------------
+
+
+def _vertical_page(
+    engine: str, rows: list[tuple[str, tuple[float, float, float, float]]]
+) -> PageOCRResult:
+    """Build a page whose reading direction is top-to-bottom, columns right-to-left."""
+
+    lines: list[OCRLine] = []
+    blocks: list[OCRBlock] = []
+    for index, (text, box) in enumerate(rows):
+        bounds = BoundingBox(*box)
+        lines.append(OCRLine(text, bounds))
+        blocks.append(OCRBlock(BlockType("text"), bounds, index, index + 1))
+    return PageOCRResult(
+        0,
+        engine,
+        "1.0",
+        tuple(lines),
+        blocks=tuple(blocks),
+        direction=PageDirection("vertical-rl"),
+        direction_declared=True,
+    )
+
+
+def test_leftover_below_the_paragraph_region_is_not_absorbed() -> None:
+    """A line just past the opposite group's box must stay unresolved.
+
+    Same-side adjacency plus a better score is exactly the failure mode: the
+    concatenation reads 1.0 while the leftover sits in a different region
+    (a footnote or the next column). The opposite group's envelope has to
+    overlap on both axes before growth is allowed.
+    """
+
+    # Primary is one block occupying y=0.10..0.15 only.
+    primary = _page("mineru", [("12345", (0.1, 0.10, 0.7, 0.05))])
+    # Four visual lines inside that region, then a fifth one below it. The DP
+    # caps group size at four, so the fifth is the leftover to be judged.
+    secondary = _page(
+        "paddleocr",
+        [
+            ("1", (0.1, 0.10, 0.7, 0.01)),
+            ("2", (0.1, 0.11, 0.7, 0.01)),
+            ("3", (0.1, 0.12, 0.7, 0.01)),
+            ("4", (0.1, 0.13, 0.7, 0.01)),
+            ("5", (0.1, 0.16, 0.7, 0.04)),
+        ],
+    )
+
+    alignment = align_pages(primary, secondary)
+    matched = _matched(alignment)
+    unmatched = _unmatched(alignment)
+
+    assert matched[0].secondary_line_indexes == (0, 1, 2, 3)
+    assert len(unmatched) == 1
+    assert unmatched[0].secondary_line_indexes == (4,)
+    # The rejected leftover keeps its zero score instead of pretending to
+    # agree with a region it never touched.
+    assert unmatched[0].text_similarity == 0.0
+
+
+def test_visual_lines_inside_the_paragraph_still_absorb() -> None:
+    """The same shape with the leftover inside the block's box still grows."""
+
+    primary = _page("mineru", [("12345", (0.1, 0.10, 0.7, 0.20))])
+    secondary = _page(
+        "paddleocr",
+        [
+            ("1", (0.1, 0.10, 0.7, 0.035)),
+            ("2", (0.1, 0.14, 0.7, 0.035)),
+            ("3", (0.1, 0.18, 0.7, 0.035)),
+            ("4", (0.1, 0.22, 0.7, 0.035)),
+            ("5", (0.1, 0.26, 0.7, 0.035)),
+        ],
+    )
+
+    alignment = align_pages(primary, secondary)
+    matched = _matched(alignment)
+
+    assert len(matched) == 1
+    assert matched[0].secondary_line_indexes == (0, 1, 2, 3, 4)
+    assert matched[0].text_similarity == pytest.approx(1.0)
+    assert _unmatched(alignment) == []
+
+
+def test_footnote_in_the_other_column_is_not_absorbed() -> None:
+    """A line in the next column shares no X overlap with the paragraph."""
+
+    primary = _page("mineru", [("正文内容在此", (0.10, 0.10, 0.35, 0.10))])
+    secondary = _page(
+        "paddleocr",
+        [
+            ("正文", (0.10, 0.10, 0.35, 0.04)),
+            ("内容", (0.10, 0.14, 0.35, 0.04)),
+            # First line of the right-hand column: adjacent in reading order
+            # within its own column, but horizontally disjoint from the block.
+            ("另一栏", (0.55, 0.10, 0.35, 0.04)),
+        ],
+    )
+
+    alignment = align_pages(primary, secondary)
+    unmatched = _unmatched(alignment)
+    absorbed = _matched(alignment)
+
+    # The right-column line must not join the left-column paragraph.
+    assert any(pair.secondary_line_indexes == (2,) for pair in unmatched)
+    assert absorbed[0].secondary_line_indexes != (0, 1, 2)
+
+
+def test_vertical_page_leftover_across_columns_is_not_absorbed() -> None:
+    """Vertical reading order must obey the same cross-side envelope rule."""
+
+    primary = _vertical_page("mineru", [("甲乙丙", (0.70, 0.10, 0.10, 0.40))])
+    secondary = _vertical_page(
+        "paddleocr",
+        [
+            ("甲", (0.70, 0.10, 0.10, 0.08)),
+            ("乙", (0.70, 0.20, 0.10, 0.08)),
+            ("丙", (0.70, 0.30, 0.10, 0.08)),
+            ("丁", (0.70, 0.40, 0.10, 0.08)),
+            # Next column to the left: X range does not touch the block.
+            ("戊", (0.30, 0.10, 0.10, 0.08)),
+        ],
+    )
+
+    alignment = align_pages(primary, secondary)
+
+    assert any(
+        pair.secondary_line_indexes == (4,) and not pair.primary_line_indexes
+        for pair in alignment.pairs
+    ), "a line from the next column must stay unmatched"

@@ -1030,6 +1030,25 @@ def _axes_overlap(first: BoundingBox, second: BoundingBox) -> bool:
     return horizontal >= _REJOIN_MIN_AXIS_OVERLAP and vertical >= _REJOIN_MIN_AXIS_OVERLAP
 
 
+def _union_box(lines: Sequence[OCRLine], indexes: Sequence[int]) -> BoundingBox:
+    """Smallest box covering every line in ``indexes``.
+
+    Absorption is judged against this envelope rather than any single line: a
+    leftover has to overlap the *whole* opposite group's region, which is what
+    keeps a footnote or the next column's first line from joining a paragraph
+    it merely sits beside.
+    """
+
+    boxes = [lines[index].box for index in indexes]
+    if not boxes:  # pragma: no cover - callers only pass non-empty groups
+        raise ValueError("a union box needs at least one line")
+    left = min(box.x for box in boxes)
+    top = min(box.y for box in boxes)
+    right = max(box.x + box.width for box in boxes)
+    bottom = max(box.y + box.height for box in boxes)
+    return BoundingBox(left, top, right - left, bottom - top)
+
+
 def _best_rejoin(
     run: Sequence[int],
     candidates: Sequence[int],
@@ -1115,7 +1134,9 @@ def _reconcile_granularity(
 
     1. grows an existing pair -- matched or ambiguous -- by absorbing
        geometrically adjacent leftovers whenever the assembled text moves
-       strictly closer to the opposite side;
+       strictly closer to the opposite side *and* the leftover overlaps the
+       opposite group's envelope on both axes (a footnote below a paragraph
+       improves the score while belonging to another region);
     2. pairs leftovers that remain on *both* sides into a new candidate;
     3. re-emits whatever is still unmatched, unchanged.
 
@@ -1167,6 +1188,16 @@ def _reconcile_granularity(
                 )
                 if not _runs_are_adjacent(trial, secondary.lines, direction):
                     continue
+                # Cross-side geometry: the leftover must overlap the opposite
+                # group's whole envelope on both axes. Same-side adjacency plus
+                # a better score is not enough -- a footnote directly below a
+                # paragraph improves the concatenation while belonging to a
+                # different region entirely. Prefer an unresolved pair over a
+                # wrong merge.
+                if not _axes_overlap(
+                    _union_box(primary.lines, grown_primary), secondary.lines[index].box
+                ):
+                    continue
                 primary_text = assemble_group_text(primary.lines[i].text for i in grown_primary)
                 secondary_text = assemble_group_text(secondary.lines[i].text for i in trial)
                 candidate = similarity_for_comparison(primary_text, secondary_text)
@@ -1184,6 +1215,10 @@ def _reconcile_granularity(
                     continue
                 trial = _reading_order_indexes([*grown_primary, index], primary.lines, direction)
                 if not _runs_are_adjacent(trial, primary.lines, direction):
+                    continue
+                if not _axes_overlap(
+                    _union_box(secondary.lines, grown_secondary), primary.lines[index].box
+                ):
                     continue
                 primary_text = assemble_group_text(primary.lines[i].text for i in trial)
                 secondary_text = assemble_group_text(

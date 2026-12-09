@@ -655,14 +655,17 @@ _PUNCTUATION_FOLD = {
 def fold_for_comparison(text: str) -> str:
     """Fold glyph variants and punctuation width into a comparison key.
 
-    Whitespace is deliberately preserved.  Deleting it made ``New York`` and
-    ``NewYork`` look like a glyph-variant agreement and could silently export the
-    wrong one.  Source-derived line assembly handles legitimate OCR line breaks
-    *before* this function; orthographic folding must not hide a real spacing
-    difference that remains.  Never use this key as reader-visible text.
+    Interior whitespace is content: deleting it made ``New York`` and
+    ``NewYork`` look like a glyph-variant agreement and could silently export
+    the wrong one, so it is preserved.  Leading and trailing whitespace is
+    different in kind -- it records where an engine chose to end its line, not
+    anything the page printed there -- so it is stripped before folding.  A
+    trailing space must not turn ``engines_agree`` into ``engines_disagree``
+    and push a perfectly matched pair into human review.  Never use this key
+    as reader-visible text.
     """
 
-    folded = fold_chars(text)
+    folded = fold_chars(text.strip())
     folded = "".join(_PUNCTUATION_FOLD.get(character, character) for character in folded)
     # Case folding matters for the Latin fragments old Chinese books are full of
     # ("IBM", "V."), where engines freely differ on case.

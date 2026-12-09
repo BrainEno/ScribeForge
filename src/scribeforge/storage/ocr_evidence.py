@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
@@ -81,15 +82,39 @@ def _page_overview(connection: sqlite3.Connection, page: sqlite3.Row) -> dict[st
         else "NULL AS frame_kind, NULL AS frame_sha256, NULL AS frame_width, NULL AS frame_height"
     )
     frame_join = "LEFT JOIN ocr_input_frames f ON f.run_id=e.id" if has_frames else ""
+    # Pre-v21 stores have no evidence column: expose the fact instead of
+    # failing the whole overview, and never invent evidence for old rows.
+    run_columns = {
+        str(row[1]) for row in connection.execute("PRAGMA table_info(engine_runs)").fetchall()
+    }
+    evidence_column = (
+        "e.raw_evidence_json" if "raw_evidence_json" in run_columns else "NULL AS raw_evidence_json"
+    )
     runs = connection.execute(
         f"""
         SELECT e.id, e.engine, e.engine_version, e.created_at, {frame_columns},
+               {evidence_column},
                (SELECT COUNT(*) FROM ocr_lines l WHERE l.run_id=e.id) AS line_count
         FROM engine_runs e {frame_join}
         WHERE e.page_id=? ORDER BY e.id DESC LIMIT 101
         """,
         (page_id,),
     ).fetchall()
+    ocr_runs: list[dict[str, object]] = []
+    for row in runs[:100]:
+        item = dict(row)
+        raw_evidence_json = item.pop("raw_evidence_json", None)
+        item["raw_evidence_available"] = raw_evidence_json is not None
+        if raw_evidence_json is None:
+            item["diagnostics"] = []
+        elif isinstance(raw_evidence_json, str):
+            evidence = json.loads(raw_evidence_json)
+            diagnostics = evidence.get("diagnostics", []) if isinstance(evidence, dict) else []
+            item["diagnostics"] = diagnostics if isinstance(diagnostics, list) else []
+            item["parse_failed"] = isinstance(evidence, dict) and "parse_error" in evidence
+        else:
+            raise ValueError("stored OCR worker evidence is not text")
+        ocr_runs.append(item)
     verifications = connection.execute(
         """
         SELECT v.id, v.created_at, v.primary_run_id, v.secondary_run_id,
@@ -98,11 +123,36 @@ def _page_overview(connection: sqlite3.Connection, page: sqlite3.Row) -> dict[st
         """,
         (page_id,),
     ).fetchall()
+    # Parse failures live in their own append-only table (v21). A store that
+    # predates it simply has no rows to report.
+    has_failures = (
+        connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ocr_parse_failures'"
+        ).fetchone()
+        is not None
+    )
+    parse_failures: list[dict[str, object]] = []
+    if has_failures:
+        for row in connection.execute(
+            """
+            SELECT id, engine, job_id, created_at, error_type, error_message,
+                   error_path, parser_version, source_sha256, source_bytes,
+                   diagnostics_json, source_json IS NOT NULL AS has_source_json
+            FROM ocr_parse_failures WHERE page_id=? ORDER BY id DESC LIMIT 20
+            """,
+            (page_id,),
+        ).fetchall():
+            item = dict(row)
+            diagnostics = json.loads(item.pop("diagnostics_json") or "[]")
+            item["diagnostics"] = diagnostics if isinstance(diagnostics, list) else []
+            item["has_source_json"] = bool(item["has_source_json"])
+            parse_failures.append(item)
     return {
         "width": page["width"],
         "height": page["height"],
-        "ocr_runs": [dict(row) for row in runs[:100]],
+        "ocr_runs": ocr_runs,
         "verifications": [dict(row) for row in verifications[:100]],
+        "parse_failures": parse_failures,
         "older_ocr_runs_omitted": len(runs) > 100,
         "older_verifications_omitted": len(verifications) > 100,
     }

@@ -62,6 +62,101 @@ class OCREngineProcessError(subprocess.CalledProcessError):
         return f"{summary}; worker stderr: {self.diagnostic}" if self.diagnostic else summary
 
 
+class OCREvidenceError(RuntimeError):
+    """A worker reported a structured parse failure together with its evidence.
+
+    The worker exits zero on a parse failure so stdout -- which carries the
+    structured error, the diagnostics and (when small enough) the original
+    middle-JSON -- survives; the adapter turns that document into this typed
+    exception. Callers persist ``raw_evidence`` before re-raising: losing the
+    evidence would leave the original failure unreproducible, and swallowing
+    the exception would mark a partially parsed page as successful.
+    """
+
+    def __init__(
+        self,
+        *,
+        engine: str,
+        page_index: int,
+        parse_error: dict[str, Any],
+        raw_evidence: dict[str, Any] | None,
+        diagnostics: list[dict[str, Any]],
+    ) -> None:
+        self.engine = engine
+        self.page_index = page_index
+        self.parse_error = parse_error
+        self.raw_evidence = raw_evidence
+        self.diagnostics = diagnostics
+        error_type = parse_error.get("type", "unknown")
+        message = parse_error.get("message") or "worker reported a parse failure"
+        path = parse_error.get("path")
+        location = f" at {path}" if path else ""
+        super().__init__(
+            f"{engine} parse failure on page {page_index}: {error_type}: {message}{location}"
+        )
+
+
+def _worker_evidence(raw: dict[str, Any]) -> dict[str, Any] | None:
+    """Retain optional worker evidence without changing canonical OCR fields.
+
+    Three layers are kept apart on purpose: structured ``diagnostics`` (what
+    the parser could not turn into text, with raw values and JSON paths),
+    per-line and per-block provenance (source paths, original labels, reading
+    order) so a canonical line or block can be traced back to the middle-JSON
+    node that produced it, and the run-level ``raw_evidence`` blob the worker
+    attached (parser version, source digest, capture time, inlined source JSON
+    for failed pages).
+    """
+
+    evidence: dict[str, Any] = {}
+    diagnostics = raw.get("diagnostics")
+    if diagnostics is not None:
+        if not isinstance(diagnostics, list) or any(
+            not isinstance(item, dict) for item in diagnostics
+        ):
+            raise TypeError("OCR worker diagnostics must be a list of objects")
+        evidence["diagnostics"] = diagnostics
+
+    line_extras: list[dict[str, Any]] = []
+    raw_lines = raw.get("lines", [])
+    if isinstance(raw_lines, list):
+        for index, item in enumerate(raw_lines):
+            if not isinstance(item, dict):
+                continue
+            extra = {
+                key: value
+                for key, value in item.items()
+                if key not in {"text", "box", "tokens", "confidence"}
+            }
+            if extra:
+                line_extras.append({"line_index": index, **extra})
+    if line_extras:
+        evidence["lines"] = line_extras
+
+    block_extras: list[dict[str, Any]] = []
+    raw_blocks = raw.get("blocks", [])
+    if isinstance(raw_blocks, list):
+        for index, item in enumerate(raw_blocks):
+            if not isinstance(item, dict):
+                continue
+            extra = {
+                key: value
+                for key, value in item.items()
+                if key not in {"type", "box", "line_start", "line_end"}
+            }
+            if extra:
+                block_extras.append({"block_index": index, **extra})
+    if block_extras:
+        evidence["blocks"] = block_extras
+
+    run_evidence = raw.get("raw_evidence")
+    if run_evidence is not None:
+        if not isinstance(run_evidence, dict):
+            raise TypeError("OCR worker raw_evidence must be an object")
+        evidence.update(run_evidence)
+    return evidence or None
+
+
 def block_type_from_label(label: object) -> BlockType:
     """Map an engine label to a :class:`BlockType` without ever failing a page.
 
@@ -172,15 +267,48 @@ class SubprocessOCREngine:
         if raw.get("page_index") != page_index:
             raise ValueError("OCR worker page identity mismatch")
 
+        diagnostics: list[dict[str, Any]] = []
+        raw_diagnostics = raw.get("diagnostics")
+        if raw_diagnostics is not None:
+            if not isinstance(raw_diagnostics, list) or any(
+                not isinstance(item, dict) for item in raw_diagnostics
+            ):
+                raise TypeError("OCR worker diagnostics must be a list of objects")
+            diagnostics = raw_diagnostics
+
+        worker_evidence = raw.get("raw_evidence")
+        if worker_evidence is not None and not isinstance(worker_evidence, dict):
+            raise TypeError("OCR worker raw_evidence must be an object")
+        parse_error = (
+            worker_evidence.get("parse_error") if isinstance(worker_evidence, dict) else None
+        )
+        if parse_error is not None:
+            if not isinstance(parse_error, dict):
+                raise TypeError("OCR worker parse_error must be an object")
+            # A page whose payload failed to parse must never be recorded as a
+            # successful run: raise with the evidence attached so the caller
+            # can persist it before the job is marked failed.
+            raise OCREvidenceError(
+                engine=self._name,
+                page_index=page_index,
+                parse_error=parse_error,
+                raw_evidence=_worker_evidence(raw),
+                diagnostics=diagnostics,
+            )
+
+        engine_version = raw.get("engine_version")
+        if not isinstance(engine_version, str):
+            raise TypeError("OCR worker engine_version must be a string")
         lines = tuple(self._line(item) for item in raw.get("lines", []))
         result = PageOCRResult(
             page_index=page_index,
             engine=self._name,
-            engine_version=str(raw["engine_version"]),
+            engine_version=engine_version,
             lines=lines,
             blocks=self._blocks(raw.get("blocks", []), line_count=len(lines)),
             direction=direction_from_value(raw.get("direction")),
             direction_declared=raw.get("direction") is not None,
+            raw_evidence=_worker_evidence(raw),
         )
         return result
 
@@ -205,6 +333,8 @@ class SubprocessOCREngine:
             raw_end = item.get("line_end", line_count)
             if not isinstance(raw_start, int) or not isinstance(raw_end, int):
                 raise TypeError("OCR worker block line range must be integers")
+            if raw_end < raw_start:
+                raise TypeError("OCR worker block line range is inverted")
             blocks.append(
                 OCRBlock(
                     block_type=block_type_from_label(item.get("type")),
@@ -225,19 +355,32 @@ class SubprocessOCREngine:
         else:
             if not isinstance(raw_tokens, list):
                 raise TypeError("OCR worker line tokens must be a list or null")
-            tokens = tuple(
-                OCRToken(
-                    text=str(token["text"]),
-                    confidence=(
-                        None if token.get("confidence") is None else float(token["confidence"])
-                    ),
-                    box=cls._box(token["box"]),
+            token_entries: list[OCRToken] = []
+            for token in raw_tokens:
+                if not isinstance(token, dict):
+                    raise TypeError("OCR worker token must be an object")
+                token_text = token.get("text")
+                # str() coercion here would silently turn a broken worker
+                # payload into plausible-looking evidence; a non-string token
+                # text is a contract violation and must fail loudly.
+                if not isinstance(token_text, str):
+                    raise TypeError("OCR worker token text must be a string")
+                token_entries.append(
+                    OCRToken(
+                        text=token_text,
+                        confidence=(
+                            None if token.get("confidence") is None else float(token["confidence"])
+                        ),
+                        box=cls._box(token["box"]),
+                    )
                 )
-                for token in raw_tokens
-            )
+            tokens = tuple(token_entries)
         raw_confidence = raw.get("confidence")
+        line_text = raw.get("text")
+        if not isinstance(line_text, str):
+            raise TypeError("OCR worker line text must be a string")
         return OCRLine(
-            text=str(raw["text"]),
+            text=line_text,
             box=cls._box(raw["box"]),
             tokens=tokens,
             confidence=None if raw_confidence is None else float(raw_confidence),
