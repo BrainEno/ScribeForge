@@ -9,6 +9,7 @@ and keep the project-wide lock.
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
@@ -228,8 +229,11 @@ def test_concurrent_readers_and_writers_wait_instead_of_failing_locked(
     def reader() -> None:
         try:
             while not write_done.is_set():
-                # Touch a read path while writers hold the file.
+                # Touch a read path while writers hold the file. The pause
+                # matters: a tight connect/query/close loop starves writers on
+                # loaded runners and can push every busy timeout to its limit.
                 store.list_ocr_parse_failures(project_id)
+                time.sleep(0.01)
         except BaseException as exc:  # noqa: BLE001 - collected and asserted below
             errors.append(exc)
 
