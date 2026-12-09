@@ -583,3 +583,48 @@ def test_queued_pages_are_not_started_after_cancellation(tmp_path: Path) -> None
     jobs = store.list_jobs(project_id)
     assert all(job.page_index in (0, 1) for job in jobs)
     assert all(job.state is not JobState.RUNNING for job in jobs)
+
+
+def test_parser_failure_is_page_scoped_and_resume_preserves_review(tmp_path: Path) -> None:
+    from scribeforge.pipeline.adjudication import record_human_decision
+    from scribeforge.workers.mineru_worker import extract_page
+
+    class ParserEngine(FakeEngine):
+        def __init__(self) -> None:
+            super().__init__("primary")
+            self.fail = True
+
+        def analyze_page(self, image_path: str, page_index: int) -> PageOCRResult:
+            if page_index == 0 and self.fail:
+                extract_page(
+                    {
+                        "pages": [
+                            {
+                                "blocks": [
+                                    {
+                                        "type": "text",
+                                        "bbox": [0, 0, 1, 1],
+                                        "content": [{"type": "text", "content": 123}],
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                )
+            return super().analyze_page(image_path, page_index)
+
+    store, project_id = _store(tmp_path, 2)
+    primary, secondary = ParserEngine(), FakeEngine("secondary")
+    first = _run(store, project_id, tmp_path, primary, secondary, max_workers=1)
+    assert len(first.failed_pages) == 1 and first.failed_pages[0][0] == 0
+    assert [outcome.page_index for outcome in first.pages] == [1]
+    record_human_decision(store, project_id, 1, 0, "人工裁定")
+    decisions = store.list_decisions(project_id, 1, 0)
+    primary.fail = False
+    restarted = SQLiteStore(tmp_path / "project.sqlite3")
+    restarted.initialize()
+    second = _run(restarted, project_id, tmp_path, primary, secondary, max_workers=1)
+    assert not second.failed_pages
+    assert primary.calls == [1, 0]
+    assert secondary.calls == [1, 0]
+    assert restarted.list_decisions(project_id, 1, 0) == decisions

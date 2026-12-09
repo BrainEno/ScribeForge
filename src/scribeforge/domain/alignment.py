@@ -438,6 +438,10 @@ def _matched_profiles(
     direction: PageDirection,
     max_cross_axis_distance: float,
 ) -> _Candidate | None:
+    # Empty OCR entries have no textual evidence of a correspondence. Pairing
+    # them by geometry alone could hide an omission or manufacture agreement.
+    if not primary.text.strip() or not secondary.text.strip():
+        return None
     if not _roles_allow_group(primary, secondary):
         return None
     if not primary.internally_adjacent or not secondary.internally_adjacent:

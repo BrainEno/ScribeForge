@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import sys
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 from typing import Any
 
 from scribeforge.workers.protocol import (
@@ -76,6 +78,72 @@ def _item_box(item: dict[str, Any], fallback: list[float]) -> list[float]:
     return fallback
 
 
+class MinerUStructureError(TypeError):
+    """Unsupported middle-JSON structure; path identifies the offending value."""
+
+    def __init__(self, path: str, reason: str) -> None:
+        self.path = path
+        self.reason = reason
+        super().__init__(f"MinerU structure error at {path}: {reason}")
+
+
+def _inline_text(value: Any, path: str) -> str:
+    """Read a typed inline span tree without coercing or inventing separators.
+
+    MinerU 4.0.12's DocVortex schema uses text/code/equation spans and
+    hyperlinks whose content is another span list. A nested text block is a
+    paragraph, not a collection of visual OCR lines.
+    """
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "".join(_inline_text(item, f"{path}[{index}]") for index, item in enumerate(value))
+    if isinstance(value, dict):
+        kind = value.get("type")
+        if kind not in {"text", "hyperlink", "equation_inline", "code_inline"}:
+            raise MinerUStructureError(path, f"unsupported inline type {kind!r}")
+        if "content" not in value or value["content"] is None:
+            raise MinerUStructureError(path + ".content", "missing inline content")
+        return _inline_text(value["content"], path + ".content")
+    raise MinerUStructureError(path, f"unsupported inline value {type(value).__name__}")
+
+
+def _nested_blocks(
+    block: dict[str, Any], path: str, fallback: list[float] | None = None
+) -> list[dict[str, Any]]:
+    """Expand index/list containers in source order, retaining leaf geometry."""
+    kind = block.get("type")
+    if kind not in {"index", "list"}:
+        if fallback is not None and block.get("bbox") is None:
+            block = {**block, "bbox": fallback}
+        return [block]
+    content = block.get("content")
+    if not isinstance(content, list):
+        raise MinerUStructureError(path + ".content", "container must contain a list")
+    box = block.get("bbox") if block.get("bbox") is not None else fallback
+    output: list[dict[str, Any]] = []
+    for index, child in enumerate(content):
+        if not isinstance(child, dict):
+            raise MinerUStructureError(f"{path}.content[{index}]", "block must be an object")
+        child_path = f"{path}.content[{index}]"
+        if child.get("type") in {"text", "ref_text", "doc_title", "paragraph_title"}:
+            content_value = child.get("content")
+            if not isinstance(content_value, list):
+                raise MinerUStructureError(child_path + ".content", "inline content must be a list")
+            # The children here are inline spans, not individual visual lines.
+            child = {
+                **child,
+                "content": [
+                    {
+                        "type": "text",
+                        "content": _inline_text(content_value, child_path + ".content"),
+                    }
+                ],
+            }
+        output.extend(_nested_blocks(child, child_path, box))
+    return output
+
+
 def extract_page(raw: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Flatten MinerU middle-JSON into the contract v2 lines and blocks.
 
@@ -88,9 +156,12 @@ def extract_page(raw: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
 
     lines: list[dict[str, Any]] = []
     reported_blocks: list[dict[str, Any]] = []
-    for block in _page_blocks(raw):
+    flattened: list[dict[str, Any]] = []
+    for index, block in enumerate(_page_blocks(raw)):
         if not isinstance(block, dict):
-            raise TypeError("MinerU block must be an object")
+            raise MinerUStructureError(f"pages[0].blocks[{index}]", "block must be an object")
+        flattened.extend(_nested_blocks(block, f"pages[0].blocks[{index}]"))
+    for block_index, block in enumerate(flattened):
         content = block.get("content")
         block_label = canonical_block_label(block.get("type"))
         if content is None:
@@ -100,18 +171,42 @@ def extract_page(raw: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
             if block_label in {"figure", "table"}:
                 box = _box(block.get("bbox"))
                 reported_blocks.append(block_document(block_label, box, len(lines), len(lines)))
-            continue
+                continue
+            raise MinerUStructureError(
+                f"pages[0].blocks[flattened:{block_index}].content",
+                "missing text content cannot be interpreted as a blank page",
+            )
         if not isinstance(content, list):
             raise TypeError("MinerU block content must be a list")
 
         block_box = _box(block.get("bbox"))
         start = len(lines)
         for item in content:
-            if not isinstance(item, dict) or item.get("type") != "text":
+            if not isinstance(item, dict):
+                raise MinerUStructureError(
+                    f"pages[0].blocks[flattened:{block_index}].content", "item must be an object"
+                )
+            kind = item.get("type")
+            if kind == "image" and block_label == "figure":
+                # Legacy figure reference; the figure region is retained below.
                 continue
+            if kind in {"image_body", "table_body", "chart_body"}:
+                # A nonempty HTML/table body cannot be represented faithfully as
+                # OCR lines. Fail closed rather than silently discard it.
+                if item.get("content") not in (None, ""):
+                    raise MinerUStructureError(
+                        f"pages[0].blocks[flattened:{block_index}].content",
+                        f"{kind} payload cannot be represented by OCR line contract",
+                    )
+                continue
+            if kind not in {"text", "hyperlink", "code_inline", "equation_inline"}:
+                raise MinerUStructureError(
+                    f"pages[0].blocks[flattened:{block_index}].content",
+                    f"unsupported item type {kind!r}",
+                )
             text = item.get("content")
             if not isinstance(text, str):
-                raise TypeError("MinerU text content must be a string")
+                text = _inline_text(text, f"pages[0].blocks[flattened:{block_index}].content")
             entry: dict[str, Any] = {
                 "text": text,
                 "box": _item_box(item, block_box),
@@ -168,8 +263,24 @@ def main() -> None:
         # log. Inherit that stream so MinerU diagnostics stay bounded instead of
         # accumulating unbounded ``capture_output`` bytes in worker memory.
         run_engine_command(build_command(args.image, output_dir))
-        raw = json.loads(_result_path(output_dir, args.image).read_text(encoding="utf-8"))
-    lines, blocks = extract_page(raw)
+        raw_bytes = _result_path(output_dir, args.image).read_bytes()
+        try:
+            raw = json.loads(raw_bytes)
+            lines, blocks = extract_page(raw)
+        except (ValueError, TypeError, KeyError, RecursionError) as exc:
+            # Keep the exact input on failure, outside the temporary output dir.
+            # A private directory avoids overwriting an earlier attempt. It may
+            # contain sensitive book text; the operator owns its cleanup.
+            evidence_dir = Path(mkdtemp(prefix="scribeforge-mineru-failed-"))
+            evidence = evidence_dir / "middle.json"
+            with evidence.open("xb") as handle:
+                handle.write(raw_bytes)
+            digest = hashlib.sha256(raw_bytes).hexdigest()
+            raise RuntimeError(
+                f"MinerU JSON parse failed on page_index={args.page_index}; "
+                f"sha256={digest}; evidence={os.fspath(evidence)}; "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
     sys.stdout.buffer.write(
         (
             json.dumps(

@@ -37,6 +37,9 @@ CANONICAL_BLOCK_LABELS = (
 _ENGINE_LABEL_ALIASES = {
     "paragraph": "text",
     "heading": "title",
+    "doc_title": "title",
+    "paragraph_title": "title",
+    "page_number": "footer",
     "page_footnote": "footnote",
     "image": "figure",
     "page_header": "header",

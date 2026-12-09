@@ -177,3 +177,27 @@ requires the run to belong to that page. The desktop OCR evidence browser expose
 this same list per batch. It displays the saved OCR frame, not a transformation to
 the original page. Older databases must be initialized/migrated before querying
 tables they do not have. An empty list is not evidence that a page has no figures.
+
+### MinerU middle-JSON compatibility and failure evidence
+
+The worker expands MinerU 4.0.12 `index`/`list` child blocks in source order;
+inline text, code, equations and hyperlink children are joined without inserting
+characters. Nested leaves retain their own box when supplied, otherwise the
+container box is used. This fallback is region geometry, **not** a visual-line
+box. Normal OCR strings and existing worker schema remain unchanged. A null
+text value is not evidence of a blank page; missing text and unrecognized
+inline structures fail with a location and type instead of coercing values.
+Image-only and blank pages retain the existing region/empty-page semantics.
+
+A nonempty table/image/chart body that cannot be represented by the existing
+line contract fails closed; this is not yet full table or caption support.
+On JSON parsing/structural failure the worker writes the exact middle JSON to a
+new `scribeforge-mineru-failed-*` directory under the system temporary directory
+and includes the SHA-256 and location in its error. These artifacts can contain
+sensitive recognized content, are not part of the project backup, may be removed
+by OS temporary-file cleanup, and require operator-controlled cleanup and access.
+A storage error while saving the artifact is itself a failure; no OCR success is
+recorded. Successful raw middle JSON is not currently archived by this mechanism.
+The worker contract still records projected OCR evidence, not a lossless copy of
+all source structure. The actual page 18 failure and its data type require the
+original Windows artifact for confirmation.
