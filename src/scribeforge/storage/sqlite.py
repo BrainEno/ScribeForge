@@ -384,12 +384,24 @@ class SQLiteStore:
             for project_id, page_index in tuple(self._writer_locks):
                 self._release_project_writer_lock(project_id, page_index)
 
+    #: Seconds a connection waits for a competing writer before SQLite raises
+    #: ``OperationalError: database is locked``.  CPython's default is 5s,
+    #: which a loaded Windows CI runner can exhaust while several threads run
+    #: ``ensure_job``/``start_job``/``complete_job`` back to back (issue #265).
+    #: Waiting longer only defers the same error for genuinely stuck writers;
+    #: it never changes what is written.
+    BUSY_TIMEOUT_SECONDS = 30.0
+
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
         connection = (
-            sqlite3.connect(f"{self._path.resolve().as_uri()}?mode=ro", uri=True)
+            sqlite3.connect(
+                f"{self._path.resolve().as_uri()}?mode=ro",
+                uri=True,
+                timeout=self.BUSY_TIMEOUT_SECONDS,
+            )
             if self._read_only
-            else sqlite3.connect(self._path)
+            else sqlite3.connect(self._path, timeout=self.BUSY_TIMEOUT_SECONDS)
         )
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
