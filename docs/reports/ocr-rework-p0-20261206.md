@@ -222,7 +222,7 @@ fold: '目录 ' == '目录'  ✓  |  'New York' != 'NewYork'  ✓
 | Ruff check | `ruff check .` | **All checks passed** |
 | Ruff format | `ruff format --check .` | **349 files already formatted** |
 | mypy | `mypy src` | **Success: no issues found in 127 source files** |
-| CI | `gh pr checks 294`，**最终 run（commit = 当前 HEAD，代码与 `ec6e1fd` 完全一致）** | **10/10 全部 pass**：`Python 3.14.4 core compatibility (windows-latest)` **35m57s**、`(ubuntu-24.04)` 3m02s、`core` 4m07s、`flutter-desktop` 2m32s、`flutter-desktop-windows` 4m07s、`macos-desktop` 2m29s、`package`(Windows) 6m02s、`package`(macOS) 9m27s、`smoke`×2 全过 |
+| CI | `gh pr checks 294`，**最终 run（commit `0041bd8`，代码与 `ec6e1fd` 完全一致）** | **10/10 全部 pass**：`Python 3.14.4 core compatibility (windows-latest)` **35m57s**、`(ubuntu-24.04)` 3m02s、`core` 4m07s、`flutter-desktop` 2m32s、`flutter-desktop-windows` 4m07s、`macos-desktop` 2m29s、`package`(Windows) 6m02s、`package`(macOS) 9m27s、`smoke`×2 全过 |
 | CI（run `48388439044`，commit `0191100`） | 9 pass / 1 fail：Windows Py3.14 **29m07s PASS**；唯一 fail = `package`(macOS arm64) 被 **GitHub runner 容量取消**（annotation: "The job was not acquired by Runner of type hosted even after multiple attempts"）——**基础设施问题，非代码**，同一 run 的 Windows `package`/`flutter-desktop-windows`/`smoke` 均 pass |
 | CI（前一 run，commit `ec6e1fd`，代码相同） | **10/10 全 pass**，含 Windows Py3.14 **40m56s**（首次通过，此前基线在该 job 因 `database is locked` 失败） |
 | CI（中间 run `48359023819`，commit `080dc08`） | 8 pass / 1 fail / 2 pending：唯一失败 = Windows Py3.14 `test_gpu_memory_scheduling`（barrier flaky，非本轮改动）；`mac package` 曾因 GitHub runner 容量被 cancel（"job was not acquired by Runner"） |
@@ -294,7 +294,7 @@ fold: '目录 ' == '目录'  ✓  |  'New York' != 'NewYork'  ✓
 
 ## 9. 未解决问题 / 限制 / 风险
 
-1. **Windows 真实验收 11 项未执行**。`SQLite database is locked` 的**失败机制已定位**（§8.1：默认 5s busy timeout 在 12 线程写风暴下耗尽，基线 `714beba` 同样失败），已加 busy timeout + 混合读写并发测试；**修复后 Windows Py3.14 job 连续三次通过**（40m56s @ `ec6e1fd`、29m07s @ `0191100`、35m57s @ 当前 HEAD），基线 `714beba` 同 job 则报 `database is locked`。但历史呈现"首跑 fail、重跑 pass"，且本环境单机通过不构成 Windows 证据，故**不宣称问题已永久消失**，仍建议后续多次运行确认。
+1. **Windows 真实验收 11 项未执行**。`SQLite database is locked` 的**失败机制已定位**（§8.1：默认 5s busy timeout 在 12 线程写风暴下耗尽，基线 `714beba` 同样失败），已加 busy timeout + 混合读写并发测试；**修复后 Windows Py3.14 job 连续三次通过**（40m56s @ `ec6e1fd`、29m07s @ `0191100`、35m57s @ `0041bd8`），基线 `714beba` 同 job 则报 `database is locked`。但历史呈现"首跑 fail、重跑 pass"，且本环境单机通过不构成 Windows 证据，故**不宣称问题已永久消失**，仍建议后续多次运行确认。
 2. **CER/WER/false accept 无数字**——缺可信 GT；六页单人语料到位后才可测。
 3. **CI 结果待观察**——10 jobs 在报告写作时 pending，尤其 `Python 3.14.4 core compatibility (windows-latest)`（历史 issue #265 相关）。
 4. **P0-4 修复的边界**——只处理行**首尾**空白；若 OCR 在词间产生多余空格（`新 冊`），仍判分歧（**故意保守**，宁可 unresolved）。
@@ -310,6 +310,6 @@ fold: '目录 ' == '目录'  ✓  |  'New York' != 'NewYork'  ✓
 - **P0-2**：raw JSON + SHA-256 + parser version 全链路 worker→adapter→SQLite→overview 可读，round-trip 字节一致，1MB 降级与 append-only 有回归测试。
 - **P0-3**：Stage 1 吸收加跨侧几何约束，任务反例不合并，正向段落↔视觉行仍协调；未降阈值。
 - **P0-4**：找到并修复「匹配组不进最终文本」真因（行首尾空白导致 `engines_disagree`），trailing_space 变体从 0/19 → 19/19 accepted，真差异仍拒绝；未放宽接受门槛。
-- **门禁**：最终 HEAD 上全量 pytest **EXIT=0**、`ruff format --check` 349 files、`ruff check` All checks passed、`mypy src` 127 files no issues；**CI 10/10 全 pass（含 Windows Py3.14 35m57s）**，此前一轮仅因 macOS runner 容量取消 1 项（基础设施，非代码）。
+- **门禁**：`0041bd8`/`ec6e1fd` 代码上全量 pytest **EXIT=0**、`ruff format --check` 349 files、`ruff check` All checks passed、`mypy src` 127 files no issues；**CI 10/10 全 pass（含 Windows Py3.14 35m57s）**，此前一轮仅因 macOS runner 容量取消 1 项（基础设施，非代码）。
 - **issue #265**：锁定失败机制已定位并缓解（busy timeout 5s→10s + 混合并发测试），基线同样失败证明非本轮引入；**Windows Py3.14 首次在本轮通过，但单次通过不宣称问题永久消失**（历史就是"首跑 fail、重跑 pass"）。
 - **PR #294 保持开放**，等待独立验收；未合并 #294/#295，未新建第三个 PR。
