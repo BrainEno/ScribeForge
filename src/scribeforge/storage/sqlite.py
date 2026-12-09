@@ -388,9 +388,11 @@ class SQLiteStore:
     #: ``OperationalError: database is locked``.  CPython's default is 5s,
     #: which a loaded Windows CI runner can exhaust while several threads run
     #: ``ensure_job``/``start_job``/``complete_job`` back to back (issue #265).
+    #: 10s is twice CPython's default -- long enough to ride out a loaded
+    #: runner, short enough that a genuinely stuck writer still fails fast.
     #: Waiting longer only defers the same error for genuinely stuck writers;
     #: it never changes what is written.
-    BUSY_TIMEOUT_SECONDS = 30.0
+    BUSY_TIMEOUT_SECONDS = 10.0
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:

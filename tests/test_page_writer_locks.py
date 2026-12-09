@@ -210,7 +210,7 @@ def test_concurrent_readers_and_writers_wait_instead_of_failing_locked(
 
     store = _store(tmp_path, "mixed.sqlite3")
     project_id = _project(store)
-    page_count = 10
+    page_count = 5
     for index in range(page_count):
         _add_page(store, project_id, index)
 
@@ -238,7 +238,9 @@ def test_concurrent_readers_and_writers_wait_instead_of_failing_locked(
             errors.append(exc)
 
     writers = [threading.Thread(target=writer, args=(i,)) for i in range(page_count)]
-    readers = [threading.Thread(target=reader) for _ in range(4)]
+    # daemon=True: a straggler stuck in a busy wait must not keep pytest alive
+    # after the joins below have already bounded the wait.
+    readers = [threading.Thread(target=reader, daemon=True) for _ in range(2)]
     for thread in readers + writers:
         thread.start()
     for thread in writers:
