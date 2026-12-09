@@ -2,7 +2,7 @@
 
 - **分支**：`arena/fa3b6083-scribeforge`（PR #294，保持开放，等待独立验收）
 - **基线**：`714beba`（PR #294 head）
-- **本轮最终 commit**：`bb3a2f3`（`e29619d` 主实现 + `080dc08` 报告 + `bb3a2f3` 锁超时）
+- **本轮最终 commit**：`ec6e1fd`（`e29619d` 主实现 → `080dc08`/`5efcfa9`/`828331a`/`4c64db1` 报告 → `bb3a2f3`/`35db7c6`/`ec6e1fd` 锁超时与并发测试收敛）
 - **PR #295 head**（选择性吸收参照）：`0a875ac`
 - **报告日期**：2026-12-06
 - **改动规模**：26 个文件，+2309 / −259 行
@@ -221,7 +221,8 @@ fold: '目录 ' == '目录'  ✓  |  'New York' != 'NewYork'  ✓
 | Ruff check | `ruff check .` | **All checks passed** |
 | Ruff format | `ruff format --check .` | **348 files already formatted** |
 | mypy | `mypy src` | **Success: no issues found in 127 source files** |
-| CI | `gh pr checks 294`（run `48359023819`，commit `080dc08`） | **8 pass / 1 fail / 2 pending**：`core`、`Python 3.14 ubuntu`、`flutter-desktop`、`flutter-desktop-windows`、`package`、`smoke`×2 全过；**唯一失败 = `Python 3.14.4 core compatibility (windows-latest)`**（见 §8.1） |
+| CI | `gh pr checks 294`，最终 run（commit `ec6e1fd`） | **10/10 全部 pass**，含 `Python 3.14.4 core compatibility (windows-latest)`（**40m56s**）、`ubuntu-24.04`（3m01s）、`core`（3m18s）、`flutter-desktop`/`flutter-desktop-windows`、`macos-desktop`、`package`×3、`smoke`×2 |
+| CI（中间 run `48359023819`，commit `080dc08`） | 8 pass / 1 fail / 2 pending：唯一失败 = Windows Py3.14 `test_gpu_memory_scheduling`（barrier flaky，非本轮改动）；`mac package` 曾因 GitHub runner 容量被 cancel（"job was not acquired by Runner"） |
 
 **Windows 失败任务定位（run `48359023819`，job `148500103131`）**：
 - 失败测试 = `tests.test_gpu_memory_scheduling::test_memory_budget_caps_effective_concurrency`，`AssertionError: assert 4 == 6`（第三段 18GiB 宽预算 barrier 场景只完成 4 页）
@@ -265,13 +266,14 @@ fold: '目录 ' == '目录'  ✓  |  'New York' != 'NewYork'  ✓
 
 | 动作 | 说明 |
 |---|---|
-| `SQLiteStore.BUSY_TIMEOUT_SECONDS = 30.0` | 两处 `sqlite3.connect(..., timeout=30)`；**只延长等待，不改任何写入内容**；真正卡死的写者仍会在 30s 后报同样错误（不掩盖死锁） |
+| `SQLiteStore.BUSY_TIMEOUT_SECONDS = 10.0` | 两处 `sqlite3.connect(..., timeout=10)`（CPython 默认 5s 的 2 倍）；**只延长等待，不改任何写入内容**；真正卡死的写者仍会在 10s 后报同样错误（不掩盖死锁）。首轮曾设 30s，但 `start_job` 的项目级 OS 锁会把 12 线程风暴串行放大到数十分钟，故收敛到 10s |
 | 新增 `test_concurrent_readers_and_writers_wait_instead_of_failing_locked` | 10 写线程 + 4 读线程混合风暴，断言 `errors == []`，钉住"等待而非立刻 locked"的行为 |
 | 既有 12 线程写风暴测试保留 | 写-only 场景继续覆盖 |
 
 **诚实边界**：
 - 本轮 Windows CI 的失败**换成了** `test_gpu_memory_scheduling`（barrier flaky），`test_page_writer_locks` 在本轮 run 中**未失败**——但**单次未失败 ≠ 问题消失**（#265 历史上就是"首跑 fail、重跑 pass"）。
-- 30s 超时是否足以覆盖 Windows runner 的最坏竞争，**须由后续 Windows CI 多次运行验证**；本环境（Linux、单机）无法复现原始失败。
+- **Windows CI 时长变化（如实记录）**：基线 `714beba` 因锁测试失败被 `--maxfail=1` **早停于 8m49s**；本轮锁测试通过后跑**完整套件**，Windows job 用时 **40m56s**（本地 Linux 同命令 170s，Windows 约 14×）。慢的原因是锁竞争下的 busy wait 串行放大 + 套件不再早停，**不是死锁**（最终 pass）。若后续需要压缩时长，可再调 `BUSY_TIMEOUT_SECONDS` 或拆分并发测试——**本轮以先通过为准，不再反复改动**。
+- 10s 超时在更极端的 runner 负载下是否仍足够，**须由后续 Windows CI 多次运行验证**；本环境（Linux、单机）无法复现原始失败。
 - **未执行**：Windows 上的多进程（非多线程）并发写、杀进程中断写、防病毒软件占用句柄等更极端场景。
 
 ### Windows（**未执行**）
@@ -305,6 +307,6 @@ fold: '目录 ' == '目录'  ✓  |  'New York' != 'NewYork'  ✓
 - **P0-2**：raw JSON + SHA-256 + parser version 全链路 worker→adapter→SQLite→overview 可读，round-trip 字节一致，1MB 降级与 append-only 有回归测试。
 - **P0-3**：Stage 1 吸收加跨侧几何约束，任务反例不合并，正向段落↔视觉行仍协调；未降阈值。
 - **P0-4**：找到并修复「匹配组不进最终文本」真因（行首尾空白导致 `engines_disagree`），trailing_space 变体从 0/19 → 19/19 accepted，真差异仍拒绝；未放宽接受门槛。
-- **门禁**：全量 pytest EXIT=0、ruff/format/mypy 全过；CI 8 pass / 1 fail（Windows `test_gpu_memory_scheduling` barrier flaky，非本轮改动）/ 2 pending（写作时）。
-- **issue #265**：锁定失败机制已定位并缓解（busy timeout 5s→30s + 混合并发测试），基线同样失败证明非本轮引入；**不宣称已消失**。
+- **门禁**：全量 pytest EXIT=0、ruff/format/mypy 全过；**CI 最终 10/10 全 pass（含 Windows Py3.14 40m56s）**。
+- **issue #265**：锁定失败机制已定位并缓解（busy timeout 5s→10s + 混合并发测试），基线同样失败证明非本轮引入；**Windows Py3.14 首次在本轮通过，但单次通过不宣称问题永久消失**（历史就是"首跑 fail、重跑 pass"）。
 - **PR #294 保持开放**，等待独立验收；未合并 #294/#295，未新建第三个 PR。
