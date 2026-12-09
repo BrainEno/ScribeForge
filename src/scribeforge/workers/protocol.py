@@ -62,6 +62,24 @@ _ENGINE_LABEL_ALIASES = {
     "tableofcontents": "text",
     "chemicalformula": "formula",
     "footnote_marker": "text",
+    # MinerU Middle JSON 2.0 block types. Without these a real MinerU title or
+    # table of contents collapses to "unknown", and chapter detection plus the
+    # furniture filter lose the structure the engine actually reported.
+    "doc_title": "title",
+    "paragraph_title": "title",
+    "index": "text",
+    "page_number": "footer",
+    "equation": "formula",
+    "inline_equation": "formula",
+    "algorithm_body": "text",
+    "image_caption": "text",
+    "table_caption": "text",
+    "chart_caption": "text",
+    "code_caption": "text",
+    "image_footnote": "footnote",
+    "table_footnote": "footnote",
+    "chart_footnote": "footnote",
+    "code_footnote": "footnote",
 }
 
 

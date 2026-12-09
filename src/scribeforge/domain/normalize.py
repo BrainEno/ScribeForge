@@ -32,11 +32,17 @@ from types import MappingProxyType
 __all__ = [
     "VARIANT_GROUPS",
     "fold_chars",
+    "fold_for_alignment",
     "fold_for_comparison",
     "is_variant_only_difference",
     "similarity_for_comparison",
     "variant_groups_in",
 ]
+
+# Characters that only ever separate *lines*: OCR engines emit them where they
+# chose to break a paragraph, and neither engine's choice is content the page
+# prints. Word spaces are deliberately not in this set -- see fold_for_alignment.
+_LINE_BREAK_CHARACTERS = frozenset("\n\r\v\f  ﻿")
 
 # Each group lists characters that are orthographically interchangeable for the
 # purposes of comparison. The first character is the canonical form; the rest fold
@@ -683,13 +689,32 @@ def variant_groups_in(texts: Iterable[str]) -> Mapping[str, tuple[str, ...]]:
     )
 
 
+def fold_for_alignment(text: str) -> str:
+    """Fold a string into the key used to *align* two engines' readings.
+
+    Identical to :func:`fold_for_comparison` except that line-break characters
+    are dropped.  They record where each engine chose to split a paragraph, not
+    anything the page prints, so a paragraph MinerU emitted as one block and
+    PaddleOCR as five visual lines folds to the same key while ``New York`` and
+    ``NewYork`` stay different.  Callers that must detect a genuine spacing
+    difference (adjudication, export) keep using ``fold_for_comparison``.
+    """
+
+    folded = fold_for_comparison(text)
+    if not any(character in _LINE_BREAK_CHARACTERS for character in folded):
+        return folded
+    return "".join(
+        character for character in folded if character not in _LINE_BREAK_CHARACTERS
+    )
+
+
 def similarity_for_comparison(left: str, right: str) -> float:
     """Ratio of two strings after folding, for alignment confidence."""
 
     from difflib import SequenceMatcher
 
-    folded_left = fold_for_comparison(left)
-    folded_right = fold_for_comparison(right)
+    folded_left = fold_for_alignment(left)
+    folded_right = fold_for_alignment(right)
     if not folded_left and not folded_right:
         return 1.0
     if not folded_left or not folded_right:
