@@ -224,6 +224,7 @@ fold: '目录 ' == '目录'  ✓  |  'New York' != 'NewYork'  ✓
 | mypy | `mypy src` | **Success: no issues found in 127 source files** |
 | CI | `gh pr checks 294`，**最终 run（commit `0041bd8`，代码与 `ec6e1fd` 完全一致）** | **10/10 全部 pass**：`Python 3.14.4 core compatibility (windows-latest)` **35m57s**、`(ubuntu-24.04)` 3m02s、`core` 4m07s、`flutter-desktop` 2m32s、`flutter-desktop-windows` 4m07s、`macos-desktop` 2m29s、`package`(Windows) 6m02s、`package`(macOS) 9m27s、`smoke`×2 全过 |
 | CI（run `48388439044`，commit `0191100`） | 9 pass / 1 fail：Windows Py3.14 **29m07s PASS**；唯一 fail = `package`(macOS arm64) 被 **GitHub runner 容量取消**（annotation: "The job was not acquired by Runner of type hosted even after multiple attempts"）——**基础设施问题，非代码**，同一 run 的 Windows `package`/`flutter-desktop-windows`/`smoke` 均 pass |
+| CI（docs-only run `48403097171`，commit `fd3b80c`） | 8 pass / 1 **cancelled** / 1 未完：`macos-desktop` 同样是 **macOS arm64 runner 容量未 acquire**（"The job was not acquired by Runner of type hosted even after multiple attempts"）——**同一基础设施问题在 docs-only 改动上复现，进一步证明与本轮代码无关** |
 | CI（前一 run，commit `ec6e1fd`，代码相同） | **10/10 全 pass**，含 Windows Py3.14 **40m56s**（首次通过，此前基线在该 job 因 `database is locked` 失败） |
 | CI（中间 run `48359023819`，commit `080dc08`） | 8 pass / 1 fail / 2 pending：唯一失败 = Windows Py3.14 `test_gpu_memory_scheduling`（barrier flaky，非本轮改动）；`mac package` 曾因 GitHub runner 容量被 cancel（"job was not acquired by Runner"） |
 
