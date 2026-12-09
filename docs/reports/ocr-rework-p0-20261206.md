@@ -279,7 +279,7 @@ fold: '目录 ' == '目录'  ✓  |  'New York' != 'NewYork'  ✓
 - 10s 超时在更极端的 runner 负载下是否仍足够，**须由后续 Windows CI 多次运行验证**；本环境（Linux、单机）无法复现原始失败。
 - **未执行**：Windows 上的多进程（非多线程）并发写、杀进程中断写、防病毒软件占用句柄等更极端场景。
 
-### Windows（**未执行**）
+### Windows（本机 **未执行**；仅 GitHub Actions `windows-latest` 部分覆盖）
 
 | 项 | 状态 |
 |---|---|
