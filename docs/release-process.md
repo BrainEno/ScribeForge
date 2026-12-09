@@ -183,6 +183,8 @@ validate ──┬── build-windows  ──┐
 | 安装后后端报 `ModuleNotFoundError` | 新依赖没进 PyInstaller | 用 `pyinstaller` 单装的干净环境复现，见 CHANGELOG 0.2.0 的 `typing_extensions` 案例 |
 | 提交后 PR 上**没有任何检查** | 上一个提交由 `GITHUB_TOKEN` 推送（如自动化机器人），而 GitHub 不会为它触发其他 workflow | 推一个空提交重跑：`git commit --allow-empty -m "ci: re-run" && git push` |
 | `dart format --set-exit-if-changed` 失败但本机无 Dart SDK | 只能在有 Flutter 的环境里产出真实格式 | 用 CI 跑 `dart format` 并把结果提交回分支，不要靠猜格式规则 |
+| `The job was not acquired by Runner of type hosted even after multiple attempts` | macOS runner 容量不足 —— **基础设施问题，与代码无关**。重跑后通常立刻拿到机器 | `gh run rerun <run-id> --failed`。不要为了"修好它"去改代码 |
+| macOS 打包失败但该 commit 在 main 上刚成功（如 `Install from the disk image`） | 打标签时的临时环境问题；release 复用与 CI 完全相同的 job，代码没有第二条路径 | 先 `gh run rerun <run-id> --failed` 确认；只有重跑仍失败才当成真实缺陷排查 |
 
 ---
 
