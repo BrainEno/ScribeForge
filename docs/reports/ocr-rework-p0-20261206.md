@@ -299,9 +299,9 @@ CI 命令：python -m pytest -m "not benchmark and not gpu" --no-cov --maxfail=1
 
 ## 9. 未解决问题 / 限制 / 风险
 
-1. **Windows 真实验收 11 项未执行**。`SQLite database is locked` 的**失败机制已定位**（§8.1：默认 5s busy timeout 在 12 线程写风暴下耗尽，基线 `714beba` 同样失败），已加 busy timeout + 混合读写并发测试；**修复后 Windows Py3.14 job 连续三次通过**（40m56s @ `ec6e1fd`、29m07s @ `0191100`、35m57s @ `0041bd8`），基线 `714beba` 同 job 则报 `database is locked`。但历史呈现"首跑 fail、重跑 pass"，且本环境单机通过不构成 Windows 证据，故**不宣称问题已永久消失**，仍建议后续多次运行确认。
+1. **Windows 真实验收 11 项未执行**。`SQLite database is locked` 的**失败机制已定位**（§8.1：默认 5s busy timeout 在 12 线程写风暴下耗尽，基线 `714beba` 同样失败），已加 busy timeout + 混合读写并发测试；**修复后 Windows Py3.14 job 已连续四次通过**（40m56s @ `ec6e1fd`、29m07s @ `0191100`、35m57s @ `0041bd8`、约 63 分钟 @ docs-only `fd3b80c`——四次均为同一份代码或其 docs 后续），基线 `714beba` 同 job 则报 `database is locked`。但历史呈现"首跑 fail、重跑 pass"，且本环境单机通过不构成 Windows 证据，故**不宣称问题已永久消失**，仍建议后续多次运行确认。
 2. **CER/WER/false accept 无数字**——缺可信 GT；六页单人语料到位后才可测。
-3. **Windows CI 时长代价未优化**：锁测试通过后套件不再被 `--maxfail=1` 早停，Windows Py3.14 job 从基线 8m49s（失败早停）变为 **29–41 分钟**（完整套件 + 锁竞争 busy wait）。功能上已 pass，但**时长是本轮引入的新成本**；后续可考虑拆分并发测试、或给 CI 单独更小的 page 数。**本轮以先通过为准，未继续调参**。
+3. **Windows CI 时长代价未优化**：锁测试通过后套件不再被 `--maxfail=1` 早停，Windows Py3.14 job 从基线 8m49s（失败早停）变为 **29–63 分钟**（完整套件 + 锁竞争 busy wait，且受 runner 负载影响）。功能上已 pass，但**时长是本轮引入的新成本**；后续可考虑拆分并发测试、或给 CI 单独更小的 page 数。**本轮以先通过为准，未继续调参**。
 4. **P0-4 修复的边界**——只处理行**首尾**空白；若 OCR 在词间产生多余空格（`新 冊`），仍判分歧（**故意保守**，宁可 unresolved）。
 5. **`_engine_agreement` 返回的 `selected_text` 保留原文**（可能带尾空格）——比较层 strip，不改写文本；若下游导出需要 trim，属导出层职责，本轮未改。
 6. **#295 的验收文档未合并**——其结论基于 2-block 行为，与本轮 20-block 契约冲突；如需保留须重写。
