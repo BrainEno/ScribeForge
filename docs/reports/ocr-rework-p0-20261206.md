@@ -289,7 +289,7 @@ fold: '目录 ' == '目录'  ✓  |  'New York' != 'NewYork'  ✓
 
 ## 9. 未解决问题 / 限制 / 风险
 
-1. **Windows 真实验收 11 项未执行**。 的**失败机制已定位**（§8.1：默认 5s busy timeout 在 12 线程写风暴下耗尽，基线  同样失败），并已加 30s 超时 + 混合读写并发测试；但**是否消失必须由后续 Windows CI 多次运行确认**，本环境单机通过不构成证据。
+1. **Windows 真实验收 11 项未执行**。`SQLite database is locked` 的**失败机制已定位**（§8.1：默认 5s busy timeout 在 12 线程写风暴下耗尽，基线 `714beba` 同样失败），并已加 30s 超时 + 混合读写并发测试；但**是否消失必须由后续 Windows CI 多次运行确认**，本环境单机通过不构成证据。
 2. **CER/WER/false accept 无数字**——缺可信 GT；六页单人语料到位后才可测。
 3. **CI 结果待观察**——10 jobs 在报告写作时 pending，尤其 `Python 3.14.4 core compatibility (windows-latest)`（历史 issue #265 相关）。
 4. **P0-4 修复的边界**——只处理行**首尾**空白；若 OCR 在词间产生多余空格（`新 冊`），仍判分歧（**故意保守**，宁可 unresolved）。
