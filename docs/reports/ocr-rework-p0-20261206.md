@@ -2,10 +2,11 @@
 
 - **分支**：`arena/fa3b6083-scribeforge`（PR #294，保持开放，等待独立验收）
 - **基线**：`714beba`（PR #294 head）
-- **本轮最终 commit**：`ec6e1fd`（`e29619d` 主实现 → `080dc08`/`5efcfa9`/`828331a`/`4c64db1` 报告 → `bb3a2f3`/`35db7c6`/`ec6e1fd` 锁超时与并发测试收敛）
+- **本轮 HEAD**：`5796d0e`；**代码最终 commit**：`ec6e1fd`（其后 `0191100`/`5796d0e` 仅改本报告）
+- **提交链**：`e29619d`（P0-1～P0-4 主实现）→ `080dc08`/`5efcfa9`/`828331a`/`4c64db1`（报告）→ `bb3a2f3`/`35db7c6`/`ec6e1fd`（SQLite busy timeout + 混合读写并发测试收敛）→ docs
+- **改动规模（相对基线 `714beba`）**：代码 27 文件 +2390 / −261；含本报告共 28 文件 +2703 / −261
 - **PR #295 head**（选择性吸收参照）：`0a875ac`
 - **报告日期**：2026-12-06
-- **改动规模**：26 个文件，+2309 / −259 行
 
 > **结果分类声明**（按验收要求）
 >
@@ -219,9 +220,9 @@ fold: '目录 ' == '目录'  ✓  |  'New York' != 'NewYork'  ✓
 | 全量测试 | `python -m pytest tests/ --deselect tests/test_runtime_relocation.py::test_real_uv_hash_install_and_console_script_survive_relocation` | **EXIT=0，0 FAILED / 0 ERROR**（约 3400+ 用例，含本轮新增 fixture/round-trip/fold/存储测试） |
 | 覆盖率 | pytest-cov | **91.65% ≥ 90%** |
 | Ruff check | `ruff check .` | **All checks passed** |
-| Ruff format | `ruff format --check .` | **348 files already formatted** |
+| Ruff format | `ruff format --check .` | **349 files already formatted** |
 | mypy | `mypy src` | **Success: no issues found in 127 source files** |
-| CI | `gh pr checks 294`，**最终 run（commit `0191100` = HEAD）** | **9 pass / 1 fail**：`Python 3.14.4 windows-latest` **29m07s PASS**、`ubuntu-24.04` 2m38s、`core` 3m42s、`flutter-desktop`、`flutter-desktop-windows`、`macos-desktop`、`package`(Windows) 6m26s、`smoke`×2 全过；**唯一 fail = `package`(macOS arm64) 被 GitHub runner 容量取消**（annotation: "job was not acquired by Runner... capacity constraints"，**基础设施问题，非代码**） |
+| CI | `gh pr checks 294`，run `48388439044`+（commit `0191100`；其后 `5796d0e`/本次仅改本报告） | **9 pass / 1 fail**：`Python 3.14.4 windows-latest` **29m07s PASS**、`ubuntu-24.04` 2m38s、`core` 3m42s、`flutter-desktop`、`flutter-desktop-windows`、`macos-desktop`、`package`(Windows) 6m26s、`smoke`×2 全过；**唯一 fail = `package`(macOS arm64) 被 GitHub runner 容量取消**（annotation: "job was not acquired by Runner... capacity constraints"，**基础设施问题，非代码**） |
 | CI（前一 run，commit `ec6e1fd`，代码相同） | **10/10 全 pass**，含 Windows Py3.14 **40m56s**（首次通过，此前基线在该 job 因 `database is locked` 失败） |
 | CI（中间 run `48359023819`，commit `080dc08`） | 8 pass / 1 fail / 2 pending：唯一失败 = Windows Py3.14 `test_gpu_memory_scheduling`（barrier flaky，非本轮改动）；`mac package` 曾因 GitHub runner 容量被 cancel（"job was not acquired by Runner"） |
 
@@ -308,6 +309,6 @@ fold: '目录 ' == '目录'  ✓  |  'New York' != 'NewYork'  ✓
 - **P0-2**：raw JSON + SHA-256 + parser version 全链路 worker→adapter→SQLite→overview 可读，round-trip 字节一致，1MB 降级与 append-only 有回归测试。
 - **P0-3**：Stage 1 吸收加跨侧几何约束，任务反例不合并，正向段落↔视觉行仍协调；未降阈值。
 - **P0-4**：找到并修复「匹配组不进最终文本」真因（行首尾空白导致 `engines_disagree`），trailing_space 变体从 0/19 → 19/19 accepted，真差异仍拒绝；未放宽接受门槛。
-- **门禁**：全量 pytest EXIT=0、ruff/format/mypy 全过；**CI：代码相关 job 全过（含 Windows Py3.14 29m07s/40m56s 两次通过）**，唯一 fail 是 macOS arm64 runner 容量取消（基础设施，非代码）。
+- **门禁**：全量 pytest EXIT=0、ruff/format/mypy 全过；**CI：Windows Py3.14 连续两次通过（40m56s @ `ec6e1fd`、29m07s @ `0191100`）**，唯一 fail 是 macOS arm64 runner 容量取消（基础设施，非代码；同一 run 的 Windows `package`、`flutter-desktop-windows`、`smoke` 均 pass）。
 - **issue #265**：锁定失败机制已定位并缓解（busy timeout 5s→10s + 混合并发测试），基线同样失败证明非本轮引入；**Windows Py3.14 首次在本轮通过，但单次通过不宣称问题永久消失**（历史就是"首跑 fail、重跑 pass"）。
 - **PR #294 保持开放**，等待独立验收；未合并 #294/#295，未新建第三个 PR。
