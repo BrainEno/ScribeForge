@@ -221,7 +221,8 @@ fold: '目录 ' == '目录'  ✓  |  'New York' != 'NewYork'  ✓
 | Ruff check | `ruff check .` | **All checks passed** |
 | Ruff format | `ruff format --check .` | **348 files already formatted** |
 | mypy | `mypy src` | **Success: no issues found in 127 source files** |
-| CI | `gh pr checks 294`，最终 run（commit `ec6e1fd`） | **10/10 全部 pass**，含 `Python 3.14.4 core compatibility (windows-latest)`（**40m56s**）、`ubuntu-24.04`（3m01s）、`core`（3m18s）、`flutter-desktop`/`flutter-desktop-windows`、`macos-desktop`、`package`×3、`smoke`×2 |
+| CI | `gh pr checks 294`，**最终 run（commit `0191100` = HEAD）** | **9 pass / 1 fail**：`Python 3.14.4 windows-latest` **29m07s PASS**、`ubuntu-24.04` 2m38s、`core` 3m42s、`flutter-desktop`、`flutter-desktop-windows`、`macos-desktop`、`package`(Windows) 6m26s、`smoke`×2 全过；**唯一 fail = `package`(macOS arm64) 被 GitHub runner 容量取消**（annotation: "job was not acquired by Runner... capacity constraints"，**基础设施问题，非代码**） |
+| CI（前一 run，commit `ec6e1fd`，代码相同） | **10/10 全 pass**，含 Windows Py3.14 **40m56s**（首次通过，此前基线在该 job 因 `database is locked` 失败） |
 | CI（中间 run `48359023819`，commit `080dc08`） | 8 pass / 1 fail / 2 pending：唯一失败 = Windows Py3.14 `test_gpu_memory_scheduling`（barrier flaky，非本轮改动）；`mac package` 曾因 GitHub runner 容量被 cancel（"job was not acquired by Runner"） |
 
 **Windows 失败任务定位（run `48359023819`，job `148500103131`）**：
@@ -307,6 +308,6 @@ fold: '目录 ' == '目录'  ✓  |  'New York' != 'NewYork'  ✓
 - **P0-2**：raw JSON + SHA-256 + parser version 全链路 worker→adapter→SQLite→overview 可读，round-trip 字节一致，1MB 降级与 append-only 有回归测试。
 - **P0-3**：Stage 1 吸收加跨侧几何约束，任务反例不合并，正向段落↔视觉行仍协调；未降阈值。
 - **P0-4**：找到并修复「匹配组不进最终文本」真因（行首尾空白导致 `engines_disagree`），trailing_space 变体从 0/19 → 19/19 accepted，真差异仍拒绝；未放宽接受门槛。
-- **门禁**：全量 pytest EXIT=0、ruff/format/mypy 全过；**CI 最终 10/10 全 pass（含 Windows Py3.14 40m56s）**。
+- **门禁**：全量 pytest EXIT=0、ruff/format/mypy 全过；**CI：代码相关 job 全过（含 Windows Py3.14 29m07s/40m56s 两次通过）**，唯一 fail 是 macOS arm64 runner 容量取消（基础设施，非代码）。
 - **issue #265**：锁定失败机制已定位并缓解（busy timeout 5s→10s + 混合并发测试），基线同样失败证明非本轮引入；**Windows Py3.14 首次在本轮通过，但单次通过不宣称问题永久消失**（历史就是"首跑 fail、重跑 pass"）。
 - **PR #294 保持开放**，等待独立验收；未合并 #294/#295，未新建第三个 PR。
