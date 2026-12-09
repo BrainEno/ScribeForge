@@ -60,15 +60,39 @@ BIN="$INSTALLED/Contents/MacOS/$EXEC_NAME"
 echo "Resolved bundle executable: Contents/MacOS/$EXEC_NAME"
 BACKEND="$INSTALLED/Contents/Resources/backend/scribeforge"
 
-[[ -x "$BIN" ]]     || { echo "error: desktop binary missing or not executable" >&2; exit 1; }
-[[ -x "$BACKEND" ]] || { echo "error: bundled backend missing or not executable" >&2; exit 1; }
+# A failure here is almost always an assembly mistake, and "missing" alone does
+# not say *what* is there. Dump the layout so the CI log is diagnosable.
+dump_bundle() {
+  echo "--- bundle layout under $INSTALLED ---" >&2
+  find "$INSTALLED" -maxdepth 4 -print 2>/dev/null | sed "s|$INSTALLED|.|" | head -n 80 >&2
+  echo "--- Contents/MacOS ---" >&2
+  ls -la "$INSTALLED/Contents/MacOS" >&2 2>/dev/null || echo "(no Contents/MacOS)" >&2
+  echo "--- Resources/backend ---" >&2
+  ls -la "$INSTALLED/Contents/Resources/backend" >&2 2>/dev/null || echo "(no backend)" >&2
+}
+
+if [[ ! -x "$BIN" ]]; then
+  echo "error: desktop binary missing or not executable: $BIN" >&2
+  dump_bundle
+  exit 1
+fi
+if [[ ! -x "$BACKEND" ]]; then
+  echo "error: bundled backend missing or not executable: $BACKEND" >&2
+  dump_bundle
+  exit 1
+fi
 
 # Signature: an arm64 macOS binary must at least carry an ad-hoc signature.
 if command -v codesign >/dev/null 2>&1; then
-  codesign --verify --deep --strict "$INSTALLED" || {
+  if ! codesign --verify --deep --strict --verbose=4 "$INSTALLED"; then
     echo "error: bundle signature verification failed" >&2
+    echo "--- codesign -dv ---" >&2
+    codesign -dv --verbose=4 "$INSTALLED" 2>&1 | sed 's/^/  /' >&2 || true
+    echo "--- nested signatures ---" >&2
+    find "$INSTALLED" -type f -perm -u+x -print0 2>/dev/null \
+      | xargs -0 -I{} sh -c 'codesign -dv "{}" 2>&1 | head -n 4; echo' >&2 || true
     exit 1
-  }
+  fi
 fi
 
 # The backend must run with a PATH that contains no developer toolchain: the
@@ -76,8 +100,19 @@ fi
 echo "Running the bundled backend without the developer toolchain on PATH..."
 SAVED_PATH="$PATH"
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin"
-"$BACKEND" --help >/dev/null
-"$BACKEND" runtime-status --json > "$WORK/runtime-status.json"
+if ! "$BACKEND" --help > "$WORK/backend-help.txt" 2>&1; then
+  echo "error: bundled backend --help failed" >&2
+  cat "$WORK/backend-help.txt" >&2
+  export PATH="$SAVED_PATH"
+  exit 1
+fi
+if ! "$BACKEND" runtime-status --json > "$WORK/runtime-status.json" 2> "$WORK/runtime-status.err"; then
+  echo "error: bundled backend runtime-status failed" >&2
+  echo "--- stdout ---" >&2; cat "$WORK/runtime-status.json" >&2
+  echo "--- stderr ---" >&2; cat "$WORK/runtime-status.err" >&2
+  export PATH="$SAVED_PATH"
+  exit 1
+fi
 export PATH="$SAVED_PATH"
 
 python3 - "$WORK/runtime-status.json" <<'PY'
