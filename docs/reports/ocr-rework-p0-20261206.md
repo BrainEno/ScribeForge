@@ -285,7 +285,7 @@ fold: '目录 ' == '目录'  ✓  |  'New York' != 'NewYork'  ✓
 |---|---|
 | 真实 page-17 解析（Windows 环境复跑） | **未执行**（无 `D:\` 环境） |
 | 11 项验收（真实模型 / replay / 迁移 / 并发…） | **未执行** |
-| `SQLite database is locked` 并发复现与测试 | **未执行**（需 Windows Py3.14 环境；本环境单进程测试通过**不能**证明该问题消失） |
+| `SQLite database is locked` 并发复现与测试 | **本地未执行；改由 GitHub Actions `windows-latest` / Python 3.14.4 验证**：基线该 job 失败，本轮 busy timeout + 混合读写并发测试后连续三次 pass（40m56s / 29m07s / 35m57s）。**runner 通过 ≠ 用户本机通过**，仍属外部近似环境 |
 | CER/WER 六页语料 | **未执行** |
 
 **说明**：本轮的 fixture 解析是**真实 JSON 离线解析**（数据来自真实 Windows run），不是本机 GPU 推理；P0-3/P0-4 的几何与变体用例是**合成测试**（基于真实 fixture 行文本构造 secondary 变体）。
