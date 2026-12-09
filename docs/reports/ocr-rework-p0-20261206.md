@@ -2,7 +2,7 @@
 
 - **分支**：`arena/fa3b6083-scribeforge`（PR #294，保持开放，等待独立验收）
 - **基线**：`714beba`（PR #294 head）
-- **本轮最终 commit**：`e29619d`
+- **本轮最终 commit**：`bb3a2f3`（`e29619d` 主实现 + `080dc08` 报告 + `bb3a2f3` 锁超时）
 - **PR #295 head**（选择性吸收参照）：`0a875ac`
 - **报告日期**：2026-12-06
 - **改动规模**：26 个文件，+2309 / −259 行
@@ -221,10 +221,17 @@ fold: '目录 ' == '目录'  ✓  |  'New York' != 'NewYork'  ✓
 | Ruff check | `ruff check .` | **All checks passed** |
 | Ruff format | `ruff format --check .` | **348 files already formatted** |
 | mypy | `mypy src` | **Success: no issues found in 127 source files** |
-| CI | `gh pr checks 294` | 10 jobs 已触发（core / Python 3.14 ubuntu+windows / flutter×3 / package×2 / smoke×2），**报告写作时 pending**，以 PR 页面最终状态为准 |
+| CI | `gh pr checks 294`（run `48359023819`，commit `080dc08`） | **8 pass / 1 fail / 2 pending**：`core`、`Python 3.14 ubuntu`、`flutter-desktop`、`flutter-desktop-windows`、`package`、`smoke`×2 全过；**唯一失败 = `Python 3.14.4 core compatibility (windows-latest)`**（见 §8.1） |
+
+**Windows 失败任务定位（run `48359023819`，job `148500103131`）**：
+- 失败测试 = `tests.test_gpu_memory_scheduling::test_memory_budget_caps_effective_concurrency`，`AssertionError: assert 4 == 6`（第三段 18GiB 宽预算 barrier 场景只完成 4 页）
+- **该测试本轮未被改动**（`git diff 714beba..e29619d` 不含 `test_gpu_memory_scheduling.py` / 调度代码），本地 Linux 连跑 3 次全过
+- 历史波动：同分支 `e63217c` 曾在 `core` 失败、`08788d6`/`99d57c4` 成功、**基线 `714beba` 也在同一 Windows job 失败**（失败的是另一个测试，见 §8.1）
+- **结论**：barrier 时序类 flaky，非本轮引入；**不以单次重跑通过证明其消失**
 
 **测试文件变更**（26 files 中的测试部分）：
 - 新增 `tests/test_mineru_page17_fixture.py`（7 tests：结构 3 + round-trip 1 + crop/MFR 非 list 3）
+- 新增 `tests/test_page_writer_locks.py::test_concurrent_readers_and_writers_wait_instead_of_failing_locked`（混合读写风暴）
 - 新增 `tests/fixtures/mineru-4.0.12-page-000017.json`
 - `test_mineru_content_parsing.py`：7 个测试更新到 P0-1 新契约（诊断替代抛错、子块展开、caption 独立 block）
 - `test_alignment_granularity.py`：+4 正负向测试（14 total）
@@ -244,6 +251,28 @@ fold: '目录 ' == '目录'  ✓  |  'New York' != 'NewYork'  ✓
 日志：/tmp/pytest_full.log（EXIT=0，0 FAILED）
 分支：arena/fa3b6083-scribeforge @ e29619d
 ```
+
+### 8.1 Windows Py3.14 `SQLite database is locked`（issue #265）排查
+
+**失败机制（从代码与 CI annotation 分析）**：
+
+1. `SQLiteStore._connection()` 原先调用 `sqlite3.connect(path)`，**CPython 默认 `timeout=5.0` 秒**（busy timeout）。
+2. `tests/test_page_writer_locks.py::test_many_threads_can_start_and_complete_distinct_page_jobs` 让 **12 个线程 × 3 个 stage** 背靠背执行 `ensure_job`/`start_job`/`complete_job`（每次都是写事务）。
+3. Windows 文件锁语义更严格 + CI runner 负载高时，竞争线程等待超过 5 秒 → SQLite 返回 `SQLITE_BUSY` → Python 抛 `OperationalError('database is locked')`。
+4. **基线 `714beba` 的同一 Windows job 正是失败在这个测试**（annotation 原文：`OperationalError('database is locked')`，`tests\test_page_writer_locks.py:155`）——**该问题在本轮之前就存在，不是 P0 改动引入的**。
+
+**本轮处理**：
+
+| 动作 | 说明 |
+|---|---|
+| `SQLiteStore.BUSY_TIMEOUT_SECONDS = 30.0` | 两处 `sqlite3.connect(..., timeout=30)`；**只延长等待，不改任何写入内容**；真正卡死的写者仍会在 30s 后报同样错误（不掩盖死锁） |
+| 新增 `test_concurrent_readers_and_writers_wait_instead_of_failing_locked` | 10 写线程 + 4 读线程混合风暴，断言 `errors == []`，钉住"等待而非立刻 locked"的行为 |
+| 既有 12 线程写风暴测试保留 | 写-only 场景继续覆盖 |
+
+**诚实边界**：
+- 本轮 Windows CI 的失败**换成了** `test_gpu_memory_scheduling`（barrier flaky），`test_page_writer_locks` 在本轮 run 中**未失败**——但**单次未失败 ≠ 问题消失**（#265 历史上就是"首跑 fail、重跑 pass"）。
+- 30s 超时是否足以覆盖 Windows runner 的最坏竞争，**须由后续 Windows CI 多次运行验证**；本环境（Linux、单机）无法复现原始失败。
+- **未执行**：Windows 上的多进程（非多线程）并发写、杀进程中断写、防病毒软件占用句柄等更极端场景。
 
 ### Windows（**未执行**）
 
@@ -276,5 +305,6 @@ fold: '目录 ' == '目录'  ✓  |  'New York' != 'NewYork'  ✓
 - **P0-2**：raw JSON + SHA-256 + parser version 全链路 worker→adapter→SQLite→overview 可读，round-trip 字节一致，1MB 降级与 append-only 有回归测试。
 - **P0-3**：Stage 1 吸收加跨侧几何约束，任务反例不合并，正向段落↔视觉行仍协调；未降阈值。
 - **P0-4**：找到并修复「匹配组不进最终文本」真因（行首尾空白导致 `engines_disagree`），trailing_space 变体从 0/19 → 19/19 accepted，真差异仍拒绝；未放宽接受门槛。
-- **门禁**：全量 pytest EXIT=0、ruff/format/mypy 全过、CI 10 jobs 已触发。
+- **门禁**：全量 pytest EXIT=0、ruff/format/mypy 全过；CI 8 pass / 1 fail（Windows `test_gpu_memory_scheduling` barrier flaky，非本轮改动）/ 2 pending（写作时）。
+- **issue #265**：锁定失败机制已定位并缓解（busy timeout 5s→30s + 混合并发测试），基线同样失败证明非本轮引入；**不宣称已消失**。
 - **PR #294 保持开放**，等待独立验收；未合并 #294/#295，未新建第三个 PR。
