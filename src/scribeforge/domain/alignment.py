@@ -1046,12 +1046,18 @@ def _box_overlaps_envelope(line: OCRLine, envelope: BoundingBox) -> bool:
 
     if line.bbox_missing:
         return False
-    x_overlap = _overlap_ratio(
-        line.box.x, line.box.x + line.box.width, envelope.x, envelope.x + envelope.width
-    ) > 0.0
-    y_overlap = _overlap_ratio(
-        line.box.y, line.box.y + line.box.height, envelope.y, envelope.y + envelope.height
-    ) > 0.0
+    x_overlap = (
+        _overlap_ratio(
+            line.box.x, line.box.x + line.box.width, envelope.x, envelope.x + envelope.width
+        )
+        > 0.0
+    )
+    y_overlap = (
+        _overlap_ratio(
+            line.box.y, line.box.y + line.box.height, envelope.y, envelope.y + envelope.height
+        )
+        > 0.0
+    )
     return x_overlap and y_overlap
 
 
@@ -1137,9 +1143,7 @@ def _reconcile_leftovers(
                     new_primary_indexes = tuple(sorted([*primary_indexes, candidate]))
                     new_sim = similarity_for_comparison(
                         assemble_group_text(primary.lines[i].text for i in new_primary_indexes),
-                        assemble_group_text(
-                            secondary.lines[j].text for j in secondary_indexes
-                        ),
+                        assemble_group_text(secondary.lines[j].text for j in secondary_indexes),
                     )
                     if new_sim > pair.text_similarity:
                         result[pair_index] = _rebuilt_pair(
@@ -1165,9 +1169,7 @@ def _reconcile_leftovers(
                     new_secondary_indexes = tuple(sorted([*secondary_indexes, candidate]))
                     new_sim = similarity_for_comparison(
                         assemble_group_text(primary.lines[i].text for i in primary_indexes),
-                        assemble_group_text(
-                            secondary.lines[j].text for j in new_secondary_indexes
-                        ),
+                        assemble_group_text(secondary.lines[j].text for j in new_secondary_indexes),
                     )
                     if new_sim > pair.text_similarity:
                         result[pair_index] = _rebuilt_pair(
@@ -1175,7 +1177,9 @@ def _reconcile_leftovers(
                         )
                         matched_secondary.add(candidate)
                         secondary_indexes = list(new_secondary_indexes)
-                        secondary_env = _union_boxes([secondary.lines[j] for j in secondary_indexes])
+                        secondary_env = _union_boxes(
+                            [secondary.lines[j] for j in secondary_indexes]
+                        )
                         pair = result[pair_index]
                         grown = True
                         changed = True

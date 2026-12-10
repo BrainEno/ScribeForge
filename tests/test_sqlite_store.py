@@ -384,16 +384,11 @@ def test_sqlite_v20_to_v21_migration_adds_raw_evidence_and_parse_failures(
     with sqlite3.connect(path) as connection:
         version = connection.execute("PRAGMA user_version").fetchone()[0]
         assert version == 21
-        columns = {
-            str(row[1])
-            for row in connection.execute("PRAGMA table_info(engine_runs)")
-        }
+        columns = {str(row[1]) for row in connection.execute("PRAGMA table_info(engine_runs)")}
         assert "raw_evidence_json" in columns
         tables = {
             str(row[0])
-            for row in connection.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'"
-            )
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
         assert "ocr_parse_failures" in tables
 
@@ -439,7 +434,7 @@ def test_ocr_parse_failure_persists_in_sqlite(tmp_path: Path) -> None:
                 "scribeforge-mineru-worker/3",
                 "abc123def456",
                 5629,
-                '[]',
+                "[]",
                 None,
             ),
         )

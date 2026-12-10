@@ -143,8 +143,10 @@ _TEXTUAL_CONTENT_TYPES = frozenset(
 #: range) rather than merged into the parent block's inline text.  Inline span
 #: types (``text``, ``hyperlink``, …) stay merged; only genuine block-level
 #: types such as ``table_caption`` get their own region.
-_TEXTUAL_BLOCK_TYPES = _TEXTUAL_CONTENT_TYPES - _TEXT_INLINE_TYPES - frozenset(
-    {"list", "index", "paragraph", "text_block", "algorithm_body"}
+_TEXTUAL_BLOCK_TYPES = (
+    _TEXTUAL_CONTENT_TYPES
+    - _TEXT_INLINE_TYPES
+    - frozenset({"list", "index", "paragraph", "text_block", "algorithm_body"})
 )
 
 
@@ -616,7 +618,9 @@ def _block_entry(
     and must not be interpreted as valid geometry by downstream consumers.
     """
 
-    entry = block_document(label, box if box is not None else [0.0, 0.0, 0.0, 0.0], line_start, line_end)
+    entry = block_document(
+        label, box if box is not None else [0.0, 0.0, 0.0, 0.0], line_start, line_end
+    )
     if bbox_missing:
         entry["bbox_missing"] = True
     #: ``source_type`` keeps the engine's original label (e.g. ``paragraph_title``,
