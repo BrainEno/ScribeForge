@@ -32,11 +32,17 @@ from types import MappingProxyType
 __all__ = [
     "VARIANT_GROUPS",
     "fold_chars",
+    "fold_for_alignment",
     "fold_for_comparison",
     "is_variant_only_difference",
     "similarity_for_comparison",
     "variant_groups_in",
 ]
+
+# Characters that only ever separate *lines*: OCR engines emit them where they
+# chose to break a paragraph, and neither engine's choice is content the page
+# prints. Word spaces are deliberately not in this set -- see fold_for_alignment.
+_LINE_BREAK_CHARACTERS = frozenset("\n\r\v\f\u2028\u2029\ufeff")
 
 # Each group lists characters that are orthographically interchangeable for the
 # purposes of comparison. The first character is the canonical form; the rest fold
@@ -649,14 +655,17 @@ _PUNCTUATION_FOLD = {
 def fold_for_comparison(text: str) -> str:
     """Fold glyph variants and punctuation width into a comparison key.
 
-    Whitespace is deliberately preserved.  Deleting it made ``New York`` and
-    ``NewYork`` look like a glyph-variant agreement and could silently export the
-    wrong one.  Source-derived line assembly handles legitimate OCR line breaks
-    *before* this function; orthographic folding must not hide a real spacing
-    difference that remains.  Never use this key as reader-visible text.
+    Interior whitespace is content: deleting it made ``New York`` and
+    ``NewYork`` look like a glyph-variant agreement and could silently export
+    the wrong one, so it is preserved.  Leading and trailing whitespace is
+    different in kind -- it records where an engine chose to end its line, not
+    anything the page printed there -- so it is stripped before folding.  A
+    trailing space must not turn ``engines_agree`` into ``engines_disagree``
+    and push a perfectly matched pair into human review.  Never use this key
+    as reader-visible text.
     """
 
-    folded = fold_chars(text)
+    folded = fold_chars(text.strip())
     folded = "".join(_PUNCTUATION_FOLD.get(character, character) for character in folded)
     # Case folding matters for the Latin fragments old Chinese books are full of
     # ("IBM", "V."), where engines freely differ on case.
@@ -683,13 +692,30 @@ def variant_groups_in(texts: Iterable[str]) -> Mapping[str, tuple[str, ...]]:
     )
 
 
+def fold_for_alignment(text: str) -> str:
+    """Fold a string into the key used to *align* two engines' readings.
+
+    Identical to :func:`fold_for_comparison` except that line-break characters
+    are dropped.  They record where each engine chose to split a paragraph, not
+    anything the page prints, so a paragraph MinerU emitted as one block and
+    PaddleOCR as five visual lines folds to the same key while ``New York`` and
+    ``NewYork`` stay different.  Callers that must detect a genuine spacing
+    difference (adjudication, export) keep using ``fold_for_comparison``.
+    """
+
+    folded = fold_for_comparison(text)
+    if not any(character in _LINE_BREAK_CHARACTERS for character in folded):
+        return folded
+    return "".join(character for character in folded if character not in _LINE_BREAK_CHARACTERS)
+
+
 def similarity_for_comparison(left: str, right: str) -> float:
     """Ratio of two strings after folding, for alignment confidence."""
 
     from difflib import SequenceMatcher
 
-    folded_left = fold_for_comparison(left)
-    folded_right = fold_for_comparison(right)
+    folded_left = fold_for_alignment(left)
+    folded_right = fold_for_alignment(right)
     if not folded_left and not folded_right:
         return 1.0
     if not folded_left or not folded_right:

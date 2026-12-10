@@ -316,9 +316,15 @@ class _GroupProfile:
     text: str
     roles: frozenset[BlockType]
     internally_adjacent: bool
+    # True when any line in the group has missing bbox; the group's geometry
+    # is unreliable and must not be used for geometric matching decisions.
+    bbox_missing: bool = False
 
 
 def _internally_adjacent(lines: Sequence[OCRLine], max_gap: float) -> bool:
+    # A group with missing bbox cannot be verified as internally adjacent.
+    if any(line.bbox_missing for line in lines):
+        return False
     for first, second in pairwise(lines):
         gap = _interval_gap(
             first.box.y,
@@ -345,6 +351,7 @@ def _group_profile(
         text=assemble_group_text(line.text for line in lines),
         roles=frozenset(roles),
         internally_adjacent=_internally_adjacent(lines, max_gap),
+        bbox_missing=any(line.bbox_missing for line in lines),
     )
 
 
@@ -441,6 +448,12 @@ def _matched_profiles(
     if not _roles_allow_group(primary, secondary):
         return None
     if not primary.internally_adjacent or not secondary.internally_adjacent:
+        return None
+    # Geometry is a hard gate: when either side has missing bbox we cannot
+    # verify cross-axis distance or main-axis overlap, so the group cannot be
+    # matched.  This prevents faking geometry-based agreement from absent
+    # coordinates.
+    if primary.bbox_missing or secondary.bbox_missing:
         return None
     distance = abs(
         _box_cross_center(primary.box, direction) - _box_cross_center(secondary.box, direction)
@@ -1018,6 +1031,171 @@ def _line_alignment(
     )
 
 
+def _box_overlaps_envelope(line: OCRLine, envelope: BoundingBox) -> bool:
+    """True when ``line``'s box overlaps ``envelope`` on both X and Y axes.
+
+    This is the hard geometric gate for granularity reconciliation: a leftover
+    line is only absorbed into a matched pair when it sits inside the opposite
+    side's envelope on both axes, so text from another region (a footnote, the
+    next column) is never merged in just because it is adjacent in reading
+    order.
+
+    A line with missing bbox never overlaps any envelope: its geometry is
+    absent, not zero.
+    """
+
+    if line.bbox_missing:
+        return False
+    x_overlap = _overlap_ratio(
+        line.box.x, line.box.x + line.box.width, envelope.x, envelope.x + envelope.width
+    ) > 0.0
+    y_overlap = _overlap_ratio(
+        line.box.y, line.box.y + line.box.height, envelope.y, envelope.y + envelope.height
+    ) > 0.0
+    return x_overlap and y_overlap
+
+
+def _rebuilt_pair(
+    pair: LineAlignment,
+    primary: PageOCRResult,
+    secondary: PageOCRResult,
+    new_primary_indexes: tuple[int, ...],
+    new_secondary_indexes: tuple[int, ...],
+) -> LineAlignment:
+    """Rebuild a matched pair with new group membership, re-scoring the text."""
+
+    primary_text = assemble_group_text(primary.lines[i].text for i in new_primary_indexes)
+    secondary_text = assemble_group_text(secondary.lines[j].text for j in new_secondary_indexes)
+    new_sim = similarity_for_comparison(primary_text, secondary_text)
+    conflicts = _diff_text(primary_text, secondary_text)
+    return LineAlignment(
+        new_primary_indexes[0],
+        new_secondary_indexes[0],
+        new_sim,
+        pair.cross_axis_distance,
+        conflicts,
+        primary_line_indexes=new_primary_indexes,
+        secondary_line_indexes=new_secondary_indexes,
+    )
+
+
+def _reconcile_leftovers(
+    pairs: list[LineAlignment],
+    primary: PageOCRResult,
+    secondary: PageOCRResult,
+) -> list[LineAlignment]:
+    """Grow matched pairs by absorbing adjacent unmatched lines.
+
+    A leftover line is absorbed only when all of:
+      * the pair is not already a verified exact match (similarity 1.0 with no
+        conflicts — those are never rewritten), and
+      * the candidate line overlaps the opposite side's envelope on both axes,
+        and
+      * the assembled text becomes more similar than before.
+
+    Iterates to a fixed point so absorptions can cascade (absorbing one line
+    can widen the envelope enough to admit a neighbour).
+    """
+
+    result = list(pairs)
+    primary_to_pair: dict[int, int] = {}
+    secondary_to_pair: dict[int, int] = {}
+    matched_pairs: list[int] = []
+    matched_primary: set[int] = set()
+    matched_secondary: set[int] = set()
+
+    for pair_index, pair in enumerate(result):
+        if pair.primary_line_indexes and pair.secondary_line_indexes:
+            matched_pairs.append(pair_index)
+            for i in pair.primary_line_indexes:
+                primary_to_pair[i] = pair_index
+                matched_primary.add(i)
+            for j in pair.secondary_line_indexes:
+                secondary_to_pair[j] = pair_index
+                matched_secondary.add(j)
+
+    changed = True
+    while changed:
+        changed = False
+        for pair_index in matched_pairs:
+            pair = result[pair_index]
+            if pair.text_similarity == 1.0 and not pair.conflicts:
+                continue  # verified exact match: never rewrite
+            primary_indexes = list(pair.primary_line_indexes)
+            secondary_indexes = list(pair.secondary_line_indexes)
+            primary_env = _union_boxes([primary.lines[i] for i in primary_indexes])
+            secondary_env = _union_boxes([secondary.lines[j] for j in secondary_indexes])
+
+            grown = False
+            # Absorb an adjacent unmatched PRIMARY line before/after the pair.
+            for candidate in (primary_indexes[0] - 1, primary_indexes[-1] + 1):
+                if (
+                    0 <= candidate < len(primary.lines)
+                    and candidate not in matched_primary
+                    and _box_overlaps_envelope(primary.lines[candidate], secondary_env)
+                ):
+                    new_primary_indexes = tuple(sorted([*primary_indexes, candidate]))
+                    new_sim = similarity_for_comparison(
+                        assemble_group_text(primary.lines[i].text for i in new_primary_indexes),
+                        assemble_group_text(
+                            secondary.lines[j].text for j in secondary_indexes
+                        ),
+                    )
+                    if new_sim > pair.text_similarity:
+                        result[pair_index] = _rebuilt_pair(
+                            pair, primary, secondary, new_primary_indexes, tuple(secondary_indexes)
+                        )
+                        matched_primary.add(candidate)
+                        primary_indexes = list(new_primary_indexes)
+                        primary_env = _union_boxes([primary.lines[i] for i in primary_indexes])
+                        pair = result[pair_index]
+                        grown = True
+                        changed = True
+                        break
+            if grown:
+                continue
+
+            # Absorb an adjacent unmatched SECONDARY line before/after the pair.
+            for candidate in (secondary_indexes[0] - 1, secondary_indexes[-1] + 1):
+                if (
+                    0 <= candidate < len(secondary.lines)
+                    and candidate not in matched_secondary
+                    and _box_overlaps_envelope(secondary.lines[candidate], primary_env)
+                ):
+                    new_secondary_indexes = tuple(sorted([*secondary_indexes, candidate]))
+                    new_sim = similarity_for_comparison(
+                        assemble_group_text(primary.lines[i].text for i in primary_indexes),
+                        assemble_group_text(
+                            secondary.lines[j].text for j in new_secondary_indexes
+                        ),
+                    )
+                    if new_sim > pair.text_similarity:
+                        result[pair_index] = _rebuilt_pair(
+                            pair, primary, secondary, tuple(primary_indexes), new_secondary_indexes
+                        )
+                        matched_secondary.add(candidate)
+                        secondary_indexes = list(new_secondary_indexes)
+                        secondary_env = _union_boxes([secondary.lines[j] for j in secondary_indexes])
+                        pair = result[pair_index]
+                        grown = True
+                        changed = True
+                        break
+
+    # Drop unmatched pairs whose lines were absorbed into matched pairs.
+    kept: list[LineAlignment] = []
+    for pair in result:
+        if pair.primary_line_indexes and pair.secondary_line_indexes:
+            kept.append(pair)  # matched pairs always stay
+        elif not pair.primary_line_indexes:
+            if not all(j in matched_secondary for j in pair.secondary_line_indexes):
+                kept.append(pair)  # some secondary line still unmatched
+        else:
+            if not all(i in matched_primary for i in pair.primary_line_indexes):
+                kept.append(pair)  # some primary line still unmatched
+
+    return kept
+
+
 def align_pages(
     primary: PageOCRResult,
     secondary: PageOCRResult,
@@ -1119,6 +1297,9 @@ def align_pages(
         group if isinstance(group, LineAlignment) else _line_alignment(group, primary, secondary)
         for group in groups
     ]
+    # Granularity reconciliation: absorb leftover lines into neighbouring
+    # matched pairs when geometry overlaps and text similarity improves.
+    pairs = _reconcile_leftovers(pairs, primary, secondary)
     order = sorted(
         range(len(pairs)),
         key=lambda index: (

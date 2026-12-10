@@ -45,6 +45,30 @@ _ENGINE_LABEL_ALIASES = {
     "aside_text": "marginalia",
     "list": "text",
     "ref_text": "text",
+    # MinerU Middle JSON 2.0 block types. Without these a real MinerU title or
+    # table of contents collapses to "unknown", and chapter detection plus the
+    # furniture filter lose the structure the engine actually reported.
+    "doc_title": "title",
+    "paragraph_title": "title",
+    "index": "text",
+    "page_number": "footer",
+    "equation": "formula",
+    "inline_equation": "formula",
+    "algorithm_body": "text",
+    "image_caption": "text",
+    "table_caption": "text",
+    "chart_caption": "text",
+    "code_caption": "text",
+    "image_footnote": "footnote",
+    "table_footnote": "footnote",
+    "chart_footnote": "footnote",
+    "code_footnote": "footnote",
+    # Visual bodies report their parent's canonical label so a stray body block
+    # still lands in the right structural bucket instead of "unknown".
+    "image_body": "figure",
+    "table_body": "table",
+    "chart_body": "figure",
+    "code_body": "text",
     # Surya layout labels.
     "picture": "figure",
     "diagram": "figure",
@@ -145,6 +169,8 @@ def result_document(
     *,
     blocks: list[dict[str, Any]] | None = None,
     direction: str | None = None,
+    diagnostics: list[dict[str, Any]] | None = None,
+    raw_evidence: dict[str, Any] | None = None,
     schema_version: int = 2,
 ) -> dict[str, Any]:
     """Build the versioned JSON document a worker prints on stdout.
@@ -152,6 +178,12 @@ def result_document(
     Version 2 adds ``blocks`` (structural regions with a label and a line range)
     and ``direction`` (reading order). Version 1 remains supported by the adapter
     so an out-of-date worker degrades to "no block evidence" instead of failing.
+
+    ``diagnostics`` records content the parser could not turn into text (with
+    the raw value and its JSON path) and ``raw_evidence`` carries provenance
+    for the run: parser version, source digest, capture time and, when the page
+    failed to parse, the original middle-JSON plus the traceback. Both are
+    optional so v1/v2 workers that predate them keep working unchanged.
 
     ``direction`` is omitted unless the worker really knows it. Emitting a
     constant ``horizontal-lr`` would be read as "this engine inspected the page
@@ -175,22 +207,35 @@ def result_document(
         if direction is not None:
             document["direction"] = direction
         document["blocks"] = blocks if blocks is not None else []
+        if diagnostics is not None:
+            document["diagnostics"] = diagnostics
+        if raw_evidence is not None:
+            document["raw_evidence"] = raw_evidence
     return document
 
 
 def block_document(
     block_type: str,
-    box: list[float],
+    box: list[float] | None,
     line_start: int,
     line_end: int,
+    *,
+    bbox_missing: bool = False,
 ) -> dict[str, Any]:
-    """Build one v2 block entry covering ``lines[line_start:line_end]``."""
+    """Build one v2 block entry covering ``lines[line_start:line_end]``.
+
+    When ``bbox_missing`` is true, ``box`` is a placeholder and must not be
+    interpreted as valid geometry by downstream consumers.
+    """
 
     if line_start < 0 or line_end < line_start:
         raise ValueError("block line range must be a non-empty forward range")
-    return {
+    entry: dict[str, Any] = {
         "type": block_type,
-        "box": clamp_box(box),
+        "box": clamp_box(box) if box is not None else [0.0, 0.0, 0.0, 0.0],
         "line_start": line_start,
         "line_end": line_end,
     }
+    if bbox_missing:
+        entry["bbox_missing"] = True
+    return entry

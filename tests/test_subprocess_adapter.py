@@ -345,3 +345,112 @@ def test_worker_failure_without_stderr_is_informative(tmp_path) -> None:
     script.write_text("import sys\nsys.exit(2)\n", encoding="utf-8")
     with pytest.raises(OCREngineProcessError, match="page 374.*exit 2"):
         SubprocessOCREngine("mineru", [sys.executable, str(script)]).analyze_page("x", 373)
+
+
+def test_adapter_retains_worker_diagnostics_and_source_evidence() -> None:
+    raw = {
+        "schema_version": 2,
+        "engine": "fixture",
+        "engine_version": "4.0.12",
+        "page_index": 0,
+        "lines": [
+            {
+                "text": "目录",
+                "box": [0.1, 0.1, 0.2, 0.05],
+                "source_paths": ["pages[0].blocks[0].content[0].content"],
+                "source_type": "text",
+            }
+        ],
+        "blocks": [
+            {
+                "type": "title",
+                "box": [0.1, 0.1, 0.2, 0.05],
+                "line_start": 0,
+                "line_end": 1,
+                "source_type": "paragraph_title",
+                "source_index": 0,
+                "source_bbox": [0.1, 0.1, 0.3, 0.15],
+                "reading_order": 0,
+                "source_path": "pages[0].blocks[0]",
+            }
+        ],
+        "diagnostics": [
+            {
+                "code": "unsupported_content_type",
+                "severity": "error",
+                "path": "pages[0].blocks[1].content",
+                "raw": 7,
+            }
+        ],
+    }
+
+    result = _engine().parse_document(raw, 0)
+
+    assert result.raw_evidence == {
+        "diagnostics": raw["diagnostics"],
+        "lines": [
+            {
+                "line_index": 0,
+                "source_paths": ["pages[0].blocks[0].content[0].content"],
+                "source_type": "text",
+            }
+        ],
+        "blocks": [
+            {
+                "block_index": 0,
+                "source_type": "paragraph_title",
+                "source_index": 0,
+                "source_bbox": [0.1, 0.1, 0.3, 0.15],
+                "reading_order": 0,
+                "source_path": "pages[0].blocks[0]",
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize("value", [None, 7, {}, []])
+def test_adapter_rejects_non_string_engine_version(value) -> None:
+    raw = {
+        "schema_version": 2,
+        "engine": "fixture",
+        "engine_version": value,
+        "page_index": 0,
+        "lines": [],
+    }
+
+    with pytest.raises(TypeError, match="engine_version must be a string"):
+        _engine().parse_document(raw, 0)
+
+
+@pytest.mark.parametrize("value", [None, 7, {}, []])
+def test_adapter_rejects_non_string_line_text(value) -> None:
+    raw = {
+        "schema_version": 2,
+        "engine": "fixture",
+        "engine_version": "1.0",
+        "page_index": 0,
+        "lines": [{"text": value, "box": [0.1, 0.1, 0.5, 0.05]}],
+    }
+
+    with pytest.raises(TypeError, match="line text must be a string"):
+        _engine().parse_document(raw, 0)
+
+
+@pytest.mark.parametrize("value", [None, 7, {}, []])
+def test_adapter_rejects_non_string_token_text(value) -> None:
+    raw = {
+        "schema_version": 2,
+        "engine": "fixture",
+        "engine_version": "1.0",
+        "page_index": 0,
+        "lines": [
+            {
+                "text": "甲",
+                "box": [0.1, 0.1, 0.5, 0.05],
+                "tokens": [{"text": value, "box": [0.1, 0.1, 0.1, 0.05]}],
+            }
+        ],
+    }
+
+    with pytest.raises(TypeError, match="token text must be a string"):
+        _engine().parse_document(raw, 0)

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TypeVar
 
 from scribeforge.adapters.image_crops import materialize_review_crops
+from scribeforge.adapters.subprocess_ocr import OCREvidenceError
 from scribeforge.domain.alignment import align_pages
 from scribeforge.domain.cancellation import ProcessingCancelled, raise_if_cancelled
 from scribeforge.domain.crops import plan_review_crops
@@ -154,6 +155,32 @@ def _run_stage(
             if tracker is not None:
                 tracker.begin(key)
             try:
+                if isinstance(exc, OCREvidenceError):
+                    # Persist the structured failure evidence (original
+                    # middle-JSON digest, traceback, diagnostics) before the
+                    # job is marked failed. A storage problem here must not
+                    # replace the original parse exception -- the page fails
+                    # either way, and the operator still sees what broke.
+                    try:
+                        store.record_ocr_parse_failure(
+                            project_id=project_id,
+                            page_index=page_index,
+                            engine=exc.engine,
+                            parse_error=exc.parse_error,
+                            raw_evidence=exc.raw_evidence,
+                            diagnostics=exc.diagnostics,
+                            job_id=job_id,
+                        )
+                    except Exception as persist_exc:  # noqa: BLE001 - saving
+                        # evidence must never replace the original parse
+                        # exception: the page fails either way, and a storage
+                        # problem would otherwise hide what actually broke.
+                        if event_log is not None:
+                            event_log.emit(
+                                "evidence_persist_failed",
+                                page_index=page_index,
+                                error=str(persist_exc) or type(persist_exc).__name__,
+                            )
                 store.fail_job(job_id, str(exc).strip() or type(exc).__name__)
             finally:
                 if tracker is not None:
