@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
-from typing import Protocol
+from typing import Any, Protocol
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,6 +92,9 @@ class OCRLine:
     # explicitly reported that no token entries were available for this line.
     tokens: tuple[OCRToken, ...] | None = None
     confidence: float | None = None
+    # True when the engine did not provide a bbox and the stored box is a
+    # placeholder. Downstream geometry logic must not trust the box value.
+    bbox_missing: bool = False
 
     def __post_init__(self) -> None:
         if self.confidence is not None and not 0.0 <= self.confidence <= 1.0:
@@ -124,6 +127,9 @@ class OCRBlock:
     box: BoundingBox
     line_start: int = 0
     line_end: int = 0
+    # True when the engine did not provide a bbox and the stored box is a
+    # placeholder. Downstream geometry logic must not trust the box value.
+    bbox_missing: bool = False
 
     def __post_init__(self) -> None:
         if self.line_start < 0:
@@ -149,6 +155,13 @@ class PageOCRResult:
     # otherwise a v1 worker (which cannot report one) looks like an engine that
     # examined the page and pronounced it horizontal.
     direction_declared: bool = False
+    # Optional worker-side evidence that does not change canonical OCR
+    # semantics: structured diagnostics, original engine labels/bboxes/source
+    # paths/reading order, and raw unsupported content. ``None`` means the
+    # worker supplied none (v1 workers, or engines with nothing to report).
+    # Keeping it out of lines/blocks is deliberate -- one structure must not
+    # carry three different meanings.
+    raw_evidence: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         if self.page_index < 0:
