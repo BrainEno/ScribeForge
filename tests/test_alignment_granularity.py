@@ -346,6 +346,7 @@ def test_vertical_page_leftover_across_columns_is_not_absorbed() -> None:
         for pair in align_pages(primary, secondary).pairs
     ), "a line from the next column must stay unmatched"
 
+
 def test_line_break_fold_does_not_leak_into_adjudication_keys() -> None:
     """Adjudication still sees a real spacing difference as a difference."""
 
