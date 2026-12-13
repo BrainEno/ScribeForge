@@ -181,3 +181,21 @@ def test_real_disagreement_still_requires_review() -> None:
 
     assert decision.selected_text is None
     assert decision.rationale == "engines_disagree"
+
+
+def test_fold_for_comparison_ignores_line_edge_whitespace_only() -> None:
+    """OCR line splitting leaves edge spaces; they are not content differences.
+
+    Regression for the P0-4 trace: a trailing-space-only variant of every real
+    page-17 line scored similarity >= 0.95 yet was voted ``engines_disagree``
+    and never reached the final text, because the comparison key treated the
+    line-breaking artefact as a glyph difference.  Inner spacing must still
+    distinguish words.
+    """
+
+    assert fold_for_comparison("目录 ") == fold_for_comparison("目录")
+    assert fold_for_comparison(" 目录") == fold_for_comparison("目录")
+    assert fold_for_comparison("\n目录\t") == fold_for_comparison("目录")
+    # Word-internals stay distinct: stripping must not collapse real spacing.
+    assert fold_for_comparison("New York") != fold_for_comparison("NewYork")
+    assert fold_for_comparison("新冊") != fold_for_comparison("新 冊")

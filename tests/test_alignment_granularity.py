@@ -345,3 +345,14 @@ def test_vertical_page_leftover_across_columns_is_not_absorbed() -> None:
         pair.secondary_line_indexes == (4,) and not pair.primary_line_indexes
         for pair in align_pages(primary, secondary).pairs
     ), "a line from the next column must stay unmatched"
+
+
+def test_line_break_fold_does_not_leak_into_adjudication_keys() -> None:
+    """Adjudication still sees a real spacing difference as a difference."""
+
+    from scribeforge.domain.normalize import is_variant_only_difference
+
+    assert not is_variant_only_difference("New York", "NewYork")
+    # But a pure line-break difference is reported as variant-only there too,
+    # because no reader-visible character differs.
+    assert fold_for_comparison("新\n冊") != fold_for_comparison("新冊")
