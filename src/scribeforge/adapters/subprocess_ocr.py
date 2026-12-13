@@ -314,6 +314,11 @@ class SubprocessOCREngine:
 
     @staticmethod
     def _box(values: Any) -> BoundingBox:
+        if values is None:
+            # Placeholder geometry for missing bbox; bbox_missing flag carries
+            # the real signal.  Zero box is a safe placeholder that passes
+            # BoundingBox validation.
+            return BoundingBox(0.0, 0.0, 0.0, 0.0)
         if not isinstance(values, list) or len(values) != 4:
             raise ValueError("OCR worker box must contain x, y, width, height")
         return BoundingBox(*(float(value) for value in values))
@@ -341,6 +346,7 @@ class SubprocessOCREngine:
                     box=SubprocessOCREngine._box(item.get("box")),
                     line_start=raw_start,
                     line_end=raw_end,
+                    bbox_missing=bool(item.get("bbox_missing", False)),
                 )
             )
         return tuple(blocks)
@@ -381,9 +387,10 @@ class SubprocessOCREngine:
             raise TypeError("OCR worker line text must be a string")
         return OCRLine(
             text=line_text,
-            box=cls._box(raw["box"]),
+            box=cls._box(raw.get("box")),
             tokens=tokens,
             confidence=None if raw_confidence is None else float(raw_confidence),
+            bbox_missing=bool(raw.get("bbox_missing", False)),
         )
 
 

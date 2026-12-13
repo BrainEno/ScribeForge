@@ -92,6 +92,9 @@ class OCRLine:
     # explicitly reported that no token entries were available for this line.
     tokens: tuple[OCRToken, ...] | None = None
     confidence: float | None = None
+    # True when the engine did not provide a bbox and the stored box is a
+    # placeholder. Downstream geometry logic must not trust the box value.
+    bbox_missing: bool = False
 
     def __post_init__(self) -> None:
         if self.confidence is not None and not 0.0 <= self.confidence <= 1.0:
@@ -124,6 +127,9 @@ class OCRBlock:
     box: BoundingBox
     line_start: int = 0
     line_end: int = 0
+    # True when the engine did not provide a bbox and the stored box is a
+    # placeholder. Downstream geometry logic must not trust the box value.
+    bbox_missing: bool = False
 
     def __post_init__(self) -> None:
         if self.line_start < 0:

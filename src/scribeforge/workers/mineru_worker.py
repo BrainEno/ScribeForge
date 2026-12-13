@@ -138,6 +138,17 @@ _TEXTUAL_CONTENT_TYPES = frozenset(
     }
 )
 
+#: Textual block types that, when they appear as items inside another block's
+#: ``content`` list, are emitted as their own child block (with a separate line
+#: range) rather than merged into the parent block's inline text.  Inline span
+#: types (``text``, ``hyperlink``, …) stay merged; only genuine block-level
+#: types such as ``table_caption`` get their own region.
+_TEXTUAL_BLOCK_TYPES = (
+    _TEXTUAL_CONTENT_TYPES
+    - _TEXT_INLINE_TYPES
+    - frozenset({"list", "index", "paragraph", "text_block", "algorithm_body"})
+)
+
 
 def build_command(image: str, output_dir: Path) -> list[str]:
     return [
@@ -153,18 +164,20 @@ def build_command(image: str, output_dir: Path) -> list[str]:
     ]
 
 
-def _box(raw: Any) -> list[float]:
+def _box(raw: Any) -> list[float] | None:
     """Clamp a normalized MinerU block bbox into a constructible page box.
 
-    MinerU emits block boxes in normalized page coordinates, but a block flush
-    against the trim (or a page whose margins the scanner cropped) can come back
-    slightly outside 0..1. Clamping keeps that evidence usable instead of
-    failing the page on an otherwise valid detection.
+    Returns ``None`` when the bbox is missing or malformed so callers can
+    distinguish real geometry from absent geometry instead of faking zero
+    coordinates.  A valid bbox is clamped into 0..1 as before.
     """
 
     if not isinstance(raw, list) or len(raw) != 4:
-        raise ValueError("MinerU block is missing a normalized bbox")
-    x1, y1, x2, y2 = (min(max(float(value), 0.0), 1.0) for value in raw)
+        return None
+    try:
+        x1, y1, x2, y2 = (min(max(float(value), 0.0), 1.0) for value in raw)
+    except (TypeError, ValueError):
+        return None
     return [x1, y1, max(x2 - x1, 0.0), max(y2 - y1, 0.0)]
 
 
@@ -183,12 +196,14 @@ def _page_blocks(raw: Any) -> list[Any]:
     return blocks
 
 
-def _item_box(item: dict[str, Any], fallback: list[float]) -> list[float]:
+def _item_box(item: dict[str, Any], fallback: list[float]) -> list[float] | None:
     """Prefer a content item's own bbox, else fall back to the block bbox.
 
     MinerU 4 reports a paragraph bbox for the block; some tiers also attach a
     bbox to each content item. Using the item bbox when it exists gives real
     line-level geometry, which alignment and review crops depend on.
+
+    Returns ``None`` when the item's bbox is malformed and no fallback exists.
     """
 
     raw = item.get("bbox")
@@ -277,7 +292,12 @@ def _is_child_block(item: Any, *, parent_type: Any) -> bool:
     source_index = item.get("index")
     if isinstance(source_index, int) and not isinstance(source_index, bool):
         return True
-    return item_type in _CONTAINER_BLOCK_TYPES
+    if item_type in _CONTAINER_BLOCK_TYPES:
+        return True
+    # Genuine block-level types (e.g. table_caption, footnote, caption) used as
+    # content items are child blocks with their own region; inline span types
+    # (text, hyperlink, …) stay merged into the parent block's text.
+    return item_type in _TEXTUAL_BLOCK_TYPES
 
 
 def _collect_spans(
@@ -297,13 +317,13 @@ def _collect_spans(
 
     if value is None:
         _diagnostic(
-            "null_content",
+            "null_item",
             severity="warning",
             path=path,
             block_index=block_index,
             block_type=block_type,
             value=None,
-            message="MinerU inline content is null",
+            message="MinerU inline content item is null",
             out=out,
         )
         return "", []
@@ -339,82 +359,67 @@ def _collect_spans(
             return "", []
         if isinstance(kind, str) and kind in _VISUAL_CONTENT_TYPES:
             # Media payload (image path, table HTML, chart markup): recognised,
-            # deliberately not text. Captions arrive as their own child blocks.
-            return "", []
-        if (
-            isinstance(kind, str)
-            and kind not in _TEXT_INLINE_TYPES
-            and kind not in _TEXTUAL_CONTENT_TYPES
-        ):
+            # deferred to the block-level caption/footnote child, never injected
+            # into reader-visible text.
+            return "", [path]
+        if isinstance(kind, str) and kind in _TEXT_INLINE_TYPES:
+            if "content" in value:
+                return _collect_spans(
+                    value["content"],
+                    path=f"{path}.content",
+                    block_index=block_index,
+                    block_type=block_type,
+                    out=out,
+                )
+            for key in ("text", "latex"):
+                candidate = value.get(key)
+                if isinstance(candidate, str):
+                    return candidate, [f"{path}.{key}"]
             _diagnostic(
-                "unknown_item_type",
+                "unsupported_dict",
                 severity="error",
                 path=path,
                 block_index=block_index,
                 block_type=block_type,
                 value=value,
-                message="MinerU item type has no supported text extractor",
+                message="MinerU inline object has no recognized text field",
                 out=out,
             )
             return "", []
-        if "content" in value:
-            return _collect_spans(
-                value["content"],
-                path=f"{path}.content",
+        if kind is None:
+            # A dict with no type cannot be classified as a span or block.
+            _diagnostic(
+                "unsupported_dict",
+                severity="error",
+                path=path,
                 block_index=block_index,
                 block_type=block_type,
+                value=value,
+                message="MinerU inline object has no recognized type",
                 out=out,
             )
-        for key in ("text", "latex"):
-            candidate = value.get(key)
-            if isinstance(candidate, str):
-                return candidate, [f"{path}.{key}"]
-        for field in _STRING_LIST_FIELDS:
-            items = value.get(field)
-            if items is None:
-                continue
-            if not isinstance(items, list):
-                _diagnostic(
-                    "unsupported_content_type",
-                    severity="error",
-                    path=f"{path}.{field}",
-                    block_index=block_index,
-                    block_type=block_type,
-                    value=items,
-                    message=f"MinerU {field} must be a list",
-                    out=out,
-                )
-                return "", []
-            parts = []
-            paths = []
-            for index, item in enumerate(items):
-                if not isinstance(item, str):
-                    _diagnostic(
-                        "unsupported_item_type",
-                        severity="error",
-                        path=f"{path}.{field}[{index}]",
-                        block_index=block_index,
-                        block_type=block_type,
-                        value=item,
-                        message=f"MinerU {field} entries must be strings",
-                        out=out,
-                    )
-                    continue
-                parts.append(item)
-                paths.append(f"{path}.{field}[{index}]")
-            return "".join(parts), paths
-        if any(value.get(field) is not None for field in _NON_TEXT_STRING_FIELDS):
-            # Recognised markup/media field; presence alone is enough to accept
-            # the node, but the value stays out of the text layer.
             return "", []
+        # Unknown dict under inline content: keep it diagnosable, do not coerce.
         _diagnostic(
-            "unsupported_dict",
+            "unknown_item_type",
             severity="error",
             path=path,
             block_index=block_index,
             block_type=block_type,
             value=value,
-            message="MinerU object has no recognized text field",
+            message="MinerU item type has no supported text extractor",
+            out=out,
+        )
+        return "", []
+    if isinstance(value, (int, float, bool)):
+        _diagnostic(
+            "unsupported_content_type",
+            severity="error",
+            path=path,
+            block_index=block_index,
+            block_type=block_type,
+            value=value,
+            message="MinerU content must be a string, list, object, or null",
             out=out,
         )
         return "", []
@@ -431,80 +436,6 @@ def _collect_spans(
     return "", []
 
 
-def _append_line(
-    text: str,
-    *,
-    box: list[float],
-    path: str,
-    source_paths: list[str],
-    lines: list[dict[str, Any]],
-    source_type: str | None = None,
-    source_bbox: Any = None,
-    score: Any = None,
-) -> None:
-    entry: dict[str, Any] = {
-        "text": text,
-        "box": box,
-        # MinerU middle-JSON supplies line/item boxes and scores, but no native
-        # token geometry. Do not mislabel a line box as a token.
-        "tokens": None,
-        "reading_order": len(lines),
-        "source_path": source_paths[0] if source_paths else path,
-        "source_paths": source_paths or [path],
-    }
-    if source_type is not None:
-        entry["source_type"] = source_type
-    if isinstance(source_bbox, list):
-        entry["source_bbox"] = source_bbox
-    if isinstance(score, (int, float)) and not isinstance(score, bool):
-        entry["confidence"] = min(max(float(score), 0.0), 1.0)
-    lines.append(entry)
-
-
-def _emit_block(
-    block: dict[str, Any],
-    *,
-    path: str,
-    label: str,
-    box: list[float],
-    line_start: int,
-    line_end: int,
-    reading_order: int,
-    parent_path: str | None,
-    preserve_raw: bool,
-    blocks: list[dict[str, Any]],
-    is_container: bool = False,
-) -> None:
-    """Append one reported block with its provenance fields.
-
-    The canonical ``type``/``box``/``line_start``/``line_end`` tuple is what the
-    contract carries; the ``source_*``/``parent_path``/``reading_order`` extras
-    travel beside it as evidence so nested structure survives without widening
-    the block contract itself. Empty ranges (container parents, failed
-    content) are legal here: the adapter keeps them as evidence and drops them
-    from the canonical OCR block list, whose table forbids empty ranges.
-    """
-
-    entry = block_document(label, box, line_start, line_end)
-    source_type = block.get("type")
-    if isinstance(source_type, str):
-        entry["source_type"] = source_type
-    source_index = block.get("index")
-    if isinstance(source_index, int) and not isinstance(source_index, bool):
-        entry["source_index"] = source_index
-    if isinstance(block.get("bbox"), list):
-        entry["source_bbox"] = block["bbox"]
-    entry["reading_order"] = reading_order
-    entry["source_path"] = path
-    if parent_path is not None:
-        entry["parent_path"] = parent_path
-    if is_container:
-        entry["is_container"] = True
-    if preserve_raw and "content" in block:
-        entry["raw_content"] = _json_safe(block["content"])
-    blocks.append(entry)
-
-
 def _extract_span_item(
     item: Any,
     *,
@@ -516,151 +447,229 @@ def _extract_span_item(
     lines: list[dict[str, Any]],
     diagnostics: list[dict[str, Any]],
 ) -> None:
-    """Extract one inline position into at most one line, diagnosing the rest."""
+    """Extract one logical line/item from inline content, recursively joining spans."""
 
-    diagnostic_start = len(diagnostics)
     if item is None:
-        _diagnostic(
-            "null_item",
-            severity="warning",
-            path=path,
-            block_index=block_index,
-            block_type=block_type,
-            value=None,
-            message="MinerU content item is null",
-            out=diagnostics,
+        diagnostics.append(
+            {
+                "code": "null_item",
+                "severity": "warning",
+                "path": path,
+                "block_index": block_index,
+                "block_type": block_type,
+                "value_type": "null",
+                "raw": None,
+                "message": "MinerU content item is null",
+            }
         )
         return
+    item_bbox_missing = False
     if isinstance(item, str):
-        if item:
-            _append_line(
-                item,
-                box=fallback_box,
-                path=path,
-                source_paths=[path],
-                lines=lines,
-                source_type=source_type,
-            )
-        else:
-            _diagnostic(
-                "empty_text",
-                severity="info",
-                path=path,
-                block_index=block_index,
-                block_type=block_type,
-                value=item,
-                message="MinerU text item contains no visible characters",
-                out=diagnostics,
-            )
-        return
-    if isinstance(item, list):
-        text, paths = _collect_spans(
+        text = item
+        source_paths = [path]
+        source_type_resolved = None
+        source_bbox = None
+        score = None
+        box = fallback_box
+    elif isinstance(item, list):
+        text, source_paths = _collect_spans(
             item,
             path=path,
             block_index=block_index,
             block_type=block_type,
             out=diagnostics,
         )
-        if text:
-            _append_line(
-                text,
-                box=fallback_box,
-                path=path,
-                source_paths=paths,
-                lines=lines,
-                source_type=source_type,
-            )
-        elif len(diagnostics) == diagnostic_start:
-            _diagnostic(
-                "empty_text",
-                severity="info",
-                path=path,
-                block_index=block_index,
-                block_type=block_type,
-                value=item,
-                message="MinerU text item contains no visible characters",
-                out=diagnostics,
-            )
-        return
-    if isinstance(item, dict):
-        item_type = item.get("type")
-        if item_type is not None and not isinstance(item_type, str):
-            _diagnostic(
-                "unsupported_item_type",
-                severity="error",
-                path=path,
-                block_index=block_index,
-                block_type=block_type,
-                value=item,
-                message="MinerU item type must be a string when present",
-                out=diagnostics,
+        source_type_resolved = None
+        source_bbox = None
+        score = None
+        box = fallback_box
+    elif isinstance(item, dict):
+        source_type_resolved = item.get("type")
+        if source_type_resolved is not None and not isinstance(source_type_resolved, str):
+            diagnostics.append(
+                {
+                    "code": "unsupported_item_type",
+                    "severity": "error",
+                    "path": path,
+                    "block_index": block_index,
+                    "block_type": block_type,
+                    "value_type": "object",
+                    "raw": _json_safe(item),
+                    "message": "MinerU item type must be a string when present",
+                }
             )
             return
-        if isinstance(item_type, str) and item_type not in _TEXT_INLINE_TYPES:
-            _diagnostic(
-                "unknown_item_type",
-                severity="error",
-                path=path,
-                block_index=block_index,
-                block_type=block_type,
-                value=item,
-                message="MinerU item type has no supported text extractor",
-                out=diagnostics,
-            )
+        if isinstance(source_type_resolved, str) and source_type_resolved in _VISUAL_CONTENT_TYPES:
+            # Media payload (image path, table HTML, chart markup): recognised,
+            # deferred to the block-level caption/footnote child, never emitted
+            # as a reader-visible line.
             return
+        if isinstance(source_type_resolved, str) and source_type_resolved not in _TEXT_INLINE_TYPES:
+            if source_type_resolved in _TEXTUAL_CONTENT_TYPES and source_type_resolved not in {
+                "list",
+                "index",
+                "paragraph",
+                "text_block",
+                "algorithm_body",
+            }:
+                # Textual block types (e.g. table_caption) used as inline
+                # content are extracted as text spans rather than diagnosed.
+                pass
+            else:
+                diagnostics.append(
+                    {
+                        "code": "unknown_item_type",
+                        "severity": "error",
+                        "path": path,
+                        "block_index": block_index,
+                        "block_type": block_type,
+                        "value_type": "object",
+                        "raw": _json_safe(item),
+                        "message": "MinerU item type has no supported text extractor",
+                    }
+                )
+                return
         if "content" not in item:
-            _diagnostic(
-                "missing_content",
-                severity="error",
-                path=path,
-                block_index=block_index,
-                block_type=block_type,
-                value=item,
-                message="MinerU text item has no content field",
-                out=diagnostics,
+            diagnostics.append(
+                {
+                    "code": "missing_content",
+                    "severity": "error",
+                    "path": path,
+                    "block_index": block_index,
+                    "block_type": block_type,
+                    "value_type": "object",
+                    "raw": _json_safe(item),
+                    "message": "MinerU text item has no content field",
+                }
             )
             return
-        box = _item_box(item, fallback_box)
-        text, paths = _collect_spans(
+        text, source_paths = _collect_spans(
             item["content"],
             path=f"{path}.content",
             block_index=block_index,
             block_type=block_type,
             out=diagnostics,
         )
-        if text:
-            _append_line(
-                text,
-                box=box,
-                path=f"{path}.content",
-                source_paths=paths,
-                lines=lines,
-                source_type=source_type if source_type is not None else item_type,
-                source_bbox=item.get("bbox"),
-                score=item.get("score"),
-            )
-        elif len(diagnostics) == diagnostic_start:
-            _diagnostic(
-                "empty_text",
-                severity="info",
-                path=path,
-                block_index=block_index,
-                block_type=block_type,
-                value=item,
-                message="MinerU text item contains no visible characters",
-                out=diagnostics,
-            )
+        raw_bbox = item.get("bbox")
+        source_bbox = raw_bbox if isinstance(raw_bbox, list) else None
+        item_box = _item_box(item, fallback_box)
+        item_bbox_missing = item_box is None
+        box = (
+            item_box
+            if item_box is not None
+            else (fallback_box if fallback_box is not None else [0.0, 0.0, 0.0, 0.0])
+        )
+        score = item.get("score")
+    else:
+        diagnostics.append(
+            {
+                "code": "unsupported_item_type",
+                "severity": "error",
+                "path": path,
+                "block_index": block_index,
+                "block_type": block_type,
+                "value_type": _value_type(item),
+                "raw": _json_safe(item),
+                "message": "MinerU content item must be a string, list, object, or null",
+            }
+        )
         return
-    _diagnostic(
-        "unsupported_item_type",
-        severity="error",
-        path=path,
-        block_index=block_index,
-        block_type=block_type,
-        value=item,
-        message="MinerU content item must be a string, list, object, or null",
-        out=diagnostics,
+
+    if not text:
+        return
+
+    entry: dict[str, Any] = {
+        "text": text,
+        "box": box,
+        "tokens": None,
+    }
+    if item_bbox_missing:
+        entry["bbox_missing"] = True
+    if isinstance(score, (int, float)) and not isinstance(score, bool):
+        entry["confidence"] = min(max(float(score), 0.0), 1.0)
+    if source_type_resolved is not None:
+        entry["source_type"] = source_type_resolved
+    if source_paths:
+        entry["source_path"] = source_paths[0]
+        entry["source_paths"] = source_paths
+    if source_bbox is not None:
+        entry["source_bbox"] = source_bbox
+
+    lines.append(entry)
+
+
+def _block_entry(
+    block: dict[str, Any],
+    *,
+    path: str,
+    label: str,
+    box: list[float] | None,
+    line_start: int,
+    line_end: int,
+    reading_order: int,
+    counter: list[int],
+    preserve_raw_content: bool = False,
+    parent_path: str | None = None,
+    bbox_missing: bool = False,
+) -> dict[str, Any]:
+    """Build one v2 block entry with provenance fields.
+
+    When ``bbox_missing`` is true, ``box`` is a placeholder (``[0, 0, 0, 0]``)
+    and must not be interpreted as valid geometry by downstream consumers.
+    """
+
+    entry = block_document(
+        label, box if box is not None else [0.0, 0.0, 0.0, 0.0], line_start, line_end
     )
+    if bbox_missing:
+        entry["bbox_missing"] = True
+    #: ``source_type`` keeps the engine's original label (e.g. ``paragraph_title``,
+    #: ``index``) for provenance, while ``type`` (from ``block_document``) is the
+    #: canonical label used by downstream filters.
+    entry["source_type"] = block.get("type", label) if isinstance(block, dict) else label
+    if isinstance(block, dict) and "index" in block:
+        entry["source_index"] = block["index"]
+    if isinstance(block, dict) and isinstance(block.get("bbox"), list):
+        entry["source_bbox"] = list(block["bbox"])
+    entry["reading_order"] = counter[0]
+    counter[0] += 1
+    entry["source_path"] = path
+    if parent_path is not None:
+        entry["parent_path"] = parent_path
+    if preserve_raw_content:
+        entry["preserve_raw_content"] = True
+        entry["raw_content"] = block.get("content")
+    return entry
+
+
+def _append_inline_block(
+    *,
+    path: str,
+    box: list[float] | None,
+    line_start: int,
+    lines: list[dict[str, Any]],
+    reported_blocks: list[dict[str, Any]],
+    counter: list[int],
+    bbox_missing: bool = False,
+) -> None:
+    """Report the span lines that sit between children of a container."""
+
+    if line_start >= len(lines):
+        return
+    entry = _block_entry(
+        {},
+        path=path,
+        label="text",
+        box=box,
+        line_start=line_start,
+        line_end=len(lines),
+        reading_order=counter[0],
+        counter=counter,
+        preserve_raw_content=False,
+        bbox_missing=bbox_missing,
+    )
+    entry["source_type"] = "text"
+    reported_blocks.append(entry)
 
 
 def _extract_block(
@@ -674,110 +683,248 @@ def _extract_block(
     diagnostics: list[dict[str, Any]],
     counter: list[int],
 ) -> None:
-    """Extract one MinerU block into reported blocks, lines and diagnostics.
+    """Recursively extract one MinerU block into lines, blocks, and diagnostics.
 
-    A recursive container (``list``/``index``) becomes an empty structural
-    parent plus one reported block per child, so a table of contents keeps its
-    eighteen entries as eighteen traceable regions instead of collapsing into a
-    single text block. Leaf blocks keep their line range on the parent and let
-    the children's ranges speak for the hierarchy through ``parent_path``.
+    Container blocks (``list``/``index``) keep an empty parent region and give
+    each child its own reported block with ``parent_path``/``source_path``/
+    ``reading_order``.  Leaf blocks emit their inline spans as lines.  Unknown
+    values are recorded with their raw JSON value rather than coerced with
+    ``str()`` or silently dropped.
     """
 
-    raw_bbox = block.get("bbox")
-    box = _box(raw_bbox) if isinstance(raw_bbox, list) else fallback_box
-    if box is None:
-        raise ValueError("MinerU block is missing a normalized bbox")
-
-    source_type = block.get("type")
-    label = canonical_block_label(source_type)
-    reading_order = counter[0]
-    counter[0] += 1
-    source_index = block.get("index")
-    block_index = (
-        source_index
-        if isinstance(source_index, int) and not isinstance(source_index, bool)
-        else reading_order
-    )
-    if label == "unknown":
-        _diagnostic(
-            "unknown_block_type",
-            severity="warning",
-            path=path,
-            block_index=block_index,
-            block_type=label,
-            value=source_type,
-            message="MinerU block type has no canonical structural label",
-            out=diagnostics,
+    if not isinstance(block, dict):
+        diagnostics.append(
+            {
+                "code": "unsupported_block",
+                "severity": "error",
+                "path": path,
+                "block_index": -1,
+                "block_type": "unknown",
+                "value_type": _value_type(block),
+                "raw": _json_safe(block),
+                "message": "MinerU block must be an object",
+            }
         )
-
-    def emit(
-        *, line_start: int, line_end: int, preserve_raw: bool, container: bool = False
-    ) -> None:
-        _emit_block(
-            block,
-            path=path,
-            label=label,
-            box=box,
-            line_start=line_start,
-            line_end=line_end,
-            reading_order=reading_order,
-            parent_path=parent_path,
-            preserve_raw=preserve_raw,
-            blocks=blocks,
-            is_container=container,
-        )
-
-    if "content" not in block:
-        _diagnostic(
-            "missing_content",
-            severity="error",
-            path=f"{path}.content",
-            block_index=block_index,
-            block_type=label,
-            value=None,
-            message="MinerU block has no content field",
-            out=diagnostics,
-        )
-        emit(line_start=len(lines), line_end=len(lines), preserve_raw=False)
         return
 
-    content = block["content"]
+    raw_type = block.get("type")
+    label = canonical_block_label(raw_type)
+    source_type = raw_type if isinstance(raw_type, str) else None
+    block_source_index = block.get("index", -1)
+    if isinstance(raw_type, str) and label == "unknown":
+        _diagnostic(
+            "unknown_block_type",
+            severity="error",
+            path=path,
+            block_index=block_source_index,
+            block_type="unknown",
+            value=raw_type,
+            message="MinerU block type is not recognised",
+            out=diagnostics,
+        )
+    raw_box = block.get("bbox")
+    bbox_missing = False
+    box = None
+    if isinstance(raw_box, list):
+        box = _box(raw_box)
+        if box is None:
+            # Malformed bbox: wrong length or non-numeric values.
+            bbox_missing = True
+            _diagnostic(
+                "malformed_bbox",
+                severity="error",
+                path=f"{path}.bbox",
+                block_index=block_source_index,
+                block_type=label,
+                value=raw_box,
+                message="MinerU block bbox is malformed; geometry treated as missing",
+                out=diagnostics,
+            )
+            box = None
+    elif raw_box is None:
+        # Missing bbox entirely: only diagnose if no ancestor fallback can
+        # rescue it.  Inherited geometry is real, not faked zero coordinates.
+        if fallback_box is None:
+            bbox_missing = True
+            _diagnostic(
+                "missing_bbox",
+                severity="warning",
+                path=f"{path}.bbox",
+                block_index=block_source_index,
+                block_type=label,
+                value=None,
+                message="MinerU block is missing a normalized bbox; geometry treated as missing",
+                out=diagnostics,
+            )
+    else:
+        # bbox present but not a list (e.g. string, number): malformed.
+        bbox_missing = True
+        _diagnostic(
+            "malformed_bbox",
+            severity="error",
+            path=f"{path}.bbox",
+            block_index=block_source_index,
+            block_type=label,
+            value=raw_box,
+            message="MinerU block bbox is not a list; geometry treated as missing",
+            out=diagnostics,
+        )
+        box = None
+
+    # Inherit the nearest ancestor box when this block reports none of its own
+    # and a fallback is available (common for nested TOC entries under an index
+    # container).  Inherited geometry is real, not faked zero coordinates.
+    if box is None and fallback_box is not None:
+        box = [float(value) for value in fallback_box]
+        bbox_missing = False
+
+    # Final placeholder: only when no real geometry and no fallback exists.
+    if box is None:
+        box = [0.0, 0.0, 0.0, 0.0]
+
+    content = block.get("content")
+
+    # Null content: figure/table blocks keep their region; everything else is
+    # a diagnosed empty block.
     if content is None:
-        if label not in _VISUAL_BLOCK_LABELS:
+        if label in _VISUAL_BLOCK_LABELS:
+            blocks.append(
+                _block_entry(
+                    block,
+                    path=path,
+                    label=label,
+                    box=box,
+                    line_start=len(lines),
+                    line_end=len(lines),
+                    reading_order=counter[0],
+                    counter=counter,
+                    preserve_raw_content=True,
+                    parent_path=parent_path,
+                    bbox_missing=bbox_missing,
+                )
+            )
+        else:
             _diagnostic(
                 "null_content",
                 severity="warning",
                 path=f"{path}.content",
-                block_index=block_index,
+                block_index=block_source_index,
                 block_type=label,
                 value=None,
-                message="MinerU text block content is null",
+                message="MinerU block content is null",
                 out=diagnostics,
             )
-        emit(line_start=len(lines), line_end=len(lines), preserve_raw=True)
+            blocks.append(
+                _block_entry(
+                    block,
+                    path=path,
+                    label=label,
+                    box=box,
+                    line_start=len(lines),
+                    line_end=len(lines),
+                    reading_order=counter[0],
+                    counter=counter,
+                    preserve_raw_content=True,
+                    parent_path=parent_path,
+                    bbox_missing=bbox_missing,
+                )
+            )
         return
 
-    if label in _VISUAL_BLOCK_LABELS:
-        # Visual bodies are evidence, not readable body text. Nested captions
-        # and footnotes are separate structural children and remain extractable.
-        emit(line_start=len(lines), line_end=len(lines), preserve_raw=True)
-        if isinstance(content, list):
-            for item_index, item in enumerate(content):
-                item_type = item.get("type") if isinstance(item, dict) else None
-                if isinstance(item_type, str) and item_type in _VISUAL_CONTENT_TYPES:
-                    # Table/image/chart body payload: evidence, never prose.
-                    continue
-                annotation_child = (
-                    isinstance(item_type, str)
-                    and item_type in _TEXTUAL_CONTENT_TYPES
-                    and item_type not in _TEXT_INLINE_TYPES
+    # String content: one line directly under this block.
+    if isinstance(content, str):
+        start = len(lines)
+        diagnostic_start = len(diagnostics)
+        _extract_span_item(
+            content,
+            path=f"{path}.content",
+            fallback_box=box,
+            block_index=block_source_index,
+            block_type=label,
+            source_type=source_type,
+            lines=lines,
+            diagnostics=diagnostics,
+        )
+        blocks.append(
+            _block_entry(
+                block,
+                path=path,
+                label=label,
+                box=box,
+                line_start=start,
+                line_end=len(lines),
+                reading_order=counter[0],
+                counter=counter,
+                preserve_raw_content=len(diagnostics) > diagnostic_start or len(lines) == start,
+                parent_path=parent_path,
+                bbox_missing=bbox_missing,
+            )
+        )
+        return
+
+    # List content: either inline spans or nested child blocks.
+    if isinstance(content, list):
+        if not content:
+            diagnostics.append(
+                {
+                    "code": "empty_content",
+                    "severity": "info",
+                    "path": f"{path}.content",
+                    "block_index": -1,
+                    "block_type": label,
+                    "value_type": "array",
+                    "raw": [],
+                    "message": "MinerU text block content is an empty list",
+                }
+            )
+            blocks.append(
+                _block_entry(
+                    block,
+                    path=path,
+                    label=label,
+                    box=box,
+                    line_start=len(lines),
+                    line_end=len(lines),
+                    reading_order=counter[0],
+                    counter=counter,
+                    preserve_raw_content=True,
+                    parent_path=parent_path,
+                    bbox_missing=bbox_missing,
                 )
-                if _is_child_block(item, parent_type=source_type) or annotation_child:
-                    # The visual parent's raw_content already retains its body.
-                    # Do not duplicate an image/table body as a second empty
-                    # region; annotations such as captions remain independent.
-                    if canonical_block_label(item.get("type")) == label:
-                        continue
+            )
+            return
+
+        if any(_is_child_block(item, parent_type=raw_type) for item in content):
+            # A container block is retained as an empty structural parent. Its
+            # children carry the readable line ranges, so a table parent cannot
+            # accidentally hide a caption from the text layer.
+            blocks.append(
+                _block_entry(
+                    block,
+                    path=path,
+                    label=label,
+                    box=box,
+                    line_start=len(lines),
+                    line_end=len(lines),
+                    reading_order=counter[0],
+                    counter=counter,
+                    preserve_raw_content=True,
+                    parent_path=parent_path,
+                    bbox_missing=bbox_missing,
+                )
+            )
+            inline_start = len(lines)
+            for item_index, item in enumerate(content):
+                if _is_child_block(item, parent_type=raw_type):
+                    _append_inline_block(
+                        path=f"{path}.content[{item_index}]",
+                        box=box,
+                        line_start=inline_start,
+                        lines=lines,
+                        reported_blocks=blocks,
+                        counter=counter,
+                        bbox_missing=bbox_missing,
+                    )
                     _extract_block(
                         item,
                         path=f"{path}.content[{item_index}]",
@@ -788,51 +935,77 @@ def _extract_block(
                         diagnostics=diagnostics,
                         counter=counter,
                     )
-                elif isinstance(item, (dict, str)):
-                    # Middle JSON 2.0 keeps the caption's InlineSpans directly
-                    # in the visual block's content list.
+                    inline_start = len(lines)
+                else:
                     _extract_span_item(
                         item,
                         path=f"{path}.content[{item_index}]",
                         fallback_box=box,
-                        block_index=block_index,
+                        block_index=block_source_index,
                         block_type=label,
-                        source_type=source_type if isinstance(source_type, str) else None,
+                        source_type=source_type,
                         lines=lines,
                         diagnostics=diagnostics,
                     )
-        return
-
-    if isinstance(content, str):
-        # MinerU 4 can emit a plain string for a leaf block: valid evidence,
-        # not a schema violation.
-        start = len(lines)
-        if content:
-            _append_line(
-                content,
+            _append_inline_block(
+                path=f"{path}.content[{len(content)}]",
                 box=box,
-                path=f"{path}.content",
-                source_paths=[f"{path}.content"],
+                line_start=inline_start,
                 lines=lines,
-                source_type=source_type if isinstance(source_type, str) else None,
+                reported_blocks=blocks,
+                counter=counter,
+                bbox_missing=bbox_missing,
             )
-        else:
-            _diagnostic(
-                "empty_text",
-                severity="info",
-                path=f"{path}.content",
-                block_index=block_index,
+            return
+
+        start = len(lines)
+        diagnostic_start = len(diagnostics)
+        for item_index, item in enumerate(content):
+            _extract_span_item(
+                item,
+                path=f"{path}.content[{item_index}]",
+                fallback_box=box,
+                block_index=block_source_index,
                 block_type=label,
-                value=content,
-                message="MinerU text block content is empty",
-                out=diagnostics,
+                source_type=source_type,
+                lines=lines,
+                diagnostics=diagnostics,
             )
-        emit(line_start=start, line_end=len(lines), preserve_raw=False)
+        blocks.append(
+            _block_entry(
+                block,
+                path=path,
+                label=label,
+                box=box,
+                line_start=start,
+                line_end=len(lines),
+                reading_order=counter[0],
+                counter=counter,
+                preserve_raw_content=len(diagnostics) > diagnostic_start or len(lines) == start,
+                parent_path=parent_path,
+                bbox_missing=bbox_missing,
+            )
+        )
         return
 
+    # Dict content: a single structured item (inline span or nested block).
     if isinstance(content, dict):
-        if _is_child_block(content, parent_type=source_type):
-            emit(line_start=len(lines), line_end=len(lines), preserve_raw=False, container=True)
+        if _is_child_block(content, parent_type=raw_type):
+            blocks.append(
+                _block_entry(
+                    block,
+                    path=path,
+                    label=label,
+                    box=box,
+                    line_start=len(lines),
+                    line_end=len(lines),
+                    reading_order=counter[0],
+                    counter=counter,
+                    preserve_raw_content=True,
+                    parent_path=parent_path,
+                    bbox_missing=bbox_missing,
+                )
+            )
             _extract_block(
                 content,
                 path=f"{path}.content",
@@ -845,142 +1018,60 @@ def _extract_block(
             )
             return
         start = len(lines)
+        diagnostic_start = len(diagnostics)
         _extract_span_item(
             content,
             path=f"{path}.content",
             fallback_box=box,
-            block_index=block_index,
+            block_index=block_source_index,
             block_type=label,
-            source_type=source_type if isinstance(source_type, str) else None,
+            source_type=source_type,
             lines=lines,
             diagnostics=diagnostics,
         )
-        emit(line_start=start, line_end=len(lines), preserve_raw=False)
-        return
-
-    if isinstance(content, list):
-        if not content:
-            _diagnostic(
-                "empty_content",
-                severity="info",
-                path=f"{path}.content",
-                block_index=block_index,
-                block_type=label,
-                value=content,
-                message="MinerU text block content is an empty list",
-                out=diagnostics,
+        blocks.append(
+            _block_entry(
+                block,
+                path=path,
+                label=label,
+                box=box,
+                line_start=start,
+                line_end=len(lines),
+                reading_order=counter[0],
+                counter=counter,
+                preserve_raw_content=len(diagnostics) > diagnostic_start or len(lines) == start,
+                parent_path=parent_path,
+                bbox_missing=bbox_missing,
             )
-            emit(line_start=len(lines), line_end=len(lines), preserve_raw=True)
-            return
-
-        child_flags = [_is_child_block(item, parent_type=source_type) for item in content]
-        if any(child_flags):
-            # Recursive container: keep the parent as an empty structural
-            # region and give every child its own reported block, so the
-            # hierarchy and each child's line range stay addressable. The
-            # children carry the readable text, so the parent does not also
-            # inline raw_content -- that would duplicate a whole TOC payload
-            # on every successful page.
-            emit(line_start=len(lines), line_end=len(lines), preserve_raw=False, container=True)
-            inline_start = len(lines)
-            for item_index, (item, is_child) in enumerate(zip(content, child_flags)):
-                child_path = f"{path}.content[{item_index}]"
-                if is_child:
-                    if len(lines) > inline_start:
-                        _emit_inline_span_block(
-                            path=f"{path}.content[inline:{inline_start}]",
-                            box=box,
-                            line_start=inline_start,
-                            line_end=len(lines),
-                            blocks=blocks,
-                            counter=counter,
-                        )
-                        inline_start = len(lines)
-                    _extract_block(
-                        item,
-                        path=child_path,
-                        parent_path=path,
-                        fallback_box=box,
-                        lines=lines,
-                        blocks=blocks,
-                        diagnostics=diagnostics,
-                        counter=counter,
-                    )
-                    inline_start = len(lines)
-                else:
-                    _extract_span_item(
-                        item,
-                        path=child_path,
-                        fallback_box=box,
-                        block_index=block_index,
-                        block_type=label,
-                        source_type=source_type if isinstance(source_type, str) else None,
-                        lines=lines,
-                        diagnostics=diagnostics,
-                    )
-            if len(lines) > inline_start:
-                _emit_inline_span_block(
-                    path=f"{path}.content[inline:{inline_start}]",
-                    box=box,
-                    line_start=inline_start,
-                    line_end=len(lines),
-                    blocks=blocks,
-                    counter=counter,
-                )
-            return
-
-        start = len(lines)
-        diagnostic_start = len(diagnostics)
-        for item_index, item in enumerate(content):
-            _extract_span_item(
-                item,
-                path=f"{path}.content[{item_index}]",
-                fallback_box=box,
-                block_index=block_index,
-                block_type=label,
-                source_type=source_type if isinstance(source_type, str) else None,
-                lines=lines,
-                diagnostics=diagnostics,
-            )
-        emit(
-            line_start=start,
-            line_end=len(lines),
-            preserve_raw=len(diagnostics) > diagnostic_start or len(lines) == start,
         )
         return
 
+    # Anything else: unsupported content type.
     _diagnostic(
         "unsupported_content_type",
         severity="error",
         path=f"{path}.content",
-        block_index=block_index,
+        block_index=block_source_index,
         block_type=label,
         value=content,
         message="MinerU content must be a string, list, object, or null",
         out=diagnostics,
     )
-    emit(line_start=len(lines), line_end=len(lines), preserve_raw=True)
-
-
-def _emit_inline_span_block(
-    *,
-    path: str,
-    box: list[float],
-    line_start: int,
-    line_end: int,
-    blocks: list[dict[str, Any]],
-    counter: list[int],
-) -> None:
-    """Report the span lines that sit between children of a container."""
-
-    if line_end <= line_start:
-        return
-    entry = block_document("text", box, line_start, line_end)
-    entry["source_type"] = "text"
-    entry["reading_order"] = counter[0]
-    counter[0] += 1
-    entry["source_path"] = path
-    blocks.append(entry)
+    blocks.append(
+        _block_entry(
+            block,
+            path=path,
+            label=label,
+            box=box,
+            line_start=len(lines),
+            line_end=len(lines),
+            reading_order=counter[0],
+            counter=counter,
+            preserve_raw_content=True,
+            parent_path=parent_path,
+            bbox_missing=bbox_missing,
+        )
+    )
 
 
 def extract_page(

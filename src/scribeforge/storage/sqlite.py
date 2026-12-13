@@ -282,6 +282,19 @@ class CropInputEvidence:
 class SQLiteStore:
     SCHEMA_VERSION = 21
 
+    #: Seconds a connection waits for a competing writer before SQLite raises
+    #: ``OperationalError: database is locked``.  CPython's default is 5s,
+    #: which a loaded Windows CI runner can exhaust while several threads run
+    #: ``ensure_job``/``start_job``/``complete_job`` back to back (issue #265).
+    #: 10s is twice CPython's default -- long enough to ride out a loaded
+    #: runner, short enough that a genuinely stuck writer still fails fast.
+    BUSY_TIMEOUT_SECONDS = 10.0
+
+    #: Maximum UTF-8 byte size for a stored raw-evidence JSON blob. Larger
+    #: payloads keep their digest and byte count so the original file remains
+    #: identifiable without letting one pathological page bloat SQLite.
+    MAX_RAW_EVIDENCE_JSON_BYTES = 512 * 1024
+
     def __init__(self, path: Path, *, read_only: bool = False) -> None:
         self._path = path
         self._read_only = read_only
@@ -383,16 +396,6 @@ class SQLiteStore:
         with self._ownership_guard:
             for project_id, page_index in tuple(self._writer_locks):
                 self._release_project_writer_lock(project_id, page_index)
-
-    #: Seconds a connection waits for a competing writer before SQLite raises
-    #: ``OperationalError: database is locked``.  CPython's default is 5s,
-    #: which a loaded Windows CI runner can exhaust while several threads run
-    #: ``ensure_job``/``start_job``/``complete_job`` back to back (issue #265).
-    #: 10s is twice CPython's default -- long enough to ride out a loaded
-    #: runner, short enough that a genuinely stuck writer still fails fast.
-    #: Waiting longer only defers the same error for genuinely stuck writers;
-    #: it never changes what is written.
-    BUSY_TIMEOUT_SECONDS = 10.0
 
     @contextmanager
     def _connection(self) -> Iterator[sqlite3.Connection]:
@@ -510,15 +513,12 @@ class SQLiteStore:
 
     @staticmethod
     def _migrate_v21(connection: sqlite3.Connection) -> None:
-        """Retain optional worker evidence and structured parse failures.
+        """Retain optional worker diagnostics and source-evidence metadata.
 
-        Canonical OCR lines/blocks are untouched. ``raw_evidence_json`` keeps
-        structured diagnostics, original engine labels/bboxes/source paths and
-        the run-level provenance blob beside the run that produced them;
-        ``ocr_parse_failures`` records pages whose payload could not be parsed
-        at all, including the original middle-JSON when it fit. Historical rows
-        stay NULL rather than inventing evidence, and failures append -- a new
-        failure never overwrites an earlier one.
+        Canonical OCR lines/blocks remain unchanged. The JSON column keeps
+        original engine labels, bboxes, reading order, source paths, structured
+        diagnostics, and raw unsupported content together with the run that
+        produced them. Historical rows remain NULL rather than inventing evidence.
         """
 
         connection.execute("SAVEPOINT worker_evidence_v21")
@@ -608,6 +608,56 @@ class SQLiteStore:
             connection.execute("RELEASE figure_confirmations_v20")
             raise
         connection.execute("RELEASE figure_confirmations_v20")
+
+    @staticmethod
+    def _bounded_evidence_json(evidence: Mapping[str, Any]) -> str | None:
+        """Bound a raw-evidence dict to a storable JSON string.
+
+        Strips oversized ``source_json``, truncates tracebacks, and bounds
+        diagnostics so a pathological payload cannot bloat SQLite. Returns
+        None when there is nothing meaningful to store.
+        """
+
+        if not evidence:
+            return None
+        slim = dict(evidence)
+        source_json = slim.get("source_json")
+        if source_json is not None and not isinstance(source_json, str):
+            raise TypeError("OCR evidence source_json must be a string")
+        if source_json is not None and len(source_json.encode("utf-8")) > (
+            SQLiteStore.MAX_RAW_EVIDENCE_JSON_BYTES
+        ):
+            source_json = None
+            slim["source_json_omitted"] = "exceeds_storage_limit"
+        if source_json is not None:
+            slim["source_json"] = source_json
+        minimal_keys = (
+            "parser_version",
+            "captured_at",
+            "engine",
+            "engine_version",
+            "page_index",
+            "source_sha256",
+            "source_bytes",
+            "diagnostics_error_count",
+            "source_json_omitted",
+        )
+        minimal = {key: slim[key] for key in minimal_keys if key in slim}
+        parse_error = slim.get("parse_error")
+        if isinstance(parse_error, dict):
+            bounded = dict(parse_error)
+            traceback_text = bounded.get("traceback")
+            if isinstance(traceback_text, str) and len(traceback_text) > 8192:
+                bounded["traceback"] = traceback_text[:8192] + "...<truncated>"
+            minimal["parse_error"] = bounded
+        diagnostics = slim.get("diagnostics")
+        if isinstance(diagnostics, list):
+            minimal["diagnostics_error_count"] = sum(
+                1
+                for item in diagnostics
+                if isinstance(item, dict) and item.get("severity") == "error"
+            )
+        return json.dumps(minimal, ensure_ascii=False)
 
     @staticmethod
     def _migrate_v19(connection: sqlite3.Connection) -> None:
@@ -2316,7 +2366,11 @@ class SQLiteStore:
                     result.engine_version,
                     result.direction.value if result.direction_declared else None,
                     scope,
-                    self._bounded_evidence_json(result.raw_evidence),
+                    (
+                        None
+                        if result.raw_evidence is None
+                        else json.dumps(result.raw_evidence, ensure_ascii=False, sort_keys=True)
+                    ),
                 ),
             )
             run_id = self._last_id(cursor)
@@ -2389,60 +2443,6 @@ class SQLiteStore:
                 )
             return run_id
 
-    #: Serialized worker evidence larger than this is reduced before it reaches
-    #: SQLite. One pathological page must not double the database: the digest
-    #: and byte count always survive, only the bulky source payload is dropped.
-    MAX_RAW_EVIDENCE_JSON_BYTES = 1024 * 1024
-
-    @classmethod
-    def _bounded_evidence_json(cls, evidence: dict[str, Any] | None) -> str | None:
-        """Serialise worker evidence, shedding the bulky source payload first.
-
-        ``source_json`` (the inlined middle-JSON of a failed page) is the
-        largest field and the first to go; ``source_sha256``/``source_bytes``
-        keep the original file identifiable either way. If the remainder is
-        still oversized the payload degrades to its metadata keys, never to a
-        truncated half-value that would read as complete evidence.
-        """
-
-        if evidence is None:
-            return None
-        payload = json.dumps(evidence, ensure_ascii=False)
-        if len(payload.encode("utf-8")) <= cls.MAX_RAW_EVIDENCE_JSON_BYTES:
-            return payload
-        slim = {key: value for key, value in evidence.items() if key != "source_json"}
-        slim["source_json_omitted"] = "exceeds_storage_limit"
-        payload = json.dumps(slim, ensure_ascii=False)
-        if len(payload.encode("utf-8")) <= cls.MAX_RAW_EVIDENCE_JSON_BYTES:
-            return payload
-        minimal_keys = (
-            "parser_version",
-            "captured_at",
-            "engine",
-            "engine_version",
-            "page_index",
-            "source_sha256",
-            "source_bytes",
-            "diagnostics_error_count",
-            "source_json_omitted",
-        )
-        minimal = {key: slim[key] for key in minimal_keys if key in slim}
-        parse_error = slim.get("parse_error")
-        if isinstance(parse_error, dict):
-            bounded = dict(parse_error)
-            traceback_text = bounded.get("traceback")
-            if isinstance(traceback_text, str) and len(traceback_text) > 8192:
-                bounded["traceback"] = traceback_text[:8192] + "...<truncated>"
-            minimal["parse_error"] = bounded
-        diagnostics = slim.get("diagnostics")
-        if isinstance(diagnostics, list):
-            minimal["diagnostics_error_count"] = sum(
-                1
-                for item in diagnostics
-                if isinstance(item, dict) and item.get("severity") == "error"
-            )
-        return json.dumps(minimal, ensure_ascii=False)
-
     def load_ocr_frame(self, run_id: int) -> OCRInputFrame | None:
         with self._connection() as connection:
             row = connection.execute(
@@ -2453,127 +2453,6 @@ class SQLiteStore:
                 return None
             return OCRInputFrame(
                 str(row["kind"]), str(row["sha256"]), int(row["width"]), int(row["height"])
-            )
-
-    def load_ocr_run(self, run_id: int) -> PageOCRResult:
-        with self._connection() as connection:
-            run = connection.execute(
-                """
-                SELECT engine_runs.engine, engine_runs.engine_version,
-                       engine_runs.direction, engine_runs.raw_evidence_json,
-                       pages.page_index
-                FROM engine_runs
-                JOIN pages ON pages.id = engine_runs.page_id
-                WHERE engine_runs.id = ?
-                """,
-                (run_id,),
-            ).fetchone()
-            if run is None:
-                raise KeyError(f"unknown OCR run: {run_id}")
-            raw_evidence_json = run["raw_evidence_json"]
-            raw_evidence: dict[str, Any] | None = None
-            if raw_evidence_json is not None:
-                decoded = json.loads(raw_evidence_json)
-                if not isinstance(decoded, dict):
-                    raise ValueError("stored OCR worker evidence is not an object")
-                raw_evidence = decoded
-
-            line_rows = connection.execute(
-                """
-                SELECT id, line_index, text, x, y, width, height, confidence,
-                       tokens_reported
-                FROM ocr_lines
-                WHERE run_id = ?
-                ORDER BY line_index
-                """,
-                (run_id,),
-            ).fetchall()
-            lines: list[OCRLine] = []
-            for line_row in line_rows:
-                token_rows = connection.execute(
-                    """
-                    SELECT text, confidence, x, y, width, height
-                    FROM ocr_tokens
-                    WHERE line_id = ?
-                    ORDER BY token_index
-                    """,
-                    (int(line_row["id"]),),
-                ).fetchall()
-                token_evidence: tuple[OCRToken, ...] | None = tuple(
-                    OCRToken(
-                        text=str(token_row["text"]),
-                        confidence=(
-                            None
-                            if token_row["confidence"] is None
-                            else float(token_row["confidence"])
-                        ),
-                        box=BoundingBox(
-                            float(token_row["x"]),
-                            float(token_row["y"]),
-                            float(token_row["width"]),
-                            float(token_row["height"]),
-                        ),
-                    )
-                    for token_row in token_rows
-                )
-                if not bool(line_row["tokens_reported"]) and not token_evidence:
-                    token_evidence = None
-                lines.append(
-                    OCRLine(
-                        text=str(line_row["text"]),
-                        box=BoundingBox(
-                            float(line_row["x"]),
-                            float(line_row["y"]),
-                            float(line_row["width"]),
-                            float(line_row["height"]),
-                        ),
-                        tokens=token_evidence,
-                        confidence=(
-                            None
-                            if line_row["confidence"] is None
-                            else float(line_row["confidence"])
-                        ),
-                    )
-                )
-
-            block_rows = connection.execute(
-                """
-                SELECT block_type, x, y, width, height, line_start, line_end
-                FROM ocr_blocks
-                WHERE run_id = ?
-                ORDER BY block_index
-                """,
-                (run_id,),
-            ).fetchall()
-            blocks = tuple(
-                OCRBlock(
-                    block_type=BlockType(str(block_row["block_type"])),
-                    box=BoundingBox(
-                        float(block_row["x"]),
-                        float(block_row["y"]),
-                        float(block_row["width"]),
-                        float(block_row["height"]),
-                    ),
-                    line_start=int(block_row["line_start"]),
-                    line_end=int(block_row["line_end"]),
-                )
-                for block_row in block_rows
-            )
-
-            direction = run["direction"]
-            return PageOCRResult(
-                page_index=int(run["page_index"]),
-                engine=str(run["engine"]),
-                engine_version=str(run["engine_version"]),
-                lines=tuple(lines),
-                blocks=blocks,
-                direction=(
-                    PageDirection.HORIZONTAL_LR
-                    if direction is None
-                    else PageDirection(str(direction))
-                ),
-                direction_declared=direction is not None,
-                raw_evidence=raw_evidence,
             )
 
     def record_ocr_parse_failure(
@@ -2710,6 +2589,127 @@ class SQLiteStore:
                     }
                 )
             return tuple(failures)
+
+    def load_ocr_run(self, run_id: int) -> PageOCRResult:
+        with self._connection() as connection:
+            run = connection.execute(
+                """
+                SELECT engine_runs.engine, engine_runs.engine_version,
+                       engine_runs.direction, engine_runs.raw_evidence_json,
+                       pages.page_index
+                FROM engine_runs
+                JOIN pages ON pages.id = engine_runs.page_id
+                WHERE engine_runs.id = ?
+                """,
+                (run_id,),
+            ).fetchone()
+            if run is None:
+                raise KeyError(f"unknown OCR run: {run_id}")
+            raw_evidence_json = run["raw_evidence_json"]
+            raw_evidence: dict[str, Any] | None = None
+            if raw_evidence_json is not None:
+                decoded = json.loads(raw_evidence_json)
+                if not isinstance(decoded, dict):
+                    raise ValueError("stored OCR worker evidence is not an object")
+                raw_evidence = decoded
+
+            line_rows = connection.execute(
+                """
+                SELECT id, line_index, text, x, y, width, height, confidence,
+                       tokens_reported
+                FROM ocr_lines
+                WHERE run_id = ?
+                ORDER BY line_index
+                """,
+                (run_id,),
+            ).fetchall()
+            lines: list[OCRLine] = []
+            for line_row in line_rows:
+                token_rows = connection.execute(
+                    """
+                    SELECT text, confidence, x, y, width, height
+                    FROM ocr_tokens
+                    WHERE line_id = ?
+                    ORDER BY token_index
+                    """,
+                    (int(line_row["id"]),),
+                ).fetchall()
+                token_evidence: tuple[OCRToken, ...] | None = tuple(
+                    OCRToken(
+                        text=str(token_row["text"]),
+                        confidence=(
+                            None
+                            if token_row["confidence"] is None
+                            else float(token_row["confidence"])
+                        ),
+                        box=BoundingBox(
+                            float(token_row["x"]),
+                            float(token_row["y"]),
+                            float(token_row["width"]),
+                            float(token_row["height"]),
+                        ),
+                    )
+                    for token_row in token_rows
+                )
+                if not bool(line_row["tokens_reported"]) and not token_evidence:
+                    token_evidence = None
+                lines.append(
+                    OCRLine(
+                        text=str(line_row["text"]),
+                        box=BoundingBox(
+                            float(line_row["x"]),
+                            float(line_row["y"]),
+                            float(line_row["width"]),
+                            float(line_row["height"]),
+                        ),
+                        tokens=token_evidence,
+                        confidence=(
+                            None
+                            if line_row["confidence"] is None
+                            else float(line_row["confidence"])
+                        ),
+                    )
+                )
+
+            block_rows = connection.execute(
+                """
+                SELECT block_type, x, y, width, height, line_start, line_end
+                FROM ocr_blocks
+                WHERE run_id = ?
+                ORDER BY block_index
+                """,
+                (run_id,),
+            ).fetchall()
+            blocks = tuple(
+                OCRBlock(
+                    block_type=BlockType(str(block_row["block_type"])),
+                    box=BoundingBox(
+                        float(block_row["x"]),
+                        float(block_row["y"]),
+                        float(block_row["width"]),
+                        float(block_row["height"]),
+                    ),
+                    line_start=int(block_row["line_start"]),
+                    line_end=int(block_row["line_end"]),
+                )
+                for block_row in block_rows
+            )
+
+            direction = run["direction"]
+            return PageOCRResult(
+                page_index=int(run["page_index"]),
+                engine=str(run["engine"]),
+                engine_version=str(run["engine_version"]),
+                lines=tuple(lines),
+                blocks=blocks,
+                direction=(
+                    PageDirection.HORIZONTAL_LR
+                    if direction is None
+                    else PageDirection(str(direction))
+                ),
+                direction_declared=direction is not None,
+                raw_evidence=raw_evidence,
+            )
 
     @staticmethod
     def _engine_evidence(connection: sqlite3.Connection, run_id: int) -> sqlite3.Row:

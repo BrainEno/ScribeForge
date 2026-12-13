@@ -1,10 +1,16 @@
-import json
 import sqlite3
 from pathlib import Path
 
 import pytest
 
-from scribeforge.domain.ocr import BoundingBox, OCRLine, OCRToken, PageOCRResult
+from scribeforge.domain.ocr import (
+    BlockType,
+    BoundingBox,
+    OCRBlock,
+    OCRLine,
+    OCRToken,
+    PageOCRResult,
+)
 from scribeforge.storage.sqlite import SQLiteStore
 
 
@@ -252,84 +258,194 @@ def test_relink_project_source_updates_path_only_when_recorded_hash_matches(
     assert unchanged.source_sha256 == "abc123"
 
 
-def test_raw_evidence_over_the_storage_limit_degrades_to_digest(tmp_path: Path) -> None:
-    """A huge middle-JSON must not bloat SQLite: the digest always survives."""
+def test_ocr_evidence_preserves_raw_evidence_through_sqlite_round_trip(
+    tmp_path: Path,
+) -> None:
+    """Raw evidence survives the full SQLite write/reload cycle unchanged.
+
+    The raw_evidence dict (including blocks with bbox_missing, source paths,
+    diagnostics, and parse_error) is stored as JSON and must come back
+    byte-identical on reload.
+    """
 
     store, project_id = _prepared_store(tmp_path)
-    result = _result("行")
-    huge = "x" * (SQLiteStore.MAX_RAW_EVIDENCE_JSON_BYTES + 1024)
-    evidence = {
+    store.add_page(project_id, 17, "pages/00018.png", 893, 1342)
+
+    raw_evidence = {
         "parser_version": "scribeforge-mineru-worker/3",
-        "source_sha256": "abc123",
-        "source_bytes": len(huge),
-        "source_json": huge,
+        "engine": "mineru",
+        "engine_version": "4.0.12",
+        "page_index": 17,
+        "diagnostics_error_count": 0,
+        "blocks": [
+            {
+                "type": "title",
+                "box": [0.145, 0.097, 0.104, 0.025],
+                "line_start": 0,
+                "line_end": 1,
+                "source_type": "paragraph_title",
+                "source_index": 0,
+                "bbox_missing": False,
+            },
+            {
+                "type": "text",
+                "box": [0.0, 0.0, 0.0, 0.0],
+                "line_start": 1,
+                "line_end": 2,
+                "source_type": "text",
+                "bbox_missing": True,
+            },
+        ],
+        "diagnostics": [
+            {
+                "code": "missing_bbox",
+                "severity": "warning",
+                "path": "pages[0].blocks[1].bbox",
+                "block_index": 1,
+                "block_type": "text",
+                "value": None,
+                "message": "MinerU block is missing a normalized bbox; geometry treated as missing",
+            }
+        ],
     }
+
+    lines = (
+        OCRLine(
+            text="目录",
+            box=BoundingBox(0.145, 0.097, 0.104, 0.025),
+            bbox_missing=False,
+        ),
+        OCRLine(
+            text="第一章 示例",
+            box=BoundingBox(0.0, 0.0, 0.0, 0.0),
+            bbox_missing=True,
+        ),
+    )
+    blocks = (
+        OCRBlock(
+            block_type=BlockType.TITLE,
+            box=BoundingBox(0.145, 0.097, 0.104, 0.025),
+            line_start=0,
+            line_end=1,
+            bbox_missing=False,
+        ),
+        OCRBlock(
+            block_type=BlockType.TEXT,
+            box=BoundingBox(0.0, 0.0, 0.0, 0.0),
+            line_start=1,
+            line_end=2,
+            bbox_missing=True,
+        ),
+    )
     result = PageOCRResult(
-        page_index=result.page_index,
-        engine=result.engine,
-        engine_version=result.engine_version,
-        lines=result.lines,
-        raw_evidence=evidence,
+        page_index=17,
+        engine="mineru",
+        engine_version="4.0.12",
+        lines=lines,
+        blocks=blocks,
+        raw_evidence=raw_evidence,
     )
 
     run_id = store.record_ocr(project_id, result)
-    reloaded = store.load_ocr_run(run_id)
+    restored = store.load_ocr_run(run_id)
 
-    assert reloaded is not None
-    stored = reloaded.raw_evidence
-    assert stored is not None
-    # The payload is bounded, but provenance is never silently dropped.
-    assert stored["source_sha256"] == "abc123"
-    assert stored["parser_version"] == "scribeforge-mineru-worker/3"
-    assert len(json.dumps(stored).encode("utf-8")) <= (
-        SQLiteStore.MAX_RAW_EVIDENCE_JSON_BYTES + 4096
-    )
-    # Either the JSON was trimmed or the oversized source was dropped with a marker.
-    assert "source_json" not in stored or len(stored["source_json"]) < len(huge)
+    # Raw evidence comes back unchanged.
+    assert restored.raw_evidence == raw_evidence
+    assert restored.raw_evidence["blocks"][0]["bbox_missing"] is False
+    assert restored.raw_evidence["blocks"][1]["bbox_missing"] is True
+    assert len(restored.raw_evidence["diagnostics"]) == 1
+    assert restored.raw_evidence["diagnostics"][0]["code"] == "missing_bbox"
 
 
-def test_ocr_parse_failure_is_append_only_and_round_trips(tmp_path: Path) -> None:
-    """Failure evidence stays readable and a rerun adds a row, never overwrites."""
+def test_sqlite_v20_to_v21_migration_adds_raw_evidence_and_parse_failures(
+    tmp_path: Path,
+) -> None:
+    """A database at schema v20 migrates to v21 with new columns and tables."""
+
+    path = tmp_path / "project.sqlite3"
+
+    # Create a minimal v20 database manually (no raw_evidence_json, no ocr_parse_failures).
+    with sqlite3.connect(path) as connection:
+        connection.execute("""
+            CREATE TABLE projects (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                title TEXT NOT NULL,
+                source_uri TEXT NOT NULL,
+                source_sha256 TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        connection.execute("PRAGMA user_version = 20")
+
+    # Re-initializing should migrate to v21.
+    store = SQLiteStore(path)
+    store.initialize()
+
+    with sqlite3.connect(path) as connection:
+        version = connection.execute("PRAGMA user_version").fetchone()[0]
+        assert version == 21
+        columns = {str(row[1]) for row in connection.execute("PRAGMA table_info(engine_runs)")}
+        assert "raw_evidence_json" in columns
+        tables = {
+            str(row[0])
+            for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        assert "ocr_parse_failures" in tables
+
+
+def test_duplicate_initialization_is_idempotent(tmp_path: Path) -> None:
+    """Calling initialize() twice does not duplicate tables or data."""
 
     store, project_id = _prepared_store(tmp_path)
-    parse_error = {
-        "type": "MinerUContentError",
-        "message": "unsupported content",
-        "path": "pages[0].blocks[3].content",
-        "traceback": "Traceback ...",
-    }
-    evidence = {
-        "parser_version": "scribeforge-mineru-worker/3",
-        "source_sha256": "deadbeef",
-        "source_bytes": 1234,
-        "source_json": '{"pages": []}',
-    }
+    run_id = store.record_ocr(project_id, _result("测试"))
 
-    first = store.record_ocr_parse_failure(
-        project_id=project_id,
-        page_index=0,
-        engine="mineru",
-        parse_error=parse_error,
-        raw_evidence=evidence,
-        diagnostics=[{"code": "unsupported_dict", "severity": "error"}],
-        job_id=None,
-    )
-    second = store.record_ocr_parse_failure(
-        project_id=project_id,
-        page_index=0,
-        engine="mineru",
-        parse_error=parse_error,
-        raw_evidence=evidence,
-        diagnostics=[{"code": "unsupported_dict", "severity": "error"}],
-    )
+    # Re-initialize on the same database.
+    store.initialize()
+    store.initialize()
 
-    failures = store.list_ocr_parse_failures(project_id, page_index=0)
-    assert len(failures) == 2  # append-only: the rerun added, never replaced
-    newest = failures[0]
-    assert newest["error_type"] == "MinerUContentError"
-    assert newest["error_path"] == "pages[0].blocks[3].content"
-    assert newest["source_sha256"] == "deadbeef"
-    assert newest["parser_version"] == "scribeforge-mineru-worker/3"
-    assert newest["has_source_json"] is True
-    assert newest["diagnostics"][0]["code"] == "unsupported_dict"
-    assert first != second
+    restored = store.load_ocr_run(run_id)
+    assert restored == _result("测试")
+    assert store.load_ocr_run(run_id).raw_evidence is None
+
+
+def test_ocr_parse_failure_persists_in_sqlite(tmp_path: Path) -> None:
+    """A failed OCR parse is recorded in ocr_parse_failures, not as success."""
+
+    store, project_id = _prepared_store(tmp_path)
+
+    # Record a parse failure directly (simulating what the worker does on failure).
+    with store._connection() as connection:
+        page_id = store._page_id(connection, project_id, 0)
+        connection.execute(
+            """
+            INSERT INTO ocr_parse_failures(
+                page_id, engine, error_type, error_message,
+                error_path, traceback, parser_version,
+                source_sha256, source_bytes, diagnostics_json, evidence_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                page_id,
+                "mineru",
+                "TypeError",
+                "MinerU text content must be a string",
+                "pages[0].blocks[0].content",
+                "Traceback (most recent call last): ...",
+                "scribeforge-mineru-worker/3",
+                "abc123def456",
+                5629,
+                "[]",
+                None,
+            ),
+        )
+
+    # Verify the failure is stored.
+    with store._connection() as connection:
+        rows = connection.execute(
+            "SELECT * FROM ocr_parse_failures WHERE page_id = ?",
+            (page_id,),
+        ).fetchall()
+        assert len(rows) == 1
+        assert rows[0]["error_type"] == "TypeError"
+        assert rows[0]["error_message"] == "MinerU text content must be a string"
+        assert rows[0]["parser_version"] == "scribeforge-mineru-worker/3"

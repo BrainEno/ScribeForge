@@ -1,12 +1,12 @@
 """Recovery regressions: one failed page, a finished stage, a person's ruling.
 
-The book-wide run must survive a single page whose MinerU payload cannot be
-parsed, a resumed run must not recompute evidence that is already terminal, and
-repeating the pipeline must never outrank a decision a person already made.
-All three are properties of the job layer rather than of any one engine, so
-they are exercised against ``_run_stage`` -- the function that owns the
-skip-if-succeeded and record-the-error contract -- and against the append-only
-decision log.
+These tests exercise the job layer's skip-if-succeeded and record-the-error
+contract through ``_run_stage``, and the append-only decision log through
+``adjudicate_verification`` / ``record_human_decision``.
+
+The same scenarios are also exercised in ``tests/test_job_persistence.py``
+as part of the broader job persistence test suite; this file provides
+dedicated, focused coverage of the OCR resilience behaviour.
 """
 
 from __future__ import annotations
@@ -16,10 +16,7 @@ from pathlib import Path
 import pytest
 
 from scribeforge.domain.jobs import JobStage, JobState
-from scribeforge.pipeline.adjudication import (
-    adjudicate_verification,
-    record_human_decision,
-)
+from scribeforge.pipeline.adjudication import adjudicate_verification, record_human_decision
 from scribeforge.pipeline.orchestrator import _run_stage
 from scribeforge.storage.sqlite import SQLiteStore
 from tests.test_adjudication import _two_engine_page
@@ -88,8 +85,8 @@ def test_rerun_skips_a_stage_that_already_succeeded(tmp_path: Path) -> None:
     """Resume means "do the unfinished work", not "redo the finished work".
 
     Re-running a book whose page 0 already produced OCR evidence must not call
-    the engine again: a second call would either duplicate the evidence or, if
-    the engine now disagrees, overwrite a traceable first result with an
+    the engine again: a second call would either duplicate the evidence or,
+    if the engine now disagrees, overwrite a traceable first result with an
     untraceable second one.
     """
 

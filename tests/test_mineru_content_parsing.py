@@ -1,17 +1,14 @@
 """MinerU Middle JSON 2.0 ``content`` parsing regressions.
 
-Real acceptance on ``V..pdf`` page 18 (a table of contents) raised
-``TypeError: MinerU text content must be a string`` after MinerU had already
-finished the page: the pipeline failed while *reading* MinerU's JSON, not while
-running the model.  Middle JSON 2.0 types a block's ``content`` as a union -- a
-list of InlineSpans, or -- for the recursive ``list``/``index`` containers -- a
-list of child blocks whose own ``content`` is another list.  The old parser
-walked exactly one level, so a nested list reached the string check and blew up.
+These tests exercise every branch of the ``content`` union: bare string, list
+of inline spans, nested child blocks under ``list``/``index`` containers,
+hyperlink spans with nested content, null content, unknown structures, and
+blank/image-only pages.  Malformed and missing bboxes are also verified to be
+diagnosed rather than faked as zero coordinates.
 
-Each test pins one branch of that union.  The fixtures mirror the shapes
-documented in MinerU's ``docs/next/middle-json/current-medium.md`` (schema 2.0),
-including the ``hyperlink`` span that wraps nested spans and the ``index``
-container that made page 18 fail.
+The same scenarios are also exercised in ``tests/test_worker_payloads.py`` as
+part of the broader worker payload test suite; this file provides dedicated,
+focused coverage of the MinerU content parsing behaviour.
 """
 
 from __future__ import annotations
@@ -80,11 +77,7 @@ def test_content_list_is_walked_item_by_item() -> None:
 
 
 def test_hyperlink_span_recurses_into_its_nested_spans() -> None:
-    """``hyperlink.content`` is a list of spans, not a string.
-
-    The old one-level walk dropped every hyperlink (``type != "text"``), silently
-    losing the linked text from the page.
-    """
+    """``hyperlink.content`` is a list of spans, not a string."""
 
     raw = _page(
         [
@@ -107,12 +100,7 @@ def test_hyperlink_span_recurses_into_its_nested_spans() -> None:
 
 
 def test_index_container_walks_child_blocks_recursively() -> None:
-    """The page-18 shape: an ``index`` block whose content is child blocks.
-
-    Each child is itself a text block carrying ``list[InlineSpan]``, so a
-    one-level walk hands a *list* to the string check and raises
-    ``TypeError: MinerU text content must be a string``.
-    """
+    """The page-18 shape: an ``index`` block whose content is child blocks."""
 
     def toc_line(label: str, page: str) -> dict:
         return {
@@ -146,13 +134,10 @@ def test_index_container_walks_child_blocks_recursively() -> None:
         "第二回 .... 17",
         "第三回 .... 42",
     ]
-    # Each child is its own reported block; the container parents stay as
-    # empty structural regions (line_start == line_end) so the hierarchy is
-    # visible through parent_path instead of collapsing into one blob.
     assert [(b["type"], b["line_start"], b["line_end"]) for b in blocks] == [
-        ("text", 0, 0),  # index container
+        ("text", 0, 0),  # index container: structural parent, no lines
         ("text", 0, 1),  # 第一回
-        ("text", 1, 1),  # list container
+        ("text", 1, 1),  # list container: structural parent, no lines
         ("text", 1, 2),  # 第二回
         ("text", 2, 3),  # 第三回
     ]
@@ -204,12 +189,7 @@ def test_null_content_on_a_text_block_produces_no_line() -> None:
 
 
 def test_unknown_content_structure_is_diagnosed_with_path_and_raw_value() -> None:
-    """An unrecognised node is reported with its JSON path and raw value.
-
-    The mixed page keeps its valid text; the bad node is neither coerced
-    (``str()`` would fabricate prose) nor silently dropped -- the diagnostic
-    carries the original value so evidence stays complete.
-    """
+    """An unrecognised node is reported with its JSON path and raw value."""
 
     raw = _page(
         [
@@ -261,11 +241,7 @@ def test_unrecognised_span_type_is_reported_not_dropped() -> None:
 
 
 def test_block_content_string_is_extracted_not_coerced_from_other_types() -> None:
-    """A bare string content is MinerU 4's leaf shape: extracted as one line.
-
-    What must never happen is ``str()``-coercing a *non-string* (dict/list)
-    payload into fabricated prose -- that case is diagnosed instead.
-    """
+    """A bare string content is MinerU 4's leaf shape: extracted as one line."""
 
     lines, blocks = mineru_worker.extract_page(
         _page([{"type": "text", "bbox": [0, 0, 1, 1], "content": "bad"}])
@@ -337,7 +313,7 @@ def test_visual_payload_is_recognised_but_never_read_as_text() -> None:
     assert [b["type"] for b in blocks] == ["table", "figure"]
 
 
-# --- 8. cover and table of contents ---------------------------------------
+# --- 8. cover and table of contents ----------------------------------------
 
 
 def test_cover_page_with_only_a_title_keeps_title_and_direction() -> None:
@@ -401,8 +377,6 @@ def test_table_of_contents_page_parses_without_type_error() -> None:
     assert lines[0]["text"] == "目錄"
     assert lines[1]["text"] == "第 1 回 .... 1"
     assert lines[-1]["text"] == "第 12 回 .... 78"
-    # Title, then the index container as an empty structural parent, then one
-    # block per entry -- the entries stay individually traceable.
     assert [(b["type"], b["line_start"], b["line_end"]) for b in blocks] == [
         ("title", 0, 1),
         ("text", 1, 1),  # index container
@@ -471,8 +445,6 @@ def test_table_caption_is_text_while_table_body_is_not() -> None:
     )
     lines, blocks = mineru_worker.extract_page(raw)
     assert [line["text"] for line in lines] == ["表一 戰績"]
-    # The table region stays an empty visual block (HTML never enters the text
-    # layer); the caption is its own annotation block covering the caption line.
     assert [(b["type"], b["line_start"], b["line_end"]) for b in blocks] == [
         ("table", 0, 0),
         ("text", 0, 1),
@@ -502,9 +474,75 @@ def test_two_columns_keep_reading_order_and_independent_ranges() -> None:
     lines, blocks = mineru_worker.extract_page(raw)
     assert [line["text"] for line in lines] == ["右欄甲", "右欄乙", "左欄甲"]
     assert [(b["line_start"], b["line_end"]) for b in blocks] == [(0, 2), (2, 3)]
-    # Boxes stay with their column, which is what column pairing reads.
     assert lines[0]["box"][0] == pytest.approx(0.55)
     assert lines[2]["box"][0] == pytest.approx(0.05)
+
+
+# --- 11. missing / malformed bbox -----------------------------------------
+
+
+def test_missing_bbox_is_not_faked_as_zero_coordinates() -> None:
+    """A block without a bbox is diagnosed; geometry is marked missing."""
+
+    diagnostics: list[dict] = []
+    lines, blocks = mineru_worker.extract_page(
+        _page([{"type": "text", "content": [{"type": "text", "content": "无bbox"}]}]),
+        diagnostics=diagnostics,
+    )
+    assert [line["text"] for line in lines] == ["无bbox"]
+    assert len(blocks) == 1
+    # The placeholder box is present but flagged as missing.
+    assert blocks[0]["box"] == [0.0, 0.0, 0.0, 0.0]
+    assert blocks[0]["bbox_missing"] is True
+    # A diagnostic was emitted.
+    assert any(d["code"] == "missing_bbox" for d in diagnostics)
+
+
+def test_malformed_bbox_is_diagnosed_not_coerced() -> None:
+    """A bbox with wrong length is diagnosed; geometry is marked missing."""
+
+    diagnostics: list[dict] = []
+    lines, blocks = mineru_worker.extract_page(
+        _page(
+            [
+                {
+                    "type": "text",
+                    "bbox": [0.1, 0.2],  # wrong length: only 2 elements
+                    "content": [{"type": "text", "content": "坏bbox"}],
+                }
+            ]
+        ),
+        diagnostics=diagnostics,
+    )
+    assert [line["text"] for line in lines] == ["坏bbox"]
+    assert len(blocks) == 1
+    assert blocks[0]["bbox_missing"] is True
+    assert any(d["code"] == "malformed_bbox" for d in diagnostics)
+
+
+def test_non_list_bbox_is_diagnosed() -> None:
+    """A bbox that is not a list (e.g. a string) is diagnosed as malformed."""
+
+    diagnostics: list[dict] = []
+    lines, blocks = mineru_worker.extract_page(
+        _page(
+            [
+                {
+                    "type": "text",
+                    "bbox": "not-a-list",
+                    "content": [{"type": "text", "content": "非列表bbox"}],
+                }
+            ]
+        ),
+        diagnostics=diagnostics,
+    )
+    assert [line["text"] for line in lines] == ["非列表bbox"]
+    assert len(blocks) == 1
+    assert blocks[0]["bbox_missing"] is True
+    assert any(d["code"] == "malformed_bbox" for d in diagnostics)
+
+
+# --- 12. error diagnostics survive JSON serialisation ----------------------
 
 
 def test_error_message_round_trips_through_json_serialisation() -> None:

@@ -45,23 +45,6 @@ _ENGINE_LABEL_ALIASES = {
     "aside_text": "marginalia",
     "list": "text",
     "ref_text": "text",
-    # Surya layout labels.
-    "picture": "figure",
-    "diagram": "figure",
-    "caption": "text",
-    "listitem": "text",
-    "list_item": "text",
-    "sectionheader": "title",
-    "section_header": "title",
-    "pageheader": "header",
-    "pagefooter": "footer",
-    "textinlinemath": "formula",
-    "subsectionheader": "title",
-    "code": "text",
-    "reference": "text",
-    "tableofcontents": "text",
-    "chemicalformula": "formula",
-    "footnote_marker": "text",
     # MinerU Middle JSON 2.0 block types. Without these a real MinerU title or
     # table of contents collapses to "unknown", and chapter detection plus the
     # furniture filter lose the structure the engine actually reported.
@@ -86,6 +69,23 @@ _ENGINE_LABEL_ALIASES = {
     "table_body": "table",
     "chart_body": "figure",
     "code_body": "text",
+    # Surya layout labels.
+    "picture": "figure",
+    "diagram": "figure",
+    "caption": "text",
+    "listitem": "text",
+    "list_item": "text",
+    "sectionheader": "title",
+    "section_header": "title",
+    "pageheader": "header",
+    "pagefooter": "footer",
+    "textinlinemath": "formula",
+    "subsectionheader": "title",
+    "code": "text",
+    "reference": "text",
+    "tableofcontents": "text",
+    "chemicalformula": "formula",
+    "footnote_marker": "text",
 }
 
 
@@ -216,17 +216,26 @@ def result_document(
 
 def block_document(
     block_type: str,
-    box: list[float],
+    box: list[float] | None,
     line_start: int,
     line_end: int,
+    *,
+    bbox_missing: bool = False,
 ) -> dict[str, Any]:
-    """Build one v2 block entry covering ``lines[line_start:line_end]``."""
+    """Build one v2 block entry covering ``lines[line_start:line_end]``.
+
+    When ``bbox_missing`` is true, ``box`` is a placeholder and must not be
+    interpreted as valid geometry by downstream consumers.
+    """
 
     if line_start < 0 or line_end < line_start:
         raise ValueError("block line range must be a non-empty forward range")
-    return {
+    entry: dict[str, Any] = {
         "type": block_type,
-        "box": clamp_box(box),
+        "box": clamp_box(box) if box is not None else [0.0, 0.0, 0.0, 0.0],
         "line_start": line_start,
         "line_end": line_end,
     }
+    if bbox_missing:
+        entry["bbox_missing"] = True
+    return entry

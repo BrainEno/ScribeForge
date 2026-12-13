@@ -42,7 +42,7 @@ __all__ = [
 # Characters that only ever separate *lines*: OCR engines emit them where they
 # chose to break a paragraph, and neither engine's choice is content the page
 # prints. Word spaces are deliberately not in this set -- see fold_for_alignment.
-_LINE_BREAK_CHARACTERS = frozenset("\n\r\v\f  ﻿")
+_LINE_BREAK_CHARACTERS = frozenset("\n\r\v\f\u2028\u2029\ufeff")
 
 # Each group lists characters that are orthographically interchangeable for the
 # purposes of comparison. The first character is the canonical form; the rest fold
