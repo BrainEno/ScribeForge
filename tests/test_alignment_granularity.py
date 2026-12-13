@@ -355,6 +355,3 @@ def test_line_break_fold_does_not_leak_into_adjudication_keys() -> None:
     # But a pure line-break difference is reported as variant-only there too,
     # because no reader-visible character differs.
     assert fold_for_comparison("新\n冊") != fold_for_comparison("新冊")
-
-
-# --- cross-side geometry: never merge text from another region --------------
