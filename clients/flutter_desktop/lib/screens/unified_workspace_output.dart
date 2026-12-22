@@ -43,16 +43,18 @@ extension _WorkspaceOutput on _UnifiedWorkspaceState {
         onError: (chunk) => buffer.write(chunk),
       );
       if (!mounted) return;
+      final s = DesktopStrings.of(context);
       if (exitCode == 0) {
         _updateWorkspace(() {
-          _notice = '导出成功：$outputPath';
+          _notice = s.exportSuccessNotice(outputPath);
         });
       } else {
         _updateWorkspace(() => _error = buffer.toString().trim());
       }
     } catch (exc) {
       if (!mounted) return;
-      _updateWorkspace(() => _error = '导出失败：$exc');
+      final s = DesktopStrings.of(context);
+      _updateWorkspace(() => _error = s.exportFailureError(exc));
     } finally {
       if (mounted) _updateWorkspace(() => _busy = false);
     }
@@ -106,7 +108,7 @@ extension _WorkspaceOutput on _UnifiedWorkspaceState {
           if (index >= 0) {
             _selectedReviewIndex = index;
           } else {
-            _notice = '此配对不在最新待复核队列中。请重新运行导出前检查。';
+            _notice = DesktopStrings.of(context).exportPairNotInQueueNotice;
           }
         });
       case ExportReadinessDestination.evidence:
@@ -157,7 +159,9 @@ extension _WorkspaceOutput on _UnifiedWorkspaceState {
         await _refreshStatus(waitForInFlight: true);
         if (mounted && _projectStorePath == store && saved == true) {
           _updateWorkspace(
-            () => _notice = '已记录第 ${page + 1} 页的无文字确认，可重新执行导出前检查。',
+            () =>
+                _notice = DesktopStrings.of(context)
+                    .exportTextlessConfirmedNotice(page + 1),
           );
         }
       case ExportReadinessDestination.safety:
@@ -195,7 +199,7 @@ extension _WorkspaceOutput on _UnifiedWorkspaceState {
 
   Future<void> _pickExportOutput() async {
     final directory = await _filePicker.getDirectoryPath(
-      dialogTitle: '选择导出文件夹',
+      dialogTitle: DesktopStrings.of(context).exportPickFolderTitle,
     );
     if (!mounted || directory == null) return;
     _updateWorkspace(() {
@@ -240,12 +244,13 @@ extension _WorkspaceOutput on _UnifiedWorkspaceState {
   // ========================================================= 导出页面
 
   Widget _buildExportPage() {
+    final s = DesktopStrings.of(context);
     return ScribePageBody(
       children: <Widget>[
-        const ScribePageHeader(
+        ScribePageHeader(
           icon: Icons.publish_outlined,
-          title: '导出成品',
-          subtitle: '把已验证的文字写出为 EPUB 3 或 DOCX。先检查阻塞项，再生成文件。',
+          title: s.exportPageTitle,
+          subtitle: s.exportPageSubtitle,
         ),
         const SizedBox(height: ScribeSpacing.x4),
         Wrap(
@@ -258,7 +263,7 @@ extension _WorkspaceOutput on _UnifiedWorkspaceState {
                   ? null
                   : _inspectExportReadiness,
               icon: const Icon(Icons.fact_check_outlined),
-              label: const Text('导出前检查'),
+              label: Text(s.exportReadinessButton),
             ),
             OutlinedButton.icon(
               key: const ValueKey('open-book-diagnosis'),
@@ -278,30 +283,31 @@ extension _WorkspaceOutput on _UnifiedWorkspaceState {
                       ),
                     ),
               icon: const Icon(Icons.compare_arrows),
-              label: const Text('检查 EPUB 与原书页数'),
+              label: Text(s.exportBookDiagnosisButton),
             ),
             OutlinedButton.icon(
               key: const ValueKey('open-export-verification'),
               onPressed: _busy ? null : _openExportVerification,
               icon: const Icon(Icons.verified_outlined),
-              label: const Text('校验已导出的文件'),
+              label: Text(s.exportVerificationButton),
             ),
           ],
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: ScribeSpacing.x5),
         _buildExportForm(),
       ],
     );
   }
 
   Widget _buildExportForm() {
+    final s = DesktopStrings.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         ScribeAdaptivePair(
           primary: ScribeSectionCard(
             icon: Icons.menu_book_outlined,
-            title: '文件与书籍信息',
+            title: s.exportFileSectionTitle,
             child: Column(
               children: <Widget>[
                 DropdownButtonFormField<String>(
@@ -314,65 +320,65 @@ extension _WorkspaceOutput on _UnifiedWorkspaceState {
                     _exportFormatEpub = value == 'epub';
                     _updateExportOutputPath();
                   }),
-                  decoration: const InputDecoration(labelText: '导出格式'),
+                  decoration: InputDecoration(labelText: s.exportFormatLabel),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: ScribeSpacing.x3),
                 TextField(
                   controller: _exportOutputController,
-                  decoration: const InputDecoration(
-                    labelText: '输出文件',
-                    hintText: '选择导出文件夹，文件名按书名和格式生成',
-                    suffixIcon: Icon(Icons.folder_open_outlined),
+                  decoration: InputDecoration(
+                    labelText: s.exportOutputFileLabel,
+                    hintText: s.exportOutputFileHint,
+                    suffixIcon: const Icon(Icons.folder_open_outlined),
                   ),
                   readOnly: true,
                   onTap: _pickExportOutput,
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: ScribeSpacing.x3),
                 TextField(
                   controller: _exportLanguageController,
-                  decoration: const InputDecoration(
-                    labelText: '语言（BCP 47，如 zh）',
-                  ),
+                  decoration: InputDecoration(labelText: s.exportLanguageLabel),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: ScribeSpacing.x3),
                 TextField(
                   controller: _exportTitleController,
-                  decoration: const InputDecoration(labelText: '书名（可选）'),
+                  decoration: InputDecoration(
+                    labelText: s.exportBookTitleLabel,
+                  ),
                   onChanged: (_) => _updateWorkspace(_updateExportOutputPath),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: ScribeSpacing.x3),
                 TextField(
                   controller: _exportAuthorController,
-                  decoration: const InputDecoration(labelText: '作者（可选）'),
+                  decoration: InputDecoration(labelText: s.exportAuthorLabel),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: ScribeSpacing.x3),
               ],
             ),
           ),
           secondary: ScribeSectionCard(
             icon: Icons.tune,
-            title: '版式与校验',
+            title: s.exportLayoutSectionTitle,
             child: Column(
               children: <Widget>[
                 CheckboxListTile(
                   value: _exportLayoutChapter,
-                  title: const Text('按章节布局（EPUB）'),
-                  subtitle: const Text('关闭后每页一个文档（便于核对扫描）'),
+                  title: Text(s.exportLayoutChapterTitle),
+                  subtitle: Text(s.exportLayoutChapterSubtitle),
                   onChanged: (v) =>
                       _updateWorkspace(() => _exportLayoutChapter = v ?? true),
                 ),
                 CheckboxListTile(
                   value: _exportStrictAcceptance,
-                  title: const Text('严格接受校验'),
-                  subtitle: const Text('有待抽查的配对时拒绝导出（退出码 2）'),
+                  title: Text(s.exportStrictAcceptanceTitle),
+                  subtitle: Text(s.exportStrictAcceptanceSubtitle),
                   onChanged: (v) => _updateWorkspace(
                     () => _exportStrictAcceptance = v ?? false,
                   ),
                 ),
                 CheckboxListTile(
                   value: _exportIncludePageFurniture,
-                  title: const Text('保留页眉、页脚与页码'),
-                  subtitle: const Text('包含已识别的页边行；未裁决分歧仍会阻止可信导出。'),
+                  title: Text(s.exportIncludeFurnitureTitle),
+                  subtitle: Text(s.exportIncludeFurnitureSubtitle),
                   onChanged: (v) => _updateWorkspace(
                     () => _exportIncludePageFurniture = v ?? false,
                   ),
@@ -381,13 +387,13 @@ extension _WorkspaceOutput on _UnifiedWorkspaceState {
             ),
           ),
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: ScribeSpacing.x5),
         SizedBox(
           width: double.infinity,
           height: 48,
           child: FilledButton.icon(
             icon: Icon(_busy ? Icons.hourglass_empty : Icons.output),
-            label: Text(_busy ? '导出中…' : '开始导出'),
+            label: Text(_busy ? s.exportInProgressButton : s.exportStartButton),
             onPressed:
                 _busy ||
                     _projectStorePath == null ||

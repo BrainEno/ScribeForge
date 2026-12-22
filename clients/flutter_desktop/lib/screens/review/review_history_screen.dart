@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../../models/review_history.dart';
 import '../../models/review_triage.dart';
 import '../../services/review_history_service.dart';
+import '../../theme/scribe_theme.dart';
 
 Future<void> showReviewHistory(
   BuildContext context, {
@@ -117,7 +118,12 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
   Widget _header(BuildContext context) {
     final batch = _batch;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+      padding: const EdgeInsets.fromLTRB(
+        ScribeSpacing.x4,
+        ScribeSpacing.x3,
+        ScribeSpacing.x4,
+        ScribeSpacing.x2,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -127,7 +133,7 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
               style: Theme.of(context).textTheme.titleMedium,
             ),
           const Text('只读。时间线包含已被替代或引用旧核验的记录，不代表最终导出内容。'),
-          const SizedBox(height: 6),
+          const SizedBox(height: ScribeSpacing.x15),
           Wrap(
             spacing: 8,
             runSpacing: 4,
@@ -164,7 +170,7 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
     final error = _error;
     if (_loading)
       return const Padding(
-        padding: EdgeInsets.all(16),
+        padding: EdgeInsets.all(ScribeSpacing.x4),
         child: LinearProgressIndicator(),
       );
     if (error != null) {
@@ -175,7 +181,7 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
     }
     if (_batch?.nextBeforeId != null) {
       return Padding(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(ScribeSpacing.x3),
         child: Center(
           child: OutlinedButton.icon(
             key: const ValueKey('history-next-page'),
@@ -187,7 +193,7 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
       );
     }
     return Padding(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(ScribeSpacing.x4),
       child: Text(
         _records.isEmpty
             ? (_filter.isEmpty ? '这本书还没有已写入的决策。' : '没有符合筛选的决策。')
@@ -216,7 +222,10 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
         if (index > _records.length) return _footer();
         final record = _records[index - 1];
         return Card(
-          margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          margin: const EdgeInsets.symmetric(
+            horizontal: ScribeSpacing.x3,
+            vertical: ScribeSpacing.x1,
+          ),
           child: ListTile(
             key: ValueKey('history-decision-${record.id}'),
             title: Text('#${record.id} · ${record.location}'),
@@ -314,7 +323,7 @@ class _HistoryFilterDialogState extends State<_HistoryFilterDialog> {
               validator: _validateNumber,
               onFieldSubmitted: (_) => _apply(),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: ScribeSpacing.x2),
             TextFormField(
               controller: _pair,
               keyboardType: TextInputType.number,
@@ -326,7 +335,7 @@ class _HistoryFilterDialogState extends State<_HistoryFilterDialog> {
                   : _validateNumber(value),
               onFieldSubmitted: (_) => _apply(),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: ScribeSpacing.x2),
             DropdownButtonFormField<String>(
               initialValue: _actor?.value ?? '',
               isExpanded: true,
@@ -452,7 +461,7 @@ class _HistoryRecordScreenState extends State<_HistoryRecordScreen> {
 
   Widget _metadata(ReviewHistoryRecord record) => Card(
     child: Padding(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(ScribeSpacing.x35),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -471,7 +480,7 @@ class _HistoryRecordScreenState extends State<_HistoryRecordScreen> {
             Text('接受时记录的风险：${(record.riskScore! * 100).round()}%'),
           if (record.riskReasons.isNotEmpty)
             Text(record.riskReasons.map(reviewReasonLabel).join('、')),
-          const SizedBox(height: 8),
+          const SizedBox(height: ScribeSpacing.x2),
           const Text('保存在记录里的证据引用（不是文件完整性校验）：'),
           if (record.citationInvalid) const Text('引用字段无效或损坏。'),
           if (!record.citationInvalid && record.evidenceRefs.isEmpty)
@@ -484,7 +493,7 @@ class _HistoryRecordScreenState extends State<_HistoryRecordScreen> {
 
   Widget _textCard(ReviewHistoryRecord record, String title) => Card(
     child: Padding(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(ScribeSpacing.x35),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
@@ -493,7 +502,7 @@ class _HistoryRecordScreenState extends State<_HistoryRecordScreen> {
             style: Theme.of(context).textTheme.titleSmall,
           ),
           if (record.textTruncated) const Text('以下为节选，未显示后续内容。'),
-          const SizedBox(height: 8),
+          const SizedBox(height: ScribeSpacing.x2),
           SelectableText(record.text.isEmpty ? '（空文字）' : record.text),
         ],
       ),
@@ -540,7 +549,7 @@ class _HistoryRecordScreenState extends State<_HistoryRecordScreen> {
         ],
       ),
       body: ListView(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(ScribeSpacing.x3),
         children: <Widget>[
           _metadata(preview),
           _texts(preview),
@@ -549,7 +558,7 @@ class _HistoryRecordScreenState extends State<_HistoryRecordScreen> {
             _HistoryError(message: error, onRetry: _load),
           if (_comparisonError case final error?)
             Padding(
-              padding: const EdgeInsets.all(8),
+              padding: const EdgeInsets.all(ScribeSpacing.x2),
               child: SelectableText(error),
             ),
           if (record?.previousDecisionId != null && _previous == null)
@@ -575,7 +584,7 @@ class _HistoryError extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.all(12),
+    padding: const EdgeInsets.all(ScribeSpacing.x3),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[

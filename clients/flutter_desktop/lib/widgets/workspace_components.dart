@@ -560,7 +560,7 @@ class ScribeStepList extends StatelessWidget {
       height: 26,
       decoration: BoxDecoration(
         color: background,
-        borderRadius: BorderRadius.circular(13),
+        borderRadius: BorderRadius.circular(ScribeRadii.card),
         border: Border.all(
           color: state == ScribeStepState.active
               ? ScribePalette.forest
@@ -621,7 +621,7 @@ class ScribeTrustFooter extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   const Padding(
-                    padding: EdgeInsets.only(top: 5),
+                    padding: EdgeInsets.only(top: ScribeSpacing.x15),
                     child: SizedBox(
                       width: 4,
                       height: 4,

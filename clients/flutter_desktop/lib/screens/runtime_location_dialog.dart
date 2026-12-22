@@ -8,6 +8,8 @@ import '../models/runtime_status.dart';
 import '../services/desktop_file_picker.dart';
 import '../services/runtime_location_service.dart';
 import '../services/settings_store.dart';
+import '../theme/scribe_theme.dart';
+import '../widgets/responsive_dialog_body.dart';
 
 typedef ActivateRuntimeLocation = Future<SettingsSaveResult> Function(
   RuntimeLocation location,
@@ -248,7 +250,7 @@ class _RuntimeLocationDialogState extends State<RuntimeLocationDialog> {
               autocorrect: false,
             ),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: ScribeSpacing.x2),
           OutlinedButton.icon(
             key: buttonKey,
             onPressed: _busy ? null : () => _chooseDirectory(controller, label),
@@ -257,7 +259,7 @@ class _RuntimeLocationDialogState extends State<RuntimeLocationDialog> {
           ),
         ],
       ),
-      const SizedBox(height: 4),
+      const SizedBox(height: ScribeSpacing.x1),
       Text(help, style: Theme.of(context).textTheme.bodySmall),
     ],
   );
@@ -278,12 +280,12 @@ class _RuntimeLocationDialogState extends State<RuntimeLocationDialog> {
           ? theme.colorScheme.surfaceContainerHigh
           : theme.colorScheme.errorContainer,
       child: Padding(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(ScribeSpacing.x3),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             Text(headline, style: theme.textTheme.titleSmall),
-            const SizedBox(height: 8),
+            const SizedBox(height: ScribeSpacing.x2),
             SelectableText('运行环境：${report.runtimeRoot}'),
             SelectableText('模型：${report.modelsRoot}'),
             Text(
@@ -318,7 +320,7 @@ class _RuntimeLocationDialogState extends State<RuntimeLocationDialog> {
         const Text('正在检查目录、准备安装工具…'),
       for (final name in RuntimeLocationCheck.coreBackends)
         if (_progress[name] case final event?) ...<Widget>[
-          const SizedBox(height: 6),
+          const SizedBox(height: ScribeSpacing.x15),
           Text(
             '${_backendTitle(name)}：${_progressTitle(event)} '
             '（${event.completedSteps}/${event.totalSteps} 步）',
@@ -363,18 +365,19 @@ class _RuntimeLocationDialogState extends State<RuntimeLocationDialog> {
       canPop: !_busy,
       child: AlertDialog(
         title: const Text('运行环境与模型位置'),
-        content: SizedBox(
-          width: 620,
+        content: ResponsiveDialogBody(
+          maxWidth: 620,
+          scrollable: false,
           child: SingleChildScrollView(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 const Text('先检查、再配置、最后切换。应用会继续使用原配置，直到你确认启用新环境。'),
                 if (widget.activeRuntimeRoot case final root?) ...<Widget>[
-                  const SizedBox(height: 8),
+                  const SizedBox(height: ScribeSpacing.x2),
                   SelectableText('当前运行目录：$root'),
                 ],
-                const SizedBox(height: 12),
+                const SizedBox(height: ScribeSpacing.x3),
                 Wrap(
                   spacing: 8,
                   children: <Widget>[
@@ -398,7 +401,7 @@ class _RuntimeLocationDialogState extends State<RuntimeLocationDialog> {
                   help: '可选另一块磁盘。首次设置请选择空目录；该目录存放解释器、依赖和缓存。',
                   buttonKey: const ValueKey('pick-runtime-location'),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: ScribeSpacing.x3),
                 _pathField(
                   controller: _models,
                   label: '已有的模型目录（选填）',
@@ -407,29 +410,29 @@ class _RuntimeLocationDialogState extends State<RuntimeLocationDialog> {
                   buttonKey: const ValueKey('pick-existing-model-location'),
                 ),
                 if (_busy && _phase != _LocationPhase.preparing) ...<Widget>[
-                  const SizedBox(height: 12),
+                  const SizedBox(height: ScribeSpacing.x3),
                   const LinearProgressIndicator(),
                 ],
                 if (checked != null) ...<Widget>[
-                  const SizedBox(height: 12),
+                  const SizedBox(height: ScribeSpacing.x3),
                   _buildCandidateReport(checked),
                   if (_targetIsActive)
                     const Text('这是当前位置。不需要切换；若有故障，请使用现有环境的修复入口。'),
                 ],
                 _buildProgress(),
                 if (_verified != null) ...<Widget>[
-                  const SizedBox(height: 12),
+                  const SizedBox(height: ScribeSpacing.x3),
                   Text(
                     '两个引擎均已识别示例。可以切换，原目录中的文件会保留。',
                     style: theme.textTheme.titleSmall,
                   ),
                 ],
                 if (_cancelled) ...<Widget>[
-                  const SizedBox(height: 12),
+                  const SizedBox(height: ScribeSpacing.x3),
                   const Text('已停止配置，当前环境未切换。再次配置会复用候选目录里已完成的安装。'),
                 ],
                 if (_error case final error?) ...<Widget>[
-                  const SizedBox(height: 12),
+                  const SizedBox(height: ScribeSpacing.x3),
                   if (_selection.usesExistingModels) ...<Widget>[
                     Text(
                       '想直接复用这份已有模型、不必先建立新环境？请回到'
@@ -438,7 +441,7 @@ class _RuntimeLocationDialogState extends State<RuntimeLocationDialog> {
                       key: const ValueKey('model-reuse-guidance'),
                       style: theme.textTheme.bodySmall,
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: ScribeSpacing.x15),
                   ],
                   SelectableText(
                     '$error',

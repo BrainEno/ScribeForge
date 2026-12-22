@@ -185,12 +185,12 @@ class _ReviewWorkspacePageState extends State<ReviewWorkspacePage> {
         title: '复核队列',
         subtitle: '比较原始候选和图像。只有明确记录后，人工决策才会写入证据链。',
       ),
-      const SizedBox(height: 4),
+      const SizedBox(height: ScribeSpacing.x1),
       Text(
         '快捷键：Alt+←/→ 上一项/下一项；Ctrl+J 聚焦决策输入；Ctrl+G 聚焦跳页；Alt+1/2/3 填入候选；Ctrl+Enter 明确记录。',
         style: Theme.of(context).textTheme.bodySmall,
       ),
-      const SizedBox(height: 14),
+      const SizedBox(height: ScribeSpacing.x35),
       Wrap(
         crossAxisAlignment: WrapCrossAlignment.center,
         spacing: 8,
@@ -242,7 +242,7 @@ class _ReviewWorkspacePageState extends State<ReviewWorkspacePage> {
             TextButton(onPressed: _clearFilters, child: const Text('清除筛选')),
         ],
       ),
-      const SizedBox(height: 8),
+      const SizedBox(height: ScribeSpacing.x2),
       Text(
         _query.filtersItems
             ? '显示 ${result.indexes.length} / ${widget.queue.length} 项 · ${result.matchingPages} 页。未显示的项目仍需复核。'
@@ -364,7 +364,7 @@ class _ReviewWorkspacePageState extends State<ReviewWorkspacePage> {
           );
     final header = <Widget>[
       _heading(result),
-      const SizedBox(height: 12),
+      const SizedBox(height: ScribeSpacing.x3),
       if (status != null) status,
       if (navigation != null) navigation,
     ];
@@ -396,7 +396,7 @@ class _ReviewWorkspacePageState extends State<ReviewWorkspacePage> {
               children: <Widget>[
                 ...header,
                 if (evidence != null) ...<Widget>[
-                  const SizedBox(height: 8),
+                  const SizedBox(height: ScribeSpacing.x2),
                   Expanded(
                     child: SingleChildScrollView(
                       key: const PageStorageKey('review-evidence-scroll'),

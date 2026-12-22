@@ -131,16 +131,21 @@ class _ProcessingReportSheetState extends State<ProcessingReportSheet> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               Padding(
-                padding: const EdgeInsets.fromLTRB(20, 16, 12, 8),
+                padding: const EdgeInsets.fromLTRB(
+                  ScribeSpacing.x5,
+                  ScribeSpacing.x4,
+                  ScribeSpacing.x3,
+                  ScribeSpacing.x2,
+                ),
                 child: Row(
                   children: <Widget>[
                     const Icon(Icons.assessment_outlined),
-                    const SizedBox(width: 8),
+                    const SizedBox(width: ScribeSpacing.x2),
                     Expanded(
                       child: Text(
                         '处理报告${report != null && report.title.isNotEmpty ? '：${report.title}' : ''}',
                         style: const TextStyle(
-                          fontSize: 18,
+                          fontSize: ScribeType.headline,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -163,15 +168,23 @@ class _ProcessingReportSheetState extends State<ProcessingReportSheet> {
               ),
               if (widget.processing)
                 const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 20),
+                  padding: EdgeInsets.symmetric(horizontal: ScribeSpacing.x5),
                   child: Text(
                     '处理正在进行中；为避免展示过期数据，报告将在处理完成后刷新。',
-                    style: TextStyle(color: ScribePalette.amber, fontSize: 12),
+                    style: TextStyle(
+                      color: ScribePalette.amber,
+                      fontSize: ScribeType.caption,
+                    ),
                   ),
                 ),
               if (_notice != null)
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                  padding: const EdgeInsets.fromLTRB(
+                    ScribeSpacing.x5,
+                    0,
+                    ScribeSpacing.x5,
+                    ScribeSpacing.x2,
+                  ),
                   child: Text(
                     _notice!,
                     style: TextStyle(
@@ -201,7 +214,12 @@ class _ProcessingReportSheetState extends State<ProcessingReportSheet> {
   Widget _buildActionRow(ProcessingReportSnapshot? report) {
     final canCopy = report != null && !_loading;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+      padding: const EdgeInsets.fromLTRB(
+        ScribeSpacing.x5,
+        ScribeSpacing.x1,
+        ScribeSpacing.x5,
+        ScribeSpacing.x2,
+      ),
       child: Wrap(
         spacing: 8,
         runSpacing: 4,
@@ -247,12 +265,12 @@ class _ProcessingReportSheetState extends State<ProcessingReportSheet> {
 
   Widget _buildError(ScrollController controller) => ListView(
     controller: controller,
-    padding: const EdgeInsets.all(20),
+    padding: const EdgeInsets.all(ScribeSpacing.x5),
     children: <Widget>[
       Icon(Icons.error_outline, color: ScribePalette.amber, size: 40),
-      const SizedBox(height: 8),
-      Text(_error!, style: const TextStyle(fontSize: 13)),
-      const SizedBox(height: 12),
+      const SizedBox(height: ScribeSpacing.x2),
+      Text(_error!, style: const TextStyle(fontSize: ScribeType.label)),
+      const SizedBox(height: ScribeSpacing.x3),
       FilledButton.icon(
         key: const ValueKey('retry-report-button'),
         onPressed: _loading ? null : _refresh,
@@ -264,12 +282,12 @@ class _ProcessingReportSheetState extends State<ProcessingReportSheet> {
 
   Widget _buildEmpty(ScrollController controller) => ListView(
     controller: controller,
-    padding: const EdgeInsets.all(20),
+    padding: const EdgeInsets.all(ScribeSpacing.x5),
     children: const <Widget>[
       Text(
         '还没有可查看的报告。运行一次处理（即使部分失败）后，这里会显示 '
         '耗时、瓶颈、最慢页与风险分布。',
-        style: TextStyle(fontSize: 13),
+        style: TextStyle(fontSize: ScribeType.label),
       ),
     ],
   );
@@ -281,18 +299,18 @@ class _ProcessingReportSheetState extends State<ProcessingReportSheet> {
     final pages = _onlyReviewPages ? report.pagesNeedingReview : report.pages;
     return ListView(
       controller: controller,
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(ScribeSpacing.x5),
       children: <Widget>[
         _buildSummaryCards(report),
-        const SizedBox(height: 16),
+        const SizedBox(height: ScribeSpacing.x4),
         _buildEngineSection(report),
-        const SizedBox(height: 16),
+        const SizedBox(height: ScribeSpacing.x4),
         _buildSlowestPages(report),
-        const SizedBox(height: 16),
+        const SizedBox(height: ScribeSpacing.x4),
         _buildRiskSection(report),
-        const SizedBox(height: 16),
+        const SizedBox(height: ScribeSpacing.x4),
         _buildReviewSection(report),
-        const SizedBox(height: 16),
+        const SizedBox(height: ScribeSpacing.x4),
         Row(
           children: <Widget>[
             const Expanded(
@@ -309,9 +327,12 @@ class _ProcessingReportSheetState extends State<ProcessingReportSheet> {
             ),
           ],
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: ScribeSpacing.x2),
         if (pages.isEmpty)
-          const Text('没有需要抽查的页。', style: TextStyle(fontSize: 12))
+          const Text(
+            '没有需要抽查的页。',
+            style: TextStyle(fontSize: ScribeType.caption),
+          )
         else
           _buildPagesTable(pages),
       ],
@@ -347,7 +368,7 @@ class _ProcessingReportSheetState extends State<ProcessingReportSheet> {
 
   Widget _summaryCard(String label, String value, {String? subtitle}) => Card(
     child: Padding(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(ScribeSpacing.x3),
       child: SizedBox(
         width: 170,
         child: Column(
@@ -355,18 +376,27 @@ class _ProcessingReportSheetState extends State<ProcessingReportSheet> {
           children: <Widget>[
             Text(
               label,
-              style: TextStyle(color: ScribePalette.neutralInk, fontSize: 12),
+              style: TextStyle(
+                color: ScribePalette.neutralInk,
+                fontSize: ScribeType.caption,
+              ),
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: ScribeSpacing.x1),
             Text(
               value,
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+              style: const TextStyle(
+                fontSize: ScribeType.subhead,
+                fontWeight: FontWeight.w600,
+              ),
             ),
             if (subtitle != null) ...<Widget>[
-              const SizedBox(height: 4),
+              const SizedBox(height: ScribeSpacing.x1),
               Text(
                 subtitle,
-                style: TextStyle(color: ScribePalette.neutralInk, fontSize: 11),
+                style: TextStyle(
+                  color: ScribePalette.neutralInk,
+                  fontSize: ScribeType.micro,
+                ),
               ),
             ],
           ],
@@ -385,20 +415,20 @@ class _ProcessingReportSheetState extends State<ProcessingReportSheet> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         const Text('引擎耗时', style: TextStyle(fontWeight: FontWeight.w600)),
-        const SizedBox(height: 8),
+        const SizedBox(height: ScribeSpacing.x2),
         for (final engine in engines) ...<Widget>[
           Text(
             '${engine.engine}（${engine.stage}）：${_seconds(engine.observedSeconds)}，'
             '占比 ${_percent(engine.share)}',
-            style: const TextStyle(fontSize: 12),
+            style: const TextStyle(fontSize: ScribeType.caption),
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: ScribeSpacing.x1),
           LinearProgressIndicator(
             value: maxSeconds > 0
                 ? ((engine.observedSeconds ?? 0) / maxSeconds).clamp(0.0, 1.0)
                 : 0,
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: ScribeSpacing.x2),
         ],
       ],
     );
@@ -410,11 +440,11 @@ class _ProcessingReportSheetState extends State<ProcessingReportSheet> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         const Text('最慢页', style: TextStyle(fontWeight: FontWeight.w600)),
-        const SizedBox(height: 8),
+        const SizedBox(height: ScribeSpacing.x2),
         for (final page in report.slowestPages)
           Text(
             '第 ${page.pageIndex + 1} 页：${_seconds(page.observedSeconds)}',
-            style: const TextStyle(fontSize: 12),
+            style: const TextStyle(fontSize: ScribeType.caption),
           ),
       ],
     );
@@ -431,24 +461,27 @@ class _ProcessingReportSheetState extends State<ProcessingReportSheet> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         const Text('风险分布', style: TextStyle(fontWeight: FontWeight.w600)),
-        const SizedBox(height: 8),
+        const SizedBox(height: ScribeSpacing.x2),
         for (final bucket in report.riskDistribution) ...<Widget>[
           Text(
             '低风险 ${bucket.low} / 高风险 ${bucket.high}：${bucket.count} 个配对',
-            style: const TextStyle(fontSize: 12),
+            style: const TextStyle(fontSize: ScribeType.caption),
           ),
-          const SizedBox(height: 2),
+          const SizedBox(height: ScribeSpacing.x05),
           LinearProgressIndicator(
             value: maxCount > 0 ? bucket.count / maxCount : 0,
             backgroundColor: ScribePalette.amberSurface,
             color: ScribePalette.amber,
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: ScribeSpacing.x15),
         ],
         if (report.riskReasons.isNotEmpty)
           Text(
             '风险原因：${report.riskReasons.entries.map((entry) => '${entry.key} ×${entry.value}').join('，')}',
-            style: TextStyle(color: ScribePalette.neutralInk, fontSize: 11),
+            style: TextStyle(
+              color: ScribePalette.neutralInk,
+              fontSize: ScribeType.micro,
+            ),
           ),
       ],
     );
@@ -460,13 +493,13 @@ class _ProcessingReportSheetState extends State<ProcessingReportSheet> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         const Text('复核', style: TextStyle(fontWeight: FontWeight.w600)),
-        const SizedBox(height: 8),
+        const SizedBox(height: ScribeSpacing.x2),
         Text(
           '配对总数 ${review.pairs}：机器自动采纳 ${review.acceptedAutomatic}，'
           'VLM 采纳 ${review.acceptedVlm}，人工采纳 ${review.acceptedHuman}，'
           '待处理 ${review.openPairs}（高风险 ${review.openHighRisk}，'
           '阻塞 ${review.openBlocked}）。',
-          style: const TextStyle(fontSize: 12),
+          style: const TextStyle(fontSize: ScribeType.caption),
         ),
       ],
     );
@@ -522,11 +555,14 @@ class _PageCell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+    padding: const EdgeInsets.symmetric(
+      horizontal: ScribeSpacing.x15,
+      vertical: ScribeSpacing.x1,
+    ),
     child: Text(
       text,
       style: TextStyle(
-        fontSize: 11,
+        fontSize: ScribeType.micro,
         fontWeight: header ? FontWeight.w600 : FontWeight.normal,
       ),
     ),

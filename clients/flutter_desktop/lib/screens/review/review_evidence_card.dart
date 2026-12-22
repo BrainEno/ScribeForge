@@ -50,15 +50,18 @@ class ReviewEvidenceCard extends StatelessWidget {
 
   Widget _buildReviewEvidence(String label, String? text) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.only(bottom: ScribeSpacing.x2),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Text(
             label,
-            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
+            style: const TextStyle(
+              fontWeight: FontWeight.w600,
+              fontSize: ScribeType.caption,
+            ),
           ),
-          const SizedBox(height: 2),
+          const SizedBox(height: ScribeSpacing.x05),
           SelectableText(text == null || text.isEmpty ? '（无文本）' : text),
         ],
       ),
@@ -92,17 +95,20 @@ class ReviewEvidenceCard extends StatelessWidget {
 
   Widget _buildReviewImage(String label, String imagePath) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.only(bottom: ScribeSpacing.x2),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Text(
             label,
-            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
+            style: const TextStyle(
+              fontWeight: FontWeight.w600,
+              fontSize: ScribeType.caption,
+            ),
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: ScribeSpacing.x15),
           ClipRRect(
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(ScribeRadii.control),
             child: Image.file(
               File(imagePath),
               width: double.infinity,
@@ -164,9 +170,9 @@ class ReviewEvidenceCard extends StatelessWidget {
               ),
         },
         child: Card(
-          margin: const EdgeInsets.only(bottom: 10),
+          margin: const EdgeInsets.only(bottom: ScribeSpacing.x25),
           child: Padding(
-            padding: const EdgeInsets.all(14),
+            padding: const EdgeInsets.all(ScribeSpacing.x35),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
@@ -207,12 +213,12 @@ class ReviewEvidenceCard extends StatelessWidget {
                 ),
                 if (projectId != item.projectId)
                   Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.only(bottom: ScribeSpacing.x2),
                     child: Text(
                       '${item.projectTitle} · 项目 ${item.projectId}',
                       style: TextStyle(
                         color: ScribePalette.neutralInk,
-                        fontSize: 11,
+                        fontSize: ScribeType.micro,
                       ),
                     ),
                   ),
@@ -250,7 +256,7 @@ class ReviewEvidenceCard extends StatelessWidget {
                   _buildReviewEvidence('VLM 候选（仅供参考）', item.vlmText),
                   if (item.vlmUncertain)
                     Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.only(bottom: ScribeSpacing.x2),
                       child: Text(
                         '视觉模型标记为不确定；请勿将其视为自动结论。',
                         style: TextStyle(
@@ -260,7 +266,7 @@ class ReviewEvidenceCard extends StatelessWidget {
                       ),
                     ),
                 ],
-                const SizedBox(height: 4),
+                const SizedBox(height: ScribeSpacing.x1),
                 if (item.cropPath != null)
                   _buildReviewImage('候选区域裁切', item.cropPath!),
                 _buildReviewImage('原始页面图像', item.sourceImagePath),
@@ -269,7 +275,7 @@ class ReviewEvidenceCard extends StatelessWidget {
                   _buildReviewImage('OCR 坐标帧（预处理图像）', item.ocrFrameImagePath!),
                 if (item.coordinateFrame == 'unknown')
                   const Text('OCR 坐标帧未知或无法验证；请勿根据坐标推断原图位置。'),
-                const SizedBox(height: 12),
+                const SizedBox(height: ScribeSpacing.x3),
                 if (item.reviewToken == null)
                   const Text('此处理核心未提供核验版本；可查看证据，但请更新核心后再记录决策。'),
                 TextField(
@@ -283,7 +289,7 @@ class ReviewEvidenceCard extends StatelessWidget {
                     hintText: '比较上述证据后，输入你确认的文字',
                   ),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: ScribeSpacing.x2),
                 Wrap(
                   spacing: 8,
                   runSpacing: 4,

@@ -359,7 +359,7 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
               ),
               if (_busy)
                 const Padding(
-                  padding: EdgeInsets.all(8),
+                  padding: EdgeInsets.all(ScribeSpacing.x2),
                   child: SizedBox(
                     width: 16,
                     height: 16,
@@ -395,7 +395,7 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
+            padding: const EdgeInsets.all(ScribeSpacing.x6),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 560),
               child: Column(
@@ -404,22 +404,22 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
                 children: <Widget>[
                   if (error == null) ...<Widget>[
                     const CircularProgressIndicator(),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: ScribeSpacing.x4),
                     const Text('正在读取桌面设置…'),
                   ] else ...<Widget>[
                     Text(
                       '无法读取桌面设置',
                       style: Theme.of(context).textTheme.headlineSmall,
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: ScribeSpacing.x3),
                     const Text('为保护已有设置，工作台暂未初始化，也不会自动重置或覆盖文件。'),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: ScribeSpacing.x3),
                     SelectableText('配置文件：$path'),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: ScribeSpacing.x2),
                     SelectableText('系统错误：$error'),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: ScribeSpacing.x3),
                     const Text('请检查目录和文件权限、磁盘连接或其他程序占用，然后重试。'),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: ScribeSpacing.x4),
                     FilledButton.icon(
                       key: const ValueKey('retry-settings-read'),
                       onPressed: () {

@@ -475,20 +475,26 @@ class _CandidateComparisonScreenState extends State<CandidateComparisonScreen> {
   Widget build(BuildContext context) {
     final sourcePath = widget.sourcePdfPath;
     return Padding(
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(ScribeSpacing.x5),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           const Text(
             'OCR 候选比较',
-            style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+            style: TextStyle(
+              fontSize: ScribeType.title,
+              fontWeight: FontWeight.w600,
+            ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: ScribeSpacing.x2),
           Text(
             '并排比较原始 OCR EPUB，并单独保存人工质量评测。A/B 评测不会核准 OCR 内容、修改项目证据或解除可信导出的阻塞。',
-            style: TextStyle(color: ScribePalette.neutralInk, fontSize: 13),
+            style: TextStyle(
+              color: ScribePalette.neutralInk,
+              fontSize: ScribeType.label,
+            ),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: ScribeSpacing.x3),
           if (sourcePath == null)
             const Expanded(
               child: Center(child: Text('请先导入书籍或打开项目，再比较 OCR 候选。')),
@@ -496,10 +502,10 @@ class _CandidateComparisonScreenState extends State<CandidateComparisonScreen> {
           else ...[
             _buildCandidateActions(),
             if (_error != null || _notice != null) ...[
-              const SizedBox(height: 8),
+              const SizedBox(height: ScribeSpacing.x2),
               _buildMessage(),
             ],
-            const SizedBox(height: 12),
+            const SizedBox(height: ScribeSpacing.x3),
             Expanded(
               child: _candidateA == null || _candidateB == null
                   ? _buildCandidatePlaceholder()
@@ -552,12 +558,12 @@ class _CandidateComparisonScreenState extends State<CandidateComparisonScreen> {
 
   Widget _buildMessage() => Container(
     width: double.infinity,
-    padding: const EdgeInsets.all(10),
+    padding: const EdgeInsets.all(ScribeSpacing.x25),
     decoration: BoxDecoration(
       color: _error == null
           ? ScribePalette.successSurface
           : ScribePalette.amberSurface,
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BorderRadius.circular(ScribeRadii.control),
     ),
     child: SelectableText(_error ?? _notice!),
   );
@@ -570,7 +576,7 @@ class _CandidateComparisonScreenState extends State<CandidateComparisonScreen> {
         constraints: const BoxConstraints(maxWidth: 640),
         child: Card(
           child: Padding(
-            padding: const EdgeInsets.all(20),
+            padding: const EdgeInsets.all(ScribeSpacing.x5),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -579,10 +585,10 @@ class _CandidateComparisonScreenState extends State<CandidateComparisonScreen> {
                   '加载两份未验证候选 EPUB 后即可开始比较。',
                   style: TextStyle(fontWeight: FontWeight.w600),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: ScribeSpacing.x2),
                 Text('候选 A：${candidateA?.title ?? '尚未选择'}'),
                 Text('候选 B：${candidateB?.title ?? '尚未选择'}'),
-                const SizedBox(height: 12),
+                const SizedBox(height: ScribeSpacing.x3),
                 Text(
                   widget.canGenerateCandidates
                       ? '可直接导出原始候选；页眉页脚不会过滤，不能作为已校对成品。'
@@ -612,31 +618,37 @@ class _CandidateComparisonScreenState extends State<CandidateComparisonScreen> {
           Row(
             children: <Widget>[
               Expanded(child: _candidateCard('A', candidateA)),
-              const SizedBox(width: 10),
+              const SizedBox(width: ScribeSpacing.x25),
               Expanded(child: _candidateCard('B', candidateB)),
             ],
           ),
           if (!candidateA.isSourcePageAligned ||
               !candidateB.isSourcePageAligned)
             Padding(
-              padding: const EdgeInsets.only(top: 8),
+              padding: const EdgeInsets.only(top: ScribeSpacing.x2),
               child: Text(
                 '至少一份 EPUB 未用 page-N 文件名标记源页；当前按 spine 顺序对齐，请谨慎解释跨页差异。',
-                style: TextStyle(color: ScribePalette.amber, fontSize: 12),
+                style: TextStyle(
+                  color: ScribePalette.amber,
+                  fontSize: ScribeType.caption,
+                ),
               ),
             ),
-          const SizedBox(height: 8),
+          const SizedBox(height: ScribeSpacing.x2),
           _buildNavigation(pageDecision),
-          const SizedBox(height: 8),
+          const SizedBox(height: ScribeSpacing.x2),
           Text(
             '本页：${summary.sharedLines} 行相同 · ${summary.changedRows} 行差异',
-            style: TextStyle(color: ScribePalette.neutralInk, fontSize: 12),
+            style: TextStyle(
+              color: ScribePalette.neutralInk,
+              fontSize: ScribeType.caption,
+            ),
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: ScribeSpacing.x15),
           _buildDiffTable(),
-          const SizedBox(height: 16),
+          const SizedBox(height: ScribeSpacing.x4),
           _buildEvaluationControls(pageDecision),
-          const SizedBox(height: 12),
+          const SizedBox(height: ScribeSpacing.x3),
           _buildOverallEvaluation(),
         ],
       ),
@@ -645,21 +657,27 @@ class _CandidateComparisonScreenState extends State<CandidateComparisonScreen> {
 
   Widget _candidateCard(String side, EpubCandidate candidate) => Card(
     child: Padding(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(ScribeSpacing.x3),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Text('候选 $side', style: const TextStyle(fontWeight: FontWeight.w700)),
-          const SizedBox(height: 4),
+          const SizedBox(height: ScribeSpacing.x1),
           Text(candidate.title, maxLines: 2, overflow: TextOverflow.ellipsis),
           if (candidate.creator != null && candidate.creator!.isNotEmpty)
             Text(
               '引擎：${candidate.creator}',
-              style: TextStyle(color: ScribePalette.neutralInk, fontSize: 11),
+              style: TextStyle(
+                color: ScribePalette.neutralInk,
+                fontSize: ScribeType.micro,
+              ),
             ),
           Text(
             'SHA-256 ${candidate.sha256.substring(0, 12)}… · 未验证',
-            style: TextStyle(color: ScribePalette.neutralInk, fontSize: 10),
+            style: TextStyle(
+              color: ScribePalette.neutralInk,
+              fontSize: ScribeType.micro,
+            ),
           ),
         ],
       ),
@@ -721,7 +739,7 @@ class _CandidateComparisonScreenState extends State<CandidateComparisonScreen> {
     if (_diffRows.isEmpty) {
       return const Card(
         child: Padding(
-          padding: EdgeInsets.all(16),
+          padding: EdgeInsets.all(ScribeSpacing.x4),
           child: Text('本页两份候选都没有可比较的文本。'),
         ),
       );
@@ -730,12 +748,12 @@ class _CandidateComparisonScreenState extends State<CandidateComparisonScreen> {
       children: <Widget>[
         for (final row in _diffRows)
           Padding(
-            padding: const EdgeInsets.only(bottom: 3),
+            padding: const EdgeInsets.only(bottom: ScribeSpacing.x1),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 Expanded(child: _diffCell(row.left, changed: row.changed)),
-                const SizedBox(width: 6),
+                const SizedBox(width: ScribeSpacing.x15),
                 Expanded(child: _diffCell(row.right, changed: row.changed)),
               ],
             ),
@@ -746,10 +764,13 @@ class _CandidateComparisonScreenState extends State<CandidateComparisonScreen> {
 
   Widget _diffCell(String? text, {required bool changed}) => Container(
     width: double.infinity,
-    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+    padding: const EdgeInsets.symmetric(
+      horizontal: ScribeSpacing.x2,
+      vertical: ScribeSpacing.x15,
+    ),
     decoration: BoxDecoration(
       color: changed ? ScribePalette.amberSurface : ScribePalette.paper,
-      borderRadius: BorderRadius.circular(5),
+      borderRadius: BorderRadius.circular(ScribeRadii.chip),
       border: Border.all(
         color: changed
             ? ScribePalette.amberSurface
@@ -775,7 +796,7 @@ class _CandidateComparisonScreenState extends State<CandidateComparisonScreen> {
     );
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(14),
+        padding: const EdgeInsets.all(ScribeSpacing.x35),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
@@ -790,17 +811,20 @@ class _CandidateComparisonScreenState extends State<CandidateComparisonScreen> {
                 Text('$decided / $pageCount 页已完成 · $deferred 页暂缓'),
               ],
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: ScribeSpacing.x1),
             LinearProgressIndicator(
               value: pageCount == 0 ? 0 : decided / pageCount,
               minHeight: 3,
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: ScribeSpacing.x15),
             Text(
               '此选择只比较候选质量，不是对任一 OCR 文本的接受决定。',
-              style: TextStyle(color: ScribePalette.neutralInk, fontSize: 12),
+              style: TextStyle(
+                color: ScribePalette.neutralInk,
+                fontSize: ScribeType.caption,
+              ),
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: ScribeSpacing.x25),
             Wrap(
               spacing: 8,
               runSpacing: 6,
@@ -828,10 +852,13 @@ class _CandidateComparisonScreenState extends State<CandidateComparisonScreen> {
               ],
             ),
             if (_savedSidecarPath != null) ...[
-              const SizedBox(height: 6),
+              const SizedBox(height: ScribeSpacing.x15),
               SelectableText(
                 '评测旁路文件：$_savedSidecarPath',
-                style: TextStyle(color: ScribePalette.neutralInk, fontSize: 11),
+                style: TextStyle(
+                  color: ScribePalette.neutralInk,
+                  fontSize: ScribeType.micro,
+                ),
               ),
             ],
           ],
@@ -844,12 +871,12 @@ class _CandidateComparisonScreenState extends State<CandidateComparisonScreen> {
     final canSave = !_busy && !_saving && _sourceSha256 != null;
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(14),
+        padding: const EdgeInsets.all(ScribeSpacing.x35),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             const Text('整本书评价', style: TextStyle(fontWeight: FontWeight.w700)),
-            const SizedBox(height: 8),
+            const SizedBox(height: ScribeSpacing.x2),
             DropdownButtonFormField<String>(
               initialValue: _overallWinner,
               decoration: const InputDecoration(labelText: '总体比较结果'),
@@ -863,7 +890,7 @@ class _CandidateComparisonScreenState extends State<CandidateComparisonScreen> {
                   ? (value) => setState(() => _overallWinner = value)
                   : null,
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: ScribeSpacing.x2),
             TextField(
               key: const ValueKey('candidate-evaluation-notes'),
               controller: _notesController,
@@ -875,7 +902,7 @@ class _CandidateComparisonScreenState extends State<CandidateComparisonScreen> {
                 hintText: '记录候选差异、缺页或版式表现；不会修改 OCR 证据。',
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: ScribeSpacing.x2),
             Align(
               alignment: Alignment.centerRight,
               child: OutlinedButton.icon(

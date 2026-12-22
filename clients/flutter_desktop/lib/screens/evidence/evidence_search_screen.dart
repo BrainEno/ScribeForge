@@ -8,6 +8,7 @@ import '../../models/ocr_evidence.dart';
 import '../../models/review_history.dart';
 import '../../services/evidence_search_service.dart';
 import 'ocr_evidence_list.dart';
+import '../../theme/scribe_theme.dart';
 
 class EvidenceSearchScreen extends StatefulWidget {
   const EvidenceSearchScreen({super.key, required this.service});
@@ -102,14 +103,18 @@ class _EvidenceSearchScreenState extends State<EvidenceSearchScreen> {
       builder: (context, constraints) {
         if (constraints.maxWidth < 480) {
           return Column(
-            children: <Widget>[first, const SizedBox(height: 8), last],
+            children: <Widget>[
+              first,
+              const SizedBox(height: ScribeSpacing.x2),
+              last,
+            ],
           );
         }
         return Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             Expanded(child: first),
-            const SizedBox(width: 12),
+            const SizedBox(width: ScribeSpacing.x3),
             Expanded(child: last),
           ],
         );
@@ -121,12 +126,12 @@ class _EvidenceSearchScreenState extends State<EvidenceSearchScreen> {
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('全书证据检索')),
     body: ListView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(ScribeSpacing.x4),
       children: <Widget>[
         const Text('在当前项目中查找连续原文。区分大小写、异体字和标点；不跨 OCR 行或决策记录。'),
-        const SizedBox(height: 8),
+        const SizedBox(height: ScribeSpacing.x2),
         const Text('使用本地项目数据库，不调用 OCR 或远程模型。历史记录不等同于最终导出内容。'),
-        const SizedBox(height: 12),
+        const SizedBox(height: ScribeSpacing.x3),
         Form(
           key: _form,
           child: Column(
@@ -144,7 +149,7 @@ class _EvidenceSearchScreenState extends State<EvidenceSearchScreen> {
                 validator: _validateTerm,
                 onFieldSubmitted: (_) => _search(),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: ScribeSpacing.x3),
               DropdownButtonFormField<EvidenceSearchSource>(
                 key: const ValueKey('evidence-search-source'),
                 initialValue: _source,
@@ -158,10 +163,10 @@ class _EvidenceSearchScreenState extends State<EvidenceSearchScreen> {
                   if (source != null) setState(() => _source = source);
                 },
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: ScribeSpacing.x3),
               _range(context),
               if (_source == EvidenceSearchSource.decisions) ...<Widget>[
-                const SizedBox(height: 12),
+                const SizedBox(height: ScribeSpacing.x3),
                 DropdownButtonFormField<String>(
                   initialValue: _actor?.value ?? '',
                   isExpanded: true,
@@ -179,7 +184,7 @@ class _EvidenceSearchScreenState extends State<EvidenceSearchScreen> {
                       .firstOrNull,
                 ),
               ],
-              const SizedBox(height: 16),
+              const SizedBox(height: ScribeSpacing.x4),
               Align(
                 alignment: Alignment.centerLeft,
                 child: FilledButton.icon(
@@ -377,7 +382,7 @@ class _EvidenceHitScreenState extends State<_EvidenceHitScreen> {
         ],
       ),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(ScribeSpacing.x4),
         children: <Widget>[
           ..._metadata(hit),
           const Divider(),

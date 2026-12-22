@@ -525,9 +525,12 @@ extension _WorkspaceProcessing on _UnifiedWorkspaceState {
               Text(
                 this._engineComboSummary(),
                 key: const ValueKey('engine-combo-summary'),
-                style: TextStyle(color: ScribePalette.neutralInk, fontSize: 12),
+                style: TextStyle(
+                  color: ScribePalette.neutralInk,
+                  fontSize: ScribeType.caption,
+                ),
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: ScribeSpacing.x5),
               WorkspaceFileField(
                 field: InputDecorator(
                   decoration: const InputDecoration(
@@ -546,12 +549,12 @@ extension _WorkspaceProcessing on _UnifiedWorkspaceState {
                   onPressed: _busy ? null : _pickPdf,
                 ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: ScribeSpacing.x4),
               const Text(
                 '中断后重新点击开始处理，将继续未完成的导入和页级任务；已完成阶段与人工决定不会主动重跑。',
-                style: TextStyle(fontSize: 12),
+                style: TextStyle(fontSize: ScribeType.caption),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: ScribeSpacing.x3),
               DropdownButtonFormField<int>(
                 key: const ValueKey('page-worker-count'),
                 initialValue: _pageWorkers,
@@ -568,12 +571,12 @@ extension _WorkspaceProcessing on _UnifiedWorkspaceState {
                         if (value != null) _pageWorkers = value;
                       }),
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: ScribeSpacing.x15),
               const Text(
                 '并行可利用更多 CPU，但会同时启动多个 OCR 模型，占用更多内存和显存；不一定更快。资源不足时改回 1 页后继续。',
-                style: TextStyle(fontSize: 12),
+                style: TextStyle(fontSize: ScribeType.caption),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: ScribeSpacing.x4),
               SizedBox(
                 width: double.infinity,
                 child: FilledButton.icon(
@@ -607,7 +610,7 @@ extension _WorkspaceProcessing on _UnifiedWorkspaceState {
                   ),
                 ),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: ScribeSpacing.x25),
               Text(
                 blockedReason ??
                     (_ocrRuntimeReady
@@ -621,7 +624,7 @@ extension _WorkspaceProcessing on _UnifiedWorkspaceState {
                 ),
               ),
               if (!_projectSourceMatches && !_statusLoading && !_busy) ...[
-                const SizedBox(height: 4),
+                const SizedBox(height: ScribeSpacing.x1),
                 Wrap(
                   spacing: 8,
                   children: [
@@ -639,7 +642,7 @@ extension _WorkspaceProcessing on _UnifiedWorkspaceState {
                 ),
               ],
               if (_projectStatus != null) ...[
-                const SizedBox(height: 8),
+                const SizedBox(height: ScribeSpacing.x2),
                 Wrap(
                   spacing: 8,
                   runSpacing: 4,
@@ -669,16 +672,16 @@ extension _WorkspaceProcessing on _UnifiedWorkspaceState {
                   const Text('按页续跑要求原书已完整导入；请先继续整书导入。'),
               ],
               if (_busy) ...[
-                const SizedBox(height: 12),
+                const SizedBox(height: ScribeSpacing.x3),
                 const LinearProgressIndicator(),
-                const SizedBox(height: 6),
+                const SizedBox(height: ScribeSpacing.x15),
                 Text(
                   _currentTaskLine(),
                   style: const TextStyle(color: ScribePalette.neutralInk),
                 ),
               ],
               if (_pdfPath != null) ...[
-                const SizedBox(height: 16),
+                const SizedBox(height: ScribeSpacing.x4),
                 const Text(
                   '项目存储目录：',
                   style: TextStyle(
@@ -686,7 +689,7 @@ extension _WorkspaceProcessing on _UnifiedWorkspaceState {
                     color: ScribePalette.neutralInk,
                   ),
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: ScribeSpacing.x1),
                 SelectableText(
                   _projectStorePath ??
                       ScribeForgeCli.defaultStorePath(_pdfPath!),
@@ -714,7 +717,7 @@ extension _WorkspaceProcessing on _UnifiedWorkspaceState {
           ),
         ),
         if (_projectStatus != null) ...[
-          const SizedBox(height: 16),
+          const SizedBox(height: ScribeSpacing.x4),
           _buildProjectStatusCard(),
         ],
       ],

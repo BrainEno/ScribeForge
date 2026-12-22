@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../models/ocr_evidence.dart';
+import '../../theme/scribe_theme.dart';
 
 /// Cursor-backed list used by the physical-page, raw-line and pair views.
 /// Requests from a previous refresh never replace newer results.
@@ -113,17 +114,25 @@ class _OcrEvidenceListState<T> extends State<OcrEvidenceList<T>> {
     ),
     body: ListView.builder(
       controller: _scroll,
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(ScribeSpacing.x3),
       itemCount: _rows.length + 2,
       itemBuilder: (context, index) {
         if (index == 0) {
           return Padding(
-            padding: const EdgeInsets.fromLTRB(4, 4, 4, 12),
+            padding: const EdgeInsets.fromLTRB(
+              ScribeSpacing.x1,
+              ScribeSpacing.x1,
+              ScribeSpacing.x1,
+              ScribeSpacing.x3,
+            ),
             child: widget.description,
           );
         }
         if (index > _rows.length) {
-          return Padding(padding: const EdgeInsets.all(8), child: _footer());
+          return Padding(
+            padding: const EdgeInsets.all(ScribeSpacing.x2),
+            child: _footer(),
+          );
         }
         return widget.itemBuilder(context, _rows[index - 1]);
       },

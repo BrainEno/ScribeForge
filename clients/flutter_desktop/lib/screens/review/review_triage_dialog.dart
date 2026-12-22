@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../../models/review_queue.dart';
 import '../../models/review_triage.dart';
+import '../../theme/scribe_theme.dart';
+import '../../widgets/responsive_dialog_body.dart';
 
 Future<ReviewTriageQuery?> showReviewTriageDialog(
   BuildContext context, {
@@ -93,8 +95,9 @@ class _TriageDialogState extends State<_TriageDialog> {
     return AlertDialog(
       scrollable: true,
       title: const Text('筛选与排序'),
-      content: SizedBox(
-        width: 440,
+      content: ResponsiveDialogBody(
+        maxWidth: 440,
+        scrollable: false,
         child: Form(
           key: _form,
           child: Column(
@@ -102,7 +105,7 @@ class _TriageDialogState extends State<_TriageDialog> {
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
               const Text('这些操作只改变显示，不会确认、删除或改写任何候选。'),
-              const SizedBox(height: 14),
+              const SizedBox(height: ScribeSpacing.x35),
               TextFormField(
                 controller: _search,
                 decoration: const InputDecoration(
@@ -111,7 +114,7 @@ class _TriageDialogState extends State<_TriageDialog> {
                 ),
                 onFieldSubmitted: (_) => _apply(),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: ScribeSpacing.x25),
               TextFormField(
                 controller: _pages,
                 decoration: const InputDecoration(
@@ -128,7 +131,7 @@ class _TriageDialogState extends State<_TriageDialog> {
                 },
                 onFieldSubmitted: (_) => _apply(),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: ScribeSpacing.x25),
               DropdownButtonFormField<String>(
                 initialValue: _reason ?? '',
                 isExpanded: true,
@@ -148,7 +151,7 @@ class _TriageDialogState extends State<_TriageDialog> {
                   () => _reason = reason?.isEmpty == true ? null : reason,
                 ),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: ScribeSpacing.x25),
               DropdownButtonFormField<ReviewEvidenceFilter>(
                 initialValue: _evidence,
                 isExpanded: true,
@@ -175,7 +178,7 @@ class _TriageDialogState extends State<_TriageDialog> {
                   () => _evidence = value ?? ReviewEvidenceFilter.any,
                 ),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: ScribeSpacing.x25),
               DropdownButtonFormField<ReviewOrder>(
                 initialValue: _order,
                 isExpanded: true,
@@ -197,7 +200,7 @@ class _TriageDialogState extends State<_TriageDialog> {
                 onChanged: (value) =>
                     setState(() => _order = value ?? ReviewOrder.queue),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: ScribeSpacing.x25),
               Text('最低风险：$_risk%'),
               Slider(
                 value: _risk.toDouble(),
@@ -241,38 +244,43 @@ Future<ReviewItemKey?> showReviewQueueBrowser(
   context: context,
   builder: (context) => AlertDialog(
     title: Text('浏览当前队列（${entries.length} 项）'),
-    content: SizedBox(
-      width: 550,
-      height: (MediaQuery.sizeOf(context).height * 0.45)
-          .clamp(140, 475)
-          .toDouble(),
-      child: ListView.separated(
-        itemCount: entries.length,
-        separatorBuilder: (_, _) => const Divider(height: 1),
-        itemBuilder: (context, index) {
-          final item = entries[index];
-          final key = reviewItemKey(item);
-          final sample =
-              <String?>[item.primaryText, item.secondaryText, item.vlmText]
-                  .whereType<String>()
-                  .where((text) => text.trim().isNotEmpty)
-                  .firstOrNull;
-          return ListTile(
-            leading: Icon(
-              marked.contains(key) ? Icons.bookmark : Icons.fact_check_outlined,
-            ),
-            title: Text(
-              '第 ${item.pageIndex + 1} 页 · 第 ${item.pairIndex + 1} 组',
-            ),
-            subtitle: Text(
-              sample ?? '无文字候选',
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
-            trailing: Text('${(item.score * 100).round()}%'),
-            onTap: () => Navigator.of(context).pop(key),
-          );
-        },
+    content: ResponsiveDialogBody(
+      maxWidth: 550,
+      scrollable: false,
+      child: SizedBox(
+        height: (MediaQuery.sizeOf(context).height * 0.45)
+            .clamp(140, 475)
+            .toDouble(),
+        child: ListView.separated(
+          itemCount: entries.length,
+          separatorBuilder: (_, _) => const Divider(height: 1),
+          itemBuilder: (context, index) {
+            final item = entries[index];
+            final key = reviewItemKey(item);
+            final sample =
+                <String?>[item.primaryText, item.secondaryText, item.vlmText]
+                    .whereType<String>()
+                    .where((text) => text.trim().isNotEmpty)
+                    .firstOrNull;
+            return ListTile(
+              leading: Icon(
+                marked.contains(key)
+                    ? Icons.bookmark
+                    : Icons.fact_check_outlined,
+              ),
+              title: Text(
+                '第 ${item.pageIndex + 1} 页 · 第 ${item.pairIndex + 1} 组',
+              ),
+              subtitle: Text(
+                sample ?? '无文字候选',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+              trailing: Text('${(item.score * 100).round()}%'),
+              onTap: () => Navigator.of(context).pop(key),
+            );
+          },
+        ),
       ),
     ),
     actions: <Widget>[

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../models/job_attempt_history.dart';
 import '../../models/physical_page_selection.dart';
 import '../../services/job_history_service.dart';
+import '../../theme/scribe_theme.dart';
 
 /// Read-only investigation. Selecting a page returns it to the workspace;
 /// processing can only begin after a separate confirmation and safety checks.
@@ -92,7 +93,10 @@ class _JobHistoryScreenState extends State<JobHistoryScreen> {
   }
 
   Widget _record(JobAttempt item) => Card(
-    margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+    margin: const EdgeInsets.symmetric(
+      horizontal: ScribeSpacing.x4,
+      vertical: ScribeSpacing.x1,
+    ),
     child: ExpansionTile(
       key: ValueKey('job-attempt-${item.id}'),
       title: Text(
@@ -101,7 +105,12 @@ class _JobHistoryScreenState extends State<JobHistoryScreen> {
       subtitle: Text(
         '第 ${item.attempt} 次尝试 · 当前任务${item.currentLabel} · 记录于 ${item.recordedAt}',
       ),
-      childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+      childrenPadding: const EdgeInsets.fromLTRB(
+        ScribeSpacing.x4,
+        0,
+        ScribeSpacing.x4,
+        ScribeSpacing.x4,
+      ),
       expandedCrossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (item.origin == 'legacy_snapshot')
@@ -111,13 +120,13 @@ class _JobHistoryScreenState extends State<JobHistoryScreen> {
         if (item.startedAt != null) Text('开始：${item.startedAt}'),
         if (item.finishedAt != null) Text('结束：${item.finishedAt}'),
         if (item.error != null) ...[
-          const SizedBox(height: 8),
+          const SizedBox(height: ScribeSpacing.x2),
           const Text('诊断内容（分享前请检查隐私）：'),
           SelectableText(item.error!),
           if (item.errorTruncated) const Text('此处仅显示前 4096 个字符；完整记录保存在项目中。'),
         ],
         if (item.pageIndex != null && widget.canSelectPage) ...[
-          const SizedBox(height: 8),
+          const SizedBox(height: ScribeSpacing.x2),
           OutlinedButton.icon(
             key: ValueKey('select-retry-page-${item.id}'),
             onPressed: () => Navigator.of(context).pop(item.pageIndex),
@@ -144,14 +153,14 @@ class _JobHistoryScreenState extends State<JobHistoryScreen> {
     body: ListView(
       children: [
         const Padding(
-          padding: EdgeInsets.all(16),
+          padding: EdgeInsets.all(ScribeSpacing.x4),
           child: Text(
             '只读历史：包含记录到的失败和重新接管的中断，不是全部尝试。旧版已丢失的错误无法恢复。'
             '诊断可能含书籍内容、路径或其他私人信息；分享前请检查。',
           ),
         ),
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
+          padding: const EdgeInsets.symmetric(horizontal: ScribeSpacing.x4),
           child: Wrap(
             spacing: 12,
             runSpacing: 8,
@@ -190,22 +199,22 @@ class _JobHistoryScreenState extends State<JobHistoryScreen> {
             ],
           ),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: ScribeSpacing.x3),
         if (batch?.available == false)
           const Padding(
-            padding: EdgeInsets.all(16),
+            padding: EdgeInsets.all(ScribeSpacing.x4),
             child: Text('旧版项目没有尝试历史；当前失败仍可在项目状态中查看。'),
           )
         else
           ...records.map(_record),
         if (loading)
           const Padding(
-            padding: EdgeInsets.all(16),
+            padding: EdgeInsets.all(ScribeSpacing.x4),
             child: LinearProgressIndicator(),
           )
         else if (error != null)
           Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(ScribeSpacing.x4),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -224,12 +233,12 @@ class _JobHistoryScreenState extends State<JobHistoryScreen> {
             batch?.available == true &&
             records.isEmpty)
           const Padding(
-            padding: EdgeInsets.all(16),
+            padding: EdgeInsets.all(ScribeSpacing.x4),
             child: Text('没有符合条件的失败或中断记录。'),
           ),
         if (!loading && error == null && batch?.nextBefore != null)
           Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(ScribeSpacing.x4),
             child: OutlinedButton(
               key: const ValueKey('job-history-more'),
               onPressed: () => _load(more: true),
@@ -241,7 +250,7 @@ class _JobHistoryScreenState extends State<JobHistoryScreen> {
             records.isNotEmpty &&
             batch?.nextBefore == null)
           const Padding(
-            padding: EdgeInsets.all(16),
+            padding: EdgeInsets.all(ScribeSpacing.x4),
             child: Text('已加载到最早记录；刷新可查看新发生的失败。'),
           ),
       ],

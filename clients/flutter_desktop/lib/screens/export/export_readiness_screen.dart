@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../../models/export_readiness.dart';
 import '../../services/export_readiness_service.dart';
 import '../evidence/ocr_evidence_list.dart';
+import '../../theme/scribe_theme.dart';
 
 enum ExportReadinessDestination {
   processing,
@@ -113,7 +114,7 @@ class _ExportReadinessScreenState extends State<ExportReadinessScreen> {
             '当前来源文件未通过工作台检查。即使内容检查通过，也不能代替重新关联来源。',
             style: TextStyle(color: theme.colorScheme.error),
           ),
-        const SizedBox(height: 8),
+        const SizedBox(height: ScribeSpacing.x2),
         Wrap(
           spacing: 8,
           runSpacing: 4,
@@ -138,7 +139,7 @@ class _ExportReadinessScreenState extends State<ExportReadinessScreen> {
               ),
           ],
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: ScribeSpacing.x2),
         if (_loading) const LinearProgressIndicator(),
         if (_error case final error?)
           OcrEvidenceError(message: error, onRetry: _check),
@@ -155,7 +156,7 @@ class _ExportReadinessScreenState extends State<ExportReadinessScreen> {
   Widget _typeFilters(ExportReadinessReport report) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: <Widget>[
-      const SizedBox(height: 8),
+      const SizedBox(height: ScribeSpacing.x2),
       const Text('按类型筛选当前明细；下方计数为全书总数。'),
       Wrap(
         spacing: 6,
@@ -179,7 +180,7 @@ class _ExportReadinessScreenState extends State<ExportReadinessScreen> {
   );
 
   Widget _footer(ExportReadinessReport report, bool hasIssues) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 10),
+    padding: const EdgeInsets.symmetric(vertical: ScribeSpacing.x25),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
@@ -218,7 +219,7 @@ class _ExportReadinessScreenState extends State<ExportReadinessScreen> {
         ],
       ),
       body: ListView.builder(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(ScribeSpacing.x3),
         itemCount: items.length + (report == null ? 1 : 2),
         itemBuilder: (context, index) {
           if (index == 0) return _header();
@@ -245,12 +246,12 @@ class _ReadinessVerdict extends StatelessWidget {
     return Card(
       color: report.ready ? colors.secondaryContainer : colors.errorContainer,
       child: Padding(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(ScribeSpacing.x3),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             Icon(report.ready ? Icons.task_alt : Icons.report_problem_outlined),
-            const SizedBox(width: 10),
+            const SizedBox(width: ScribeSpacing.x25),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -283,7 +284,7 @@ class _SummaryMetrics extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 8),
+    padding: const EdgeInsets.symmetric(vertical: ScribeSpacing.x2),
     child: Wrap(
       spacing: 6,
       runSpacing: 4,
@@ -375,7 +376,7 @@ class _IssueCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Card(
     child: Padding(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(ScribeSpacing.x3),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[

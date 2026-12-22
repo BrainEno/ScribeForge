@@ -14,9 +14,18 @@ build/
 **/.dart_tool/
 **/.flutter-plugins-dependencies
 **/.packages
+clients/flutter_desktop/pubspec.lock
 clients/flutter_desktop/windows/
 clients/flutter_desktop/macos/
 clients/flutter_desktop/linux/
+
+# OS & temporary artifacts
+.DS_Store
+*.log
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+tmp/
 
 # Local models, caches and book projects
 models/
@@ -24,6 +33,7 @@ models/
 !clients/flutter_desktop/lib/models/*.dart
 cache/
 projects/
+benchmark/results/
 *.pdf
 *.epub
 *.docx
