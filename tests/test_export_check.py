@@ -347,8 +347,10 @@ def test_check_epub_rejects_missing_doctype() -> None:
 
 
 def test_check_epub_rejects_missing_head() -> None:
+    import re
+
     original = _entry(_epub(), "OEBPS/page-000001.xhtml")
-    tampered = original.replace("<head><title>Page 1</title></head>", "", 1)
+    tampered = re.sub(r"<head>.*?</head>", "", original, count=1)
     assert tampered != original
     data = _rewrite(_epub(), replace={"OEBPS/page-000001.xhtml": tampered.encode("utf-8")})
     with pytest.raises(ExportIntegrityError, match="missing <head>"):

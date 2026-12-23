@@ -125,6 +125,21 @@ def _projection_score(binary: np.ndarray) -> float:
     return float(profile.var() / (mean * mean))
 
 
+def _laplacian_variance(gray: np.ndarray) -> float:
+    """Measure edge sharpness via discrete 4-neighbour Laplacian variance."""
+
+    if gray.ndim != 2 or gray.shape[0] < 3 or gray.shape[1] < 3:
+        return 1000.0
+    laplacian = (
+        -4.0 * gray[1:-1, 1:-1]
+        + gray[:-2, 1:-1]
+        + gray[2:, 1:-1]
+        + gray[1:-1, :-2]
+        + gray[1:-1, 2:]
+    )
+    return float(laplacian.var())
+
+
 def measure_degradation(image: Image.Image) -> PageDegradation:
     """Measure how much restoration a page actually needs.
 
@@ -140,11 +155,15 @@ def measure_degradation(image: Image.Image) -> PageDegradation:
       Downscaling averages anti-aliased stroke edges into the ink mask and makes
       every good scan look faded, so this one statistic is measured on the full
       raster. It costs about 0.15 s on a 9 megapixel page.
+    - ``blur_variance`` & ``short_edge_px``: detect soft/out-of-focus or low-DPI
+      old scans so adaptive sharpening and upscaling fire only when needed.
     """
 
+    short_edge_px = min(image.size) if image.size[0] > 0 and image.size[1] > 0 else 0
     gray_full = _to_gray_array(image)
     analysis = _analysis_image(image)
     gray = _to_gray_array(analysis)
+    blur_variance = _laplacian_variance(gray)
     flattened = flatten_illumination(gray)
     mask = threshold_mask(flattened)
     ink = flattened[mask]
@@ -158,6 +177,8 @@ def measure_degradation(image: Image.Image) -> PageDegradation:
             background_spread=0.0,
             ink_paper_separation=255.0,
             dark_point=0.0,
+            blur_variance=1000.0,
+            short_edge_px=short_edge_px,
         )
     # Measured on the raw (not flattened) page: flattening removes exactly the
     # uneven illumination this statistic exists to detect.
@@ -172,6 +193,8 @@ def measure_degradation(image: Image.Image) -> PageDegradation:
         background_spread=max(0.0, spread),
         ink_paper_separation=float(paper.mean() - ink.mean()),
         dark_point=dark_point,
+        blur_variance=blur_variance,
+        short_edge_px=short_edge_px,
     )
 
 
@@ -242,6 +265,24 @@ def estimate_skew_degrees(
         return best_angle
     if best_score < upright * _MIN_SKEW_GAIN:
         return 0.0
+
+    # Stage 2: sub-degree refinement around the winning coarse angle.
+    fine_step = 0.1
+    if step > fine_step and best_angle != 0.0:
+        center = best_angle
+        for delta_steps in range(-4, 5):
+            if delta_steps == 0:
+                continue
+            candidate = round(center + delta_steps * fine_step, 2)
+            if abs(candidate) > max_skew_degrees:
+                continue
+            rotated_gray = _to_gray_array(
+                analysis.rotate(candidate, resample=Image.Resampling.BILINEAR, fillcolor=255)
+            )
+            score = _projection_score(threshold_mask(flatten_illumination(rotated_gray)))
+            if score > best_score:
+                best_score = score
+                best_angle = candidate
     return best_angle
 
 
@@ -287,6 +328,26 @@ def _deshadow(image: Image.Image) -> tuple[Image.Image, dict[str, str]]:
         np.asarray(gray, dtype=np.float32) / background_array * 255.0, 0, 255
     ).astype(np.uint8)
     return Image.fromarray(normalized, mode="L"), {"background_radius": str(radius)}
+
+
+def _upscale(image: Image.Image, min_short_edge: int) -> tuple[Image.Image, dict[str, str]]:
+    """Bicubic upscale for low-DPI scans, capped at 2.0x to avoid memory spikes."""
+
+    width, height = image.size
+    short_edge = min(width, height)
+    if short_edge <= 0 or short_edge >= min_short_edge:
+        return image, {"scale": "1.00"}
+    scale = min(2.0, min_short_edge / short_edge)
+    new_size = (max(1, round(width * scale)), max(1, round(height * scale)))
+    resized = image.resize(new_size, Image.Resampling.BICUBIC)
+    return resized, {"scale": f"{scale:.2f}", "size": f"{new_size[0]}x{new_size[1]}"}
+
+
+def _sharpen(image: Image.Image, percent: int) -> tuple[Image.Image, dict[str, str]]:
+    """Gentle unsharp mask to crisp soft strokes without erasing greyscale tone."""
+
+    sharpened = image.filter(ImageFilter.UnsharpMask(radius=1.5, percent=percent, threshold=3))
+    return sharpened, {"percent": str(percent)}
 
 
 def _denoise(image: Image.Image, size: int) -> tuple[Image.Image, dict[str, str]]:
@@ -377,7 +438,12 @@ def apply_preprocess(
 
     try:
         for operation in operations:
-            if operation is PreprocessOperation.DESKEW:
+            if operation is PreprocessOperation.UPSCALE:
+                image, detail = _upscale(image, settings.min_short_edge)
+                if detail.get("scale") == "1.00":
+                    notes[operation.value] = "scale=1.00"
+                    continue
+            elif operation is PreprocessOperation.DESKEW:
                 measured_skew = estimate_skew_degrees(
                     image, max_skew_degrees=settings.max_skew_degrees
                 )
@@ -393,6 +459,8 @@ def apply_preprocess(
                 image, detail = _deshadow(image)
             elif operation is PreprocessOperation.DENOISE:
                 image, detail = _denoise(image, settings.denoise_size)
+            elif operation is PreprocessOperation.SHARPEN:
+                image, detail = _sharpen(image, settings.sharpen_percent)
             elif operation is PreprocessOperation.CONTRAST:
                 image, detail = _contrast(image, settings.contrast_cutoff)
             elif operation is PreprocessOperation.BINARIZE:

@@ -53,12 +53,15 @@ class LineRole(str, Enum):
     BODY = "body"
     HEADING = "heading"
     FOOTNOTE = "footnote"
+    VERSE = "verse"
+    BLOCKQUOTE = "blockquote"
+    MARGINALIA = "marginalia"
 
     @property
     def is_standalone(self) -> bool:
-        """A heading or footnote is its own unit: it never joins a neighbour."""
+        """A heading, footnote, or marginal note is its own unit."""
 
-        return self is not LineRole.BODY
+        return self in (LineRole.HEADING, LineRole.FOOTNOTE, LineRole.MARGINALIA)
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,6 +216,102 @@ def join_lines(left: str, right: str) -> str:
     return left + right
 
 
+#: Maximum width ratio (of body measure) for short poetic/verse lines.
+VERSE_MAX_WIDTH_RATIO = 0.72
+#: Minimum consecutive lines required to recognise a verse or blockquote block.
+MIN_SPECIAL_BLOCK_LINES = 2
+
+
+def classify_layout_roles(
+    lines: Sequence[TextLine],
+    geometry: PageMetrics | None,
+    *,
+    vertical: bool,
+) -> list[TextLine]:
+    """Infer verse (poetry/ballads) and blockquote roles from page geometry.
+
+    Only reclassifies ``LineRole.BODY`` lines that carry bounding boxes on
+    horizontal pages when a clear multi-line indented block is observed:
+
+    - **Verse (`LineRole.VERSE`)**: >= 2 consecutive indented short lines
+      (stopping well before ``measure_right``, width <= 72% of body measure)
+      with consistent left alignment or centering. Line breaks are preserved.
+    - **Blockquote (`LineRole.BLOCKQUOTE`)**: >= 2 consecutive lines where
+      *every* line is indented past the body left margin (unlike a normal
+      paragraph where only line 1 is indented) and at least one line reaches
+      prose measure (> 72% of body measure).
+    """
+
+    result = list(lines)
+    if vertical or geometry is None:
+        return result
+    measure_width = geometry.measure_right - geometry.left_margin
+    if measure_width <= 0.0:
+        return result
+
+    n = len(result)
+    i = 0
+    while i < n:
+        line = result[i]
+        if (
+            line.role is not LineRole.BODY
+            or not line.text.strip()
+            or line.box is None
+            or not geometry.is_indented(line)
+        ):
+            i += 1
+            continue
+
+        # Gather maximal contiguous run of indented BODY lines (breaking on
+        # vertical gaps so adjacent verse and blockquote blocks stay distinct).
+        run_end = i
+        while run_end < n:
+            cand = result[run_end]
+            if (
+                cand.role is not LineRole.BODY
+                or not cand.text.strip()
+                or cand.box is None
+                or not geometry.is_indented(cand)
+            ):
+                break
+            if run_end > i:
+                prev_box = result[run_end - 1].box
+                if (
+                    prev_box is not None
+                    and geometry.line_gap > 0.0
+                    and (cand.box.y - (prev_box.y + prev_box.height)) > geometry.line_gap * 1.6
+                ):
+                    break
+            run_end += 1
+
+        run = result[i:run_end]
+        if len(run) >= MIN_SPECIAL_BLOCK_LINES:
+            all_short = all(
+                item.box is not None
+                and geometry.is_short(item)
+                and item.box.width <= measure_width * VERSE_MAX_WIDTH_RATIO
+                for item in run
+            )
+            xs = [item.box.x for item in run if item.box is not None]
+            centers = [item.box.x + item.box.width / 2.0 for item in run if item.box is not None]
+            left_spread = max(xs) - min(xs)
+            center_spread = max(centers) - min(centers)
+            consistent_align = (
+                left_spread <= max(geometry.character_width * 3.0, 0.06) or center_spread <= 0.08
+            )
+            if all_short and consistent_align:
+                for idx in range(i, run_end):
+                    item = result[idx]
+                    result[idx] = TextLine(item.text, item.box, LineRole.VERSE)
+            elif not all_short and left_spread <= max(geometry.character_width * 2.5, 0.05):
+                for idx in range(i, run_end):
+                    item = result[idx]
+                    result[idx] = TextLine(item.text, item.box, LineRole.BLOCKQUOTE)
+
+        i = max(i + 1, run_end)
+    return result
+
+
 def _starts_new_paragraph(
     previous: TextLine,
     current: TextLine,
@@ -229,6 +328,14 @@ def _starts_new_paragraph(
         return True
     if not previous.text.strip():
         return True
+
+    if current.role is LineRole.VERSE:
+        # Consecutive verse lines belong to the same stanza unless separated by
+        # a deliberate vertical stanza gap.
+        if geometry is not None and previous.box is not None and current.box is not None:
+            gap = current.box.y - previous.bottom
+            return gap > geometry.gap_threshold and geometry.line_gap > 0
+        return False
 
     if vertical:
         # A vertical column is a paragraph fragment: it ends a paragraph only when
@@ -249,6 +356,10 @@ def _starts_new_paragraph(
 
     if separated:
         return True
+    if current.role is LineRole.BLOCKQUOTE:
+        # Inside a blockquote, every line is indented past the body margin, so
+        # only a short sentence-ending line (or gap above) starts a new paragraph.
+        return ends_sentence(previous.text) and previous_short
     if indented and previous_short:
         # Both signals agree, which is the common case: a paragraph ended short and
         # the next one was indented.
@@ -281,6 +392,7 @@ def assemble_paragraphs(
 
     geometry = measure_page([line for line in kept if line.text.strip()])
     vertical = direction.is_vertical
+    kept = classify_layout_roles(kept, geometry, vertical=vertical)
     paragraphs: list[Paragraph] = []
     role = LineRole.BODY
     text = ""
@@ -307,6 +419,8 @@ def assemble_paragraphs(
         if _starts_new_paragraph(previous, current, geometry, vertical=vertical):
             paragraphs.append(Paragraph(role, text))
             role, text = current.role, current.text.strip()
+        elif role is LineRole.VERSE:
+            text = f"{text}\n{current.text.strip()}"
         else:
             text = join_lines(text, current.text.strip())
         previous = current

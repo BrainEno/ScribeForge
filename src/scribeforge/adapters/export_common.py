@@ -135,3 +135,34 @@ def write_atomic(path: Path, data: bytes) -> Path:
     finally:
         temporary.unlink(missing_ok=True)
     return path
+
+
+_INLINE_ITALIC_RE = re.compile(r"(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*)")
+
+
+def render_inline_markup(text: str, *, em_tag: str = "em") -> str:
+    """Escape XML text and convert unambiguous paired ``*italic*`` spans.
+
+    Leaves lone asterisks (e.g. footnote markers ``*注`` or math ``2 * 3``)
+    untouched while rendering paired emphasis spans as ``<em>...</em>`` (or
+    ``<emphasis>...</emphasis>`` for FictionBook 2).
+    """
+
+    from xml.sax.saxutils import escape
+
+    parts: list[str] = []
+    cursor = 0
+    for match in _INLINE_ITALIC_RE.finditer(text):
+        if match.start() > cursor:
+            parts.append(escape(text[cursor : match.start()]))
+        parts.append(f"<{em_tag}>{escape(match.group(1))}</{em_tag}>")
+        cursor = match.end()
+    if cursor < len(text):
+        parts.append(escape(text[cursor:]))
+    return "".join(parts)
+
+
+def strip_inline_emphasis(text: str) -> str:
+    """Strip paired ``*italic*`` markers to match rendered inline plain text."""
+
+    return _INLINE_ITALIC_RE.sub(r"\1", text)

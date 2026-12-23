@@ -261,10 +261,12 @@ scribeforge structure --store "D:\Books\My Book.scribeforge" --json
 确认记录会追加保存（谁、何时、为什么），导出时也会写进报告。若某页其实是识别失败
 而非空白，不要使用 confirm，而应重跑该页。
 
-导出后可以查看这本书有多少内容由机器自动接受：
+导出后可以查看这本书有多少内容由机器自动接受（`--out` 支持 `.epub`、`.mobi`、`.fb2` 和 `.docx` 四种格式，均自带结构完整性自检与导出回执）：
 
 ```powershell
 scribeforge export --store "D:\Books\My Book.scribeforge" --out "D:\Books\My Book.epub" --json
+scribeforge export --store "D:\Books\My Book.scribeforge" --out "D:\Books\My Book.mobi"
+scribeforge export --store "D:\Books\My Book.scribeforge" --out "D:\Books\My Book.fb2"
 scribeforge export --store "D:\Books\My Book.scribeforge" --out "D:\Books\My Book.epub" --strict-acceptance
 ```
 

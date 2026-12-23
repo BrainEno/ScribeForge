@@ -7,16 +7,20 @@ exist, and the text must still be exactly the verified book, page by page.
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import html as html_lib
 import io
 import posixpath
+import re
+import struct
 import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from scribeforge.adapters.export_common import epub_image_name
+from scribeforge.adapters.export_common import epub_image_name, strip_inline_emphasis
 from scribeforge.domain.content import VerifiedBook, VerifiedImage, VerifiedInlineFigure
 from scribeforge.domain.flow import AUTO_LAYOUT, BookFlow, build_flow
 
@@ -163,7 +167,8 @@ def check_epub(data: bytes, book: VerifiedBook, *, layout: str = AUTO_LAYOUT) ->
             rendered = _xhtml_blocks(_parse(archive, document_name))
             _require_xhtml_structure(archive, document_name)
             _require(
-                rendered.paragraphs == [paragraph.text for paragraph in expected.paragraphs],
+                rendered.paragraphs
+                == [strip_inline_emphasis(paragraph.text) for paragraph in expected.paragraphs],
                 f"document {expected.file_name} text differs from the verified book",
             )
             _require(
@@ -204,7 +209,10 @@ def check_epub(data: bytes, book: VerifiedBook, *, layout: str = AUTO_LAYOUT) ->
                 references[_resolve(document_name, source)] += 1
             covered = set(expected.pages)
             accepted = "".join(
-                line for page in book.pages if page.page_index in covered for line in page.lines
+                strip_inline_emphasis(line)
+                for page in book.pages
+                if page.page_index in covered
+                for line in page.lines
             )
             _require(
                 _squash("".join(rendered.paragraphs)) == _squash(accepted),
@@ -442,14 +450,30 @@ class _Rendered:
     images: list[str]
 
 
+def _element_plain_text(element: ET.Element, xhtml_uri: str) -> str:
+    """Extract inline text from an XHTML block, converting ``<br/>`` to ``\\n``."""
+
+    parts: list[str] = []
+    if element.text:
+        parts.append(element.text)
+    br_tag = f"{{{xhtml_uri}}}br"
+    for child in element:
+        if child.tag == br_tag:
+            parts.append("\n")
+        else:
+            parts.append(_element_plain_text(child, xhtml_uri))
+        if child.tail:
+            parts.append(child.tail)
+    return "".join(parts)
+
+
 def _xhtml_blocks(document: ET.Element) -> _Rendered:
     """Read a document's rendered blocks back, in document order.
 
-    Headings, body paragraphs and footnotes are separate elements now, so a flat
-    ``.//p`` query would silently skip every heading and reorder notes. Reading the
-    section's children in order is the only comparison that matches what a reader
-    actually receives. ``pagebreak`` spans are read too: they are how the export
-    proves the book's own pagination survived the regrouping.
+    Headings, body paragraphs, verse blocks, blockquotes, marginalia and
+    footnotes are separate elements, so a flat ``.//p`` query would silently
+    skip headings or reorder notes. Reading the section's children in order is
+    the only comparison that matches what a reader actually receives.
     """
 
     section = document.find(".//x:section", _XHTML_NS)
@@ -457,14 +481,17 @@ def _xhtml_blocks(document: ET.Element) -> _Rendered:
         return _Rendered([], [], [])
     xhtml = _XHTML_NS["x"]
     text_block_tags = {f"{{{xhtml}}}h1", f"{{{xhtml}}}h2", f"{{{xhtml}}}p"}
+    wrapper_tags = {f"{{{xhtml}}}aside", f"{{{xhtml}}}blockquote", f"{{{xhtml}}}div"}
     text: list[str] = []
     pages: list[int] = []
     images: list[str] = []
     for child in section:
         if child.tag in text_block_tags:
-            text.append(child.text or "")
-        elif child.tag == f"{{{xhtml}}}aside":
-            text.extend(element.text or "" for element in child.findall("x:p", _XHTML_NS))
+            text.append(_element_plain_text(child, xhtml))
+        elif child.tag in wrapper_tags:
+            text.extend(
+                _element_plain_text(element, xhtml) for element in child.findall("x:p", _XHTML_NS)
+            )
         elif child.tag == f"{{{xhtml}}}span":
             identifier = child.get("id") or ""
             if not identifier.startswith("page-"):
@@ -656,3 +683,146 @@ def check_docx(data: bytes, book: VerifiedBook) -> None:
             _entry_text(core.find("dc:title", _DC_NS)) == book.title,
             "core properties title differs from the book",
         )
+
+
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_FB2_NS_URI = "http://www.gribuser.ru/xml/fictionbook/2.0"
+_FB2_NS = {"fb": _FB2_NS_URI}
+
+
+def check_mobi(data: bytes, book: VerifiedBook, *, layout: str = AUTO_LAYOUT) -> None:
+    """Verify a rendered MOBI (PalmDB + PalmDOC + MOBI6) file against the verified book."""
+
+    from scribeforge.adapters.mobi import palmdoc_decompress
+
+    _require(len(data) >= 78, "MOBI file is too short to hold a PalmDB header")
+    _require(
+        data[60:68] == b"BOOKMOBI",
+        "MOBI file does not carry the PalmDB BOOKMOBI type/creator signature",
+    )
+    num_records = struct.unpack(">H", data[76:78])[0]
+    _require(num_records >= 5, f"MOBI file has too few records ({num_records})")
+    table_end = 78 + num_records * 8
+    _require(len(data) >= table_end, "MOBI record offset table is truncated")
+
+    offsets = [
+        struct.unpack(">I", data[78 + idx * 8 : 82 + idx * 8])[0] for idx in range(num_records)
+    ]
+    for idx in range(num_records):
+        start = offsets[idx]
+        end = offsets[idx + 1] if idx + 1 < num_records else len(data)
+        _require(0 <= start <= end <= len(data), f"MOBI record {idx} bounds are invalid")
+
+    records = [
+        data[offsets[idx] : (offsets[idx + 1] if idx + 1 < num_records else len(data))]
+        for idx in range(num_records)
+    ]
+
+    record0 = records[0]
+    _require(len(record0) >= 16 + 232, "MOBI record 0 is too short for PalmDOC + MOBI headers")
+    compression, _unused, text_length, text_record_count, _record_size = struct.unpack(
+        ">HHIHH", record0[:12]
+    )
+    _require(
+        compression in (1, 2),
+        f"unsupported PalmDOC compression mode {compression}",
+    )
+    _require(
+        record0[16:20] == b"MOBI",
+        "MOBI record 0 is missing the MOBI header magic",
+    )
+    encoding = struct.unpack(">I", record0[28:32])[0]
+    _require(encoding == 65001, f"MOBI encoding must be UTF-8 (65001), got {encoding}")
+    _require(
+        1 + text_record_count <= num_records,
+        "MOBI text record count exceeds PalmDB record count",
+    )
+
+    chunks = [
+        palmdoc_decompress(rec) if compression == 2 else rec
+        for rec in records[1 : 1 + text_record_count]
+    ]
+    raw_html = b"".join(chunks)
+    _require(
+        len(raw_html) == text_length,
+        f"decompressed MOBI text length {len(raw_html)} differs from header {text_length}",
+    )
+    try:
+        html_text = raw_html.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ExportIntegrityError(f"MOBI text is not valid UTF-8: {exc}") from exc
+
+    plain_text = html_lib.unescape(_HTML_TAG_RE.sub("", html_text))
+    squashed_body = _squash(plain_text)
+
+    flow = build_flow(book, layout=layout)
+    for document in flow.documents:
+        for paragraph in document.paragraphs:
+            expected_piece = _squash(strip_inline_emphasis(paragraph.text))
+            _require(
+                expected_piece in squashed_body,
+                f"MOBI document {document.file_name} is missing verified text",
+            )
+
+    expected_image_digests = [img.sha256 for img in book.images] + [
+        fig.sha256 for fig in book.inline_figures
+    ]
+    # Image records sit between the last text record and the 3 trailing FLIS/FCIS/EOF records.
+    image_records = records[1 + text_record_count : num_records - 3]
+    actual_image_digests = [hashlib.sha256(rec).hexdigest() for rec in image_records]
+    _require(
+        sorted(actual_image_digests) == sorted(expected_image_digests),
+        "MOBI image records do not match the book's verified images",
+    )
+    _require_no_text_lost(book)
+    _require_flow_preserves_pages(book, flow)
+
+
+def check_fb2(data: bytes, book: VerifiedBook, *, layout: str = AUTO_LAYOUT) -> None:
+    """Verify a rendered FictionBook 2.0 (.fb2) document against the verified book."""
+
+    try:
+        root = ET.fromstring(data)
+    except ET.ParseError as exc:
+        raise ExportIntegrityError(f"FB2 export is not well-formed XML: {exc}") from exc
+
+    _require(
+        root.tag == f"{{{_FB2_NS_URI}}}FictionBook",
+        f"FB2 root element is not FictionBook: {root.tag!r}",
+    )
+    title_el = root.find("fb:description/fb:title-info/fb:book-title", _FB2_NS)
+    _require(
+        _entry_text(title_el) == book.title,
+        "FB2 book-title differs from the book",
+    )
+
+    body_texts: list[str] = []
+    for body in root.findall("fb:body", _FB2_NS):
+        body_texts.append("".join(body.itertext()))
+    squashed_body = _squash("".join(body_texts))
+
+    flow = build_flow(book, layout=layout)
+    for document in flow.documents:
+        for paragraph in document.paragraphs:
+            expected_piece = _squash(strip_inline_emphasis(paragraph.text))
+            _require(
+                expected_piece in squashed_body,
+                f"FB2 document {document.file_name} is missing verified text",
+            )
+
+    expected_binaries: dict[str, str] = {image.file_name: image.sha256 for image in book.images}
+    expected_binaries.update({figure.file_name: figure.sha256 for figure in book.inline_figures})
+    actual_binaries: dict[str, str] = {}
+    for binary in root.findall("fb:binary", _FB2_NS):
+        bin_id = binary.get("id") or ""
+        try:
+            decoded = base64.b64decode(binary.text or "", validate=True)
+        except ValueError as exc:
+            raise ExportIntegrityError(f"FB2 binary {bin_id!r} is not valid base64") from exc
+        actual_binaries[bin_id] = hashlib.sha256(decoded).hexdigest()
+    _require(
+        actual_binaries == expected_binaries,
+        "FB2 binary image payloads do not match the verified book",
+    )
+    _require_no_text_lost(book)
+    _require_flow_preserves_pages(book, flow)

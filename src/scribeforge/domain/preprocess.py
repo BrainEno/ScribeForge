@@ -26,9 +26,11 @@ MAX_SKEW_DEGREES_LIMIT = 45.0
 class PreprocessOperation(str, Enum):
     """A single preprocessing transform."""
 
+    UPSCALE = "upscale"
     DESKEW = "deskew"
     DESHADOW = "deshadow"
     DENOISE = "denoise"
+    SHARPEN = "sharpen"
     CONTRAST = "contrast"
     BINARIZE = "binarize"
     CROP_BORDER = "crop_border"
@@ -65,6 +67,8 @@ class PreprocessSettings:
     contrast_cutoff: float = 1.0
     denoise_size: int = 3
     border_threshold: int = 12
+    min_short_edge: int = 1200
+    sharpen_percent: int = 110
 
     def __post_init__(self) -> None:
         if not 0.0 < self.max_skew_degrees <= MAX_SKEW_DEGREES_LIMIT:
@@ -75,6 +79,10 @@ class PreprocessSettings:
             raise ValueError("denoise_size must be 3 or 5")
         if not 0 <= self.border_threshold <= 255:
             raise ValueError("border_threshold must be in 0..255")
+        if self.min_short_edge < 300 or self.min_short_edge > 4000:
+            raise ValueError("min_short_edge must be in 300..4000")
+        if not 10 <= self.sharpen_percent <= 300:
+            raise ValueError("sharpen_percent must be in 10..300")
         if len(set(self.operations)) != len(self.operations):
             raise ValueError("preprocess operations must not repeat")
 
@@ -98,6 +106,26 @@ class PreprocessSettings:
 
 def default_settings() -> PreprocessSettings:
     return PreprocessSettings()
+
+
+def old_book_settings() -> PreprocessSettings:
+    """Adaptive restoration preset tuned for aged, low-DPI, or blurry book scans.
+
+    Enables upscaling and unsharp-mask stroke sharpening in addition to the
+    standard geometry/illumination passes while keeping ``adapt_to_page=True``
+    so clean pages are never unnecessarily resampled.
+    """
+
+    return PreprocessSettings(
+        operations=(
+            PreprocessOperation.UPSCALE,
+            PreprocessOperation.DESKEW,
+            PreprocessOperation.DESHADOW,
+            PreprocessOperation.SHARPEN,
+            PreprocessOperation.CONTRAST,
+        ),
+        adapt_to_page=True,
+    )
 
 
 def passthrough_settings() -> PreprocessSettings:
@@ -144,9 +172,11 @@ def plan_operations(settings: PreprocessSettings) -> tuple[PreprocessOperation, 
     """
 
     order = (
+        PreprocessOperation.UPSCALE,
         PreprocessOperation.DESKEW,
         PreprocessOperation.DESHADOW,
         PreprocessOperation.DENOISE,
+        PreprocessOperation.SHARPEN,
         PreprocessOperation.CONTRAST,
         PreprocessOperation.BINARIZE,
         PreprocessOperation.CROP_BORDER,
@@ -157,7 +187,12 @@ def plan_operations(settings: PreprocessSettings) -> tuple[PreprocessOperation, 
 # Restoration operations whose usefulness depends on what the page actually
 # looks like. Geometry (deskew) and operator-chosen steps are never suppressed.
 ADAPTABLE_OPERATIONS: frozenset[PreprocessOperation] = frozenset(
-    {PreprocessOperation.DESHADOW, PreprocessOperation.CONTRAST}
+    {
+        PreprocessOperation.DESHADOW,
+        PreprocessOperation.CONTRAST,
+        PreprocessOperation.UPSCALE,
+        PreprocessOperation.SHARPEN,
+    }
 )
 
 
@@ -174,6 +209,8 @@ class PageDegradation:
     background_spread: float
     ink_paper_separation: float
     dark_point: float
+    blur_variance: float = 1000.0
+    short_edge_px: int = 2000
 
     @property
     def needs_deshadow(self) -> bool:
@@ -196,8 +233,22 @@ class PageDegradation:
         return self.dark_point > 60.0
 
     @property
+    def needs_upscale(self) -> bool:
+        """Low-resolution scan whose small text strokes benefit from upscaling."""
+
+        return 0 < self.short_edge_px < 1200
+
+    @property
+    def needs_sharpen(self) -> bool:
+        """Soft or out-of-focus scan measured by low Laplacian edge variance."""
+
+        return self.blur_variance < 180.0
+
+    @property
     def is_degraded(self) -> bool:
-        return self.needs_deshadow or self.needs_contrast
+        return (
+            self.needs_deshadow or self.needs_contrast or self.needs_upscale or self.needs_sharpen
+        )
 
 
 def refine_operations(
@@ -221,6 +272,13 @@ def refine_operations(
         if operation is PreprocessOperation.DESHADOW and not degradation.needs_deshadow:
             continue
         if operation is PreprocessOperation.CONTRAST and not degradation.needs_contrast:
+            continue
+        if (
+            operation is PreprocessOperation.UPSCALE
+            and degradation.short_edge_px >= settings.min_short_edge
+        ):
+            continue
+        if operation is PreprocessOperation.SHARPEN and not degradation.needs_sharpen:
             continue
         kept.append(operation)
     return tuple(kept)

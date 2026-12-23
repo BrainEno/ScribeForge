@@ -32,19 +32,34 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping
+from difflib import SequenceMatcher
 
 from scribeforge.domain.normalize import fold_for_comparison
-from scribeforge.domain.ocr import PageOCRResult
+from scribeforge.domain.ocr import BlockType, PageOCRResult
 from scribeforge.domain.structure import NumberingScheme, parse_page_label
 
 # Fraction of page height treated as the margin band. A running head set deep into
 # the text block is not furniture by position, and the repetition rule still needs
 # a position bound to avoid deleting repeated body refrains.
 MARGIN_BAND = 0.08
+# Extended margin band used when corroborated by cross-page repetition, folio
+# progression, or small-font top explanatory header geometry (common in old scans).
+EXTENDED_MARGIN_BAND = 0.13
 
 # How many pages a margin line must appear on before it is called a running head.
 # Two pages can share a one-off line (a part title spread); three is a pattern.
 REPETITION_MIN_PAGES = 3
+
+# Fuzzy similarity floor for noisy OCR readings of the same running head.
+FUZZY_HEAD_SIMILARITY = 0.82
+
+# Small top explanatory notes (e.g. small-print book/section labels above the text
+# block) must be meaningfully shorter in height than median body lines and clearly
+# separated from the body text below.
+SMALL_TOP_NOTE_MAX_Y = 0.12
+SMALL_TOP_NOTE_HEIGHT_RATIO = 0.78
+SMALL_TOP_NOTE_GAP_RATIO = 1.2
+SMALL_TOP_NOTE_MAX_CHARS = 45
 
 # A folio is removed only when at least two observed labels progress at the same
 # rate as their physical page indexes. This permits sparse benchmark samples while
@@ -55,14 +70,15 @@ PAGE_NUMBER_MIN_SEQUENCE_PAGES = 2
 MAX_FOLIO_DIGITS = 4
 
 _FOLIO_SUFFIX = re.compile(r"(\d{1," + str(MAX_FOLIO_DIGITS) + r"})\s*$")
-_FOLIO_PREFIX = re.compile(r"^\s*(\d{1," + str(MAX_FOLIO_DIGITS) + r")")
+_FOLIO_PREFIX = re.compile(r"^\s*(\d{1," + str(MAX_FOLIO_DIGITS) + r"})")
 
 REASON_DECLARED_BLOCK = "engine_block"
 REASON_REPEATED_IN_MARGIN = "repeated_in_margin"
 REASON_PAGE_NUMBER = "page_number"
+REASON_SMALL_TOP_NOTE = "small_top_note"
 
 
-def _in_margin(result: PageOCRResult, index: int) -> bool:
+def _in_margin(result: PageOCRResult, index: int, *, band: float = MARGIN_BAND) -> bool:
     line = result.lines[index]
     top = line.box.y
     bottom = line.box.y + line.box.height
@@ -71,8 +87,8 @@ def _in_margin(result: PageOCRResult, index: int) -> bool:
     if result.direction.is_vertical:
         # Vertical text runs down columns; the page margin is the left/right
         # edge, not the top/bottom edge.
-        return left <= MARGIN_BAND or right >= 1.0 - MARGIN_BAND
-    return top <= MARGIN_BAND or bottom >= 1.0 - MARGIN_BAND
+        return left <= band or right >= 1.0 - band
+    return top <= band or bottom >= 1.0 - band
 
 
 def _only_line_on_page(result: PageOCRResult) -> bool:
@@ -82,6 +98,11 @@ def _only_line_on_page(result: PageOCRResult) -> bool:
 def _declared_furniture(result: PageOCRResult, index: int) -> bool:
     block = result.block_of_line(index)
     return block is not None and block.block_type.is_page_furniture
+
+
+def _declared_title(result: PageOCRResult, index: int) -> bool:
+    block = result.block_of_line(index)
+    return block is not None and block.block_type is BlockType.TITLE
 
 
 def _extract_folio_from_margin_line(text: str) -> str | None:
@@ -112,17 +133,120 @@ def _extract_folio_from_margin_line(text: str) -> str | None:
     return None
 
 
-def margin_line_keys(result: PageOCRResult) -> Mapping[str, tuple[int, ...]]:
+def _strip_embedded_folio(text: str) -> tuple[str | None, str]:
+    """Return ``(folio, stripped_head)`` when a margin line pairs a head and folio."""
+
+    folio = _extract_folio_from_margin_line(text)
+    if folio is None:
+        return None, ""
+    head = _FOLIO_SUFFIX.sub("", _FOLIO_PREFIX.sub("", text)).strip(".,:;-–— \t")
+    return folio, head
+
+
+def _is_small_top_explanatory_note(result: PageOCRResult, index: int) -> bool:
+    """True when a top-margin line is clearly small-print explanatory furniture.
+
+    Old scanned books frequently print small-font book titles, section rubrics, or
+    editorial notes above the main text block. To avoid ever deleting a chapter
+    heading or body line, this requires all four independent signals:
+    1. horizontal page with >= 4 lines (reliable median body line height),
+    2. line sits in the top band and is not declared a TITLE block,
+    3. box height is significantly smaller than the median body line height, and
+    4. a clear vertical gap separates it from the next line below.
+    """
+
+    if result.direction.is_vertical or len(result.lines) < 4:
+        return False
+    block = result.block_of_line(index)
+    if block is not None and block.block_type is BlockType.TITLE:
+        return False
+    line = result.lines[index]
+    if line.bbox_missing or line.box.height <= 0.0:
+        return False
+    if line.box.y > SMALL_TOP_NOTE_MAX_Y:
+        return False
+    stripped = line.text.strip()
+    if not stripped or len(stripped) > SMALL_TOP_NOTE_MAX_CHARS:
+        return False
+
+    heights = sorted(
+        other.box.height
+        for other_idx, other in enumerate(result.lines)
+        if other_idx != index and not other.bbox_missing and other.box.height > 0.0
+    )
+    if len(heights) < 3:
+        return False
+    mid = len(heights) // 2
+    median_height = heights[mid] if len(heights) % 2 else (heights[mid - 1] + heights[mid]) / 2.0
+    if median_height <= 0.0:
+        return False
+    if line.box.height > median_height * SMALL_TOP_NOTE_HEIGHT_RATIO:
+        return False
+
+    line_bottom = line.box.y + line.box.height
+    below_ys = [
+        other.box.y
+        for other_idx, other in enumerate(result.lines)
+        if other_idx != index and not other.bbox_missing and other.box.y >= line_bottom
+    ]
+    if not below_ys:
+        return False
+    gap = min(below_ys) - line_bottom
+    return gap >= median_height * SMALL_TOP_NOTE_GAP_RATIO
+
+
+def _matching_pages_for_key(
+    key: str,
+    counts: Mapping[str, Mapping[str | int, set[int]]],
+    parity: int,
+    *,
+    repetition_min_pages: int,
+) -> set[int]:
+    """Count pages carrying ``key`` in the margin, tolerating minor OCR noise."""
+
+    if not key:
+        return set()
+    entry = counts.get(key, {})
+    exact_all = set(entry.get("all", set()))
+    exact_parity = set(entry.get(parity, set()))
+    if len(exact_all) >= repetition_min_pages or len(exact_parity) >= repetition_min_pages:
+        return exact_all or exact_parity
+
+    if len(key) < 4:
+        return exact_all or exact_parity
+
+    fuzzy_all = set(exact_all)
+    fuzzy_parity = set(exact_parity)
+    max_len_diff = max(2, len(key) // 4)
+    for other_key, other_entry in counts.items():
+        if other_key == key or len(other_key) < 4:
+            continue
+        if abs(len(other_key) - len(key)) > max_len_diff:
+            continue
+        if SequenceMatcher(None, key, other_key).ratio() >= FUZZY_HEAD_SIMILARITY:
+            fuzzy_all.update(other_entry.get("all", set()))
+            fuzzy_parity.update(other_entry.get(parity, set()))
+    return fuzzy_all if len(fuzzy_all) >= len(fuzzy_parity) else fuzzy_parity
+
+
+def margin_line_keys(
+    result: PageOCRResult, *, band: float = EXTENDED_MARGIN_BAND
+) -> Mapping[str, tuple[int, ...]]:
     """Folded text -> line indexes, for margin lines that could be furniture."""
 
     keys: dict[str, list[int]] = {}
     for index in range(len(result.lines)):
-        if not _in_margin(result, index):
+        if not _in_margin(result, index, band=band):
             continue
-        key = fold_for_comparison(result.lines[index].text.strip())
-        if not key:
-            continue
-        keys.setdefault(key, []).append(index)
+        raw = result.lines[index].text.strip()
+        key = fold_for_comparison(raw)
+        if key:
+            keys.setdefault(key, []).append(index)
+        folio, stripped_head = _strip_embedded_folio(raw)
+        if folio is not None and stripped_head:
+            head_key = fold_for_comparison(stripped_head)
+            if head_key and head_key != key:
+                keys.setdefault(head_key, []).append(index)
     return {key: tuple(indexes) for key, indexes in keys.items()}
 
 
@@ -142,7 +266,7 @@ def _continuous_page_number_indexes(
         if _only_line_on_page(result):
             continue
         for line_index, line in enumerate(result.lines):
-            if not _in_margin(result, line_index):
+            if not _in_margin(result, line_index, band=EXTENDED_MARGIN_BAND):
                 continue
             label = parse_page_label(line.text)
             if not label.is_numbered or label.sequence is None:
@@ -180,6 +304,19 @@ def detect_page_furniture(
 
     continuous_folios = _continuous_page_number_indexes(pages)
 
+    # Identify pages carrying a small-font top explanatory header band. Only when
+    # that visual band is an established book-wide pattern (>= repetition_min_pages
+    # pages) do we classify non-repeating small top rubrics as furniture, avoiding
+    # false positives on 1-2 page spreads.
+    small_top_candidates: dict[int, set[int]] = {}
+    for page_index, result in pages.items():
+        if _only_line_on_page(result):
+            continue
+        for line_index in range(len(result.lines)):
+            if _is_small_top_explanatory_note(result, line_index):
+                small_top_candidates.setdefault(page_index, set()).add(line_index)
+    has_book_small_top_band = len(small_top_candidates) >= repetition_min_pages
+
     # key -> {"all": set of pages, 0: even pages, 1: odd pages}
     counts: dict[str, dict[str | int, set[int]]] = {}
     for page_index, result in pages.items():
@@ -204,7 +341,9 @@ def detect_page_furniture(
             if _declared_furniture(result, index):
                 found[index] = REASON_DECLARED_BLOCK
                 continue
-            if not _in_margin(result, index):
+            if _declared_title(result, index):
+                continue
+            if not _in_margin(result, index, band=EXTENDED_MARGIN_BAND):
                 continue
             page_label = parse_page_label(line.text)
             if page_label.is_numbered:
@@ -225,22 +364,26 @@ def detect_page_furniture(
             # Head + folio on one line, e.g. "V. 23": the bare folio part is
             # furniture, and the head part must repeat as a running head for the
             # whole line to be excluded.
-            folio = _extract_folio_from_margin_line(line.text)
-            if folio is not None:
-                head = fold_for_comparison(
-                    _FOLIO_SUFFIX.sub("", _FOLIO_PREFIX.sub("", line.text)).strip(".,:;-–—")
+            folio, stripped_head = _strip_embedded_folio(line.text)
+            if folio is not None and stripped_head:
+                head = fold_for_comparison(stripped_head)
+                head_pages = _matching_pages_for_key(
+                    head, counts, parity, repetition_min_pages=repetition_min_pages
                 )
-                head_entry = counts.get(head, {}) if head else {}
-                head_pages = head_entry.get("all", set()) or head_entry.get(parity, set())
                 if head and len(head_pages) >= repetition_min_pages:
                     found[index] = REASON_PAGE_NUMBER
                     continue
 
             key = fold_for_comparison(line.text.strip())
-            entry = counts.get(key, {})
-            pages_for_key = entry.get("all", set()) or entry.get(parity, set())
+            pages_for_key = _matching_pages_for_key(
+                key, counts, parity, repetition_min_pages=repetition_min_pages
+            )
             if key and len(pages_for_key) >= repetition_min_pages:
                 found[index] = REASON_REPEATED_IN_MARGIN
+                continue
+
+            if has_book_small_top_band and index in small_top_candidates.get(page_index, set()):
+                found[index] = REASON_SMALL_TOP_NOTE
         if found:
             detected[page_index] = found
     return detected

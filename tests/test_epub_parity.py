@@ -146,7 +146,11 @@ def test_opf_and_nav_have_the_same_structure_only_content_differs() -> None:
             manifest = package.find("o:manifest", _OPF_NS)
             spine = package.find("o:spine", _OPF_NS)
             assert manifest is not None and spine is not None
-            item_ids = [item.get("id") for item in manifest.findall("o:item", _OPF_NS)]
+            item_ids = [
+                item.get("id")
+                for item in manifest.findall("o:item", _OPF_NS)
+                if item.get("media-type") != "text/css"
+            ]
             itemrefs = [ref.get("idref") for ref in spine.findall("o:itemref", _OPF_NS)]
             # nav document plus one item per page; the spine covers every
             # content document (the nav itself is referenced via @toc).

@@ -100,4 +100,4 @@ def test_invalid_receipt_and_bad_arguments_fail_closed(tmp_path: Path, capsys) -
     assert run(["verify-export", "--file", str(path), "--source-sha256", "bad"]) == 2
     assert "expected project source" in capsys.readouterr().err
     assert run(["verify-export", "--file", str(tmp_path / "file.pdf")]) == 2
-    assert "choose an EPUB or DOCX" in capsys.readouterr().err
+    assert "choose an EPUB, MOBI, FB2, or DOCX" in capsys.readouterr().err
