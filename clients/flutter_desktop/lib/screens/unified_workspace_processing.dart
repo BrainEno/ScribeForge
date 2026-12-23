@@ -508,18 +508,10 @@ extension _WorkspaceProcessing on _UnifiedWorkspaceState {
   Widget _buildProcessPage() {
     final hasFailedJobs = (_projectStatus?.failedJobs ?? 0) > 0;
     final blockedReason = _processBlockedReason();
-    return ScribePageBody(
-      children: <Widget>[
-        const ScribePageHeader(
-          icon: Icons.document_scanner_outlined,
-          title: '导入并处理书籍',
-          subtitle: '选择扫描 PDF 或页面图片，运行可恢复的双引擎 OCR。',
-        ),
-        const SizedBox(height: ScribeSpacing.x5),
-        ScribeSectionCard(
-          icon: Icons.description_outlined,
-          title: '源文件与识别',
-          child: Column(
+    final processingCard = ScribeSectionCard(
+      icon: Icons.description_outlined,
+      title: '源文件与识别',
+      child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               Text(
@@ -715,11 +707,24 @@ extension _WorkspaceProcessing on _UnifiedWorkspaceState {
               ],
             ],
           ),
+        );
+    return ScribePageBody(
+      children: <Widget>[
+        const ScribePageHeader(
+          icon: Icons.document_scanner_outlined,
+          title: '导入并处理书籍',
+          subtitle: '选择扫描 PDF 或页面图片，运行可恢复的双引擎 OCR。',
         ),
-        if (_projectStatus != null) ...[
-          const SizedBox(height: ScribeSpacing.x4),
-          _buildProjectStatusCard(),
-        ],
+        const SizedBox(height: ScribeSpacing.x6),
+        if (_projectStatus != null)
+          ScribeAdaptivePair(
+            splitAt: 960,
+            primaryShare: 0.62,
+            primary: processingCard,
+            secondary: _buildProjectStatusCard(),
+          )
+        else
+          processingCard,
       ],
     );
   }

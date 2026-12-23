@@ -556,18 +556,19 @@ class _OcrRepositoryMixin(_SQLiteStoreBase):
                 """,
                 (run_id,),
             ).fetchall()
-            lines: list[OCRLine] = []
-            for line_row in line_rows:
-                token_rows = connection.execute(
-                    """
-                    SELECT text, confidence, x, y, width, height
-                    FROM ocr_tokens
-                    WHERE line_id = ?
-                    ORDER BY token_index
-                    """,
-                    (int(line_row["id"]),),
-                ).fetchall()
-                token_evidence: tuple[OCRToken, ...] | None = tuple(
+            tokens_by_line: dict[int, list[OCRToken]] = {}
+            token_rows = connection.execute(
+                """
+                SELECT t.line_id, t.text, t.confidence, t.x, t.y, t.width, t.height
+                FROM ocr_tokens AS t
+                JOIN ocr_lines AS l ON l.id = t.line_id
+                WHERE l.run_id = ?
+                ORDER BY t.line_id, t.token_index
+                """,
+                (run_id,),
+            ).fetchall()
+            for token_row in token_rows:
+                tokens_by_line.setdefault(int(token_row["line_id"]), []).append(
                     OCRToken(
                         text=str(token_row["text"]),
                         confidence=(
@@ -582,7 +583,11 @@ class _OcrRepositoryMixin(_SQLiteStoreBase):
                             float(token_row["height"]),
                         ),
                     )
-                    for token_row in token_rows
+                )
+            lines: list[OCRLine] = []
+            for line_row in line_rows:
+                token_evidence: tuple[OCRToken, ...] | None = tuple(
+                    tokens_by_line.get(int(line_row["id"]), ())
                 )
                 if not bool(line_row["tokens_reported"]) and not token_evidence:
                     token_evidence = None

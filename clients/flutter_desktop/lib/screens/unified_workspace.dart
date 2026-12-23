@@ -468,63 +468,7 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
               destinations: _destinations(strings),
               selectedIndex: _selectedIndex,
               onSelect: (index) => setState(() => _selectedIndex = index),
-              actions: <Widget>[
-                IconButton(
-                  key: const ValueKey('command-palette-button'),
-                  icon: const Icon(Icons.search),
-                  tooltip: '快速命令面板 (Ctrl+K)',
-                  onPressed: _openCommandPalette,
-                ),
-                IconButton(
-                  key: const ValueKey('onboarding-wizard-button'),
-                  icon: const Icon(Icons.auto_fix_high_outlined),
-                  tooltip: '首次配置与镜像加速向导',
-                  onPressed: _openOnboardingWizard,
-                ),
-                IconButton(
-                  key: const ValueKey('shortcuts-button'),
-                  icon: const Icon(Icons.keyboard_alt_outlined),
-                  tooltip: '快捷键速查与阅读排版设置',
-                  onPressed: _openShortcutCheatsheet,
-                ),
-                IconButton(
-                  key: const ValueKey('help-button'),
-                  icon: const Icon(Icons.help_outline),
-                  tooltip: strings.helpTooltip,
-                  onPressed: () => showWorkspaceHelpDialog(context),
-                ),
-                IconButton(
-                  key: const ValueKey('language-toggle-button'),
-                  icon: const Icon(Icons.translate),
-                  tooltip: strings.languageToggleTooltip,
-                  onPressed: widget.onLocaleChanged == null
-                      ? null
-                      : () => widget.onLocaleChanged!(
-                          strings.isEnglish
-                              ? const Locale.fromSubtags(
-                                  languageCode: 'zh',
-                                  scriptCode: 'Hans',
-                                  countryCode: 'CN',
-                                )
-                              : const Locale('en'),
-                        ),
-                ),
-                if (_busy)
-                  const Padding(
-                    padding: EdgeInsets.all(ScribeSpacing.x2),
-                    child: SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
-                  ),
-                if (_error != null)
-                  IconButton(
-                    icon: const Icon(Icons.close, size: 20),
-                    tooltip: strings.closeErrorTooltip,
-                    onPressed: () => setState(() => _error = null),
-                  ),
-              ],
+              actions: _buildToolbarActions(context, strings),
               notices: <Widget>[_buildNoticeBar(), _buildNextStepBar()],
               pages: <Widget>[
                 _buildLibraryPage(),
@@ -639,12 +583,11 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
       case NextStepAction.resumeLastProject:
         final lastStore = _lastProjectStorePath;
         if (lastStore == null) return;
-        await _openProjectAt(lastStore);
+        await _openProjectAt(lastStore, resumeWorkflow: true);
         if (mounted && _error != null) {
           // The remembered store is gone; forget it so the banner falls
-          // back to the plain import guidance. The library entry goes too:
-          // leaving a dead row on the home page would offer a click that
-          // cannot work.
+          // back to the plain import guidance while preserving _error so the
+          // user sees why the previous project could not be reopened.
           setState(() {
             _lastProjectStorePath = null;
             _recentProjects = _recentProjects.remove(lastStore);
@@ -678,10 +621,36 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
       ),
       action: TextButton(
         key: const ValueKey('next-step-action'),
+        style: TextButton.styleFrom(
+          padding: const EdgeInsets.symmetric(
+            horizontal: ScribeSpacing.x4,
+            vertical: ScribeSpacing.x2,
+          ),
+          backgroundColor: ScribePalette.paper.withValues(alpha: 0.72),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(ScribeRadii.control),
+            side: BorderSide(
+              color: ScribePalette.forest.withValues(alpha: 0.16),
+            ),
+          ),
+        ),
         onPressed: _busy || _backendBusy
             ? null
             : () => unawaited(_runNextStepAction(guidance.action)),
-        child: Text(strings.actionButton(guidance.action.name)),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            if (_busy) ...<Widget>[
+              const SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              const SizedBox(width: ScribeSpacing.x2),
+            ],
+            Text(strings.actionButton(guidance.action.name)),
+          ],
+        ),
       ),
     );
   }
@@ -732,6 +701,144 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
     );
   }
 
+  List<Widget> _buildToolbarActions(
+    BuildContext context,
+    DesktopStrings strings,
+  ) {
+    final width = MediaQuery.sizeOf(context).width;
+    final showSearchPill = width >= 960;
+    final showDivider = width >= 720;
+    final iconStyle = IconButton.styleFrom(
+      fixedSize: const Size(40, 40),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(ScribeRadii.control),
+      ),
+    );
+    return <Widget>[
+      if (showSearchPill)
+        OutlinedButton(
+          key: const ValueKey('command-palette-button'),
+          onPressed: _openCommandPalette,
+          style: OutlinedButton.styleFrom(
+            minimumSize: const Size(0, 38),
+            padding: const EdgeInsets.symmetric(
+              horizontal: ScribeSpacing.x35,
+              vertical: ScribeSpacing.x2,
+            ),
+            backgroundColor: ScribePalette.surfaceRaised,
+            foregroundColor: ScribePalette.mutedInk,
+            side: const BorderSide(color: ScribePalette.border),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(ScribeRadii.control),
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              const Icon(Icons.search, size: 16),
+              const SizedBox(width: ScribeSpacing.x2),
+              const Text(
+                '命令面板',
+                style: TextStyle(fontSize: ScribeType.label),
+              ),
+              const SizedBox(width: ScribeSpacing.x3),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: ScribeSpacing.x15,
+                  vertical: ScribeSpacing.x05,
+                ),
+                decoration: BoxDecoration(
+                  color: ScribePalette.paper,
+                  borderRadius: BorderRadius.circular(ScribeRadii.chip),
+                  border: Border.all(color: ScribePalette.border),
+                ),
+                child: const Text(
+                  'Ctrl+K',
+                  style: TextStyle(
+                    fontSize: ScribeType.micro,
+                    color: ScribePalette.neutralInk,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        )
+      else
+        IconButton(
+          key: const ValueKey('command-palette-button'),
+          style: iconStyle,
+          icon: const Icon(Icons.search, size: 20),
+          tooltip: '快速命令面板 (Ctrl+K)',
+          onPressed: _openCommandPalette,
+        ),
+      if (showDivider)
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: ScribeSpacing.x25),
+          child: SizedBox(height: 20, child: VerticalDivider(width: 1)),
+        )
+      else
+        const SizedBox(width: ScribeSpacing.x15),
+      IconButton(
+        key: const ValueKey('onboarding-wizard-button'),
+        style: iconStyle,
+        icon: const Icon(Icons.auto_fix_high_outlined, size: 20),
+        tooltip: '首次配置与镜像加速向导',
+        onPressed: _openOnboardingWizard,
+      ),
+      const SizedBox(width: ScribeSpacing.x15),
+      IconButton(
+        key: const ValueKey('shortcuts-button'),
+        style: iconStyle,
+        icon: const Icon(Icons.keyboard_alt_outlined, size: 20),
+        tooltip: '快捷键速查与阅读排版设置',
+        onPressed: _openShortcutCheatsheet,
+      ),
+      const SizedBox(width: ScribeSpacing.x15),
+      IconButton(
+        key: const ValueKey('help-button'),
+        style: iconStyle,
+        icon: const Icon(Icons.help_outline, size: 20),
+        tooltip: strings.helpTooltip,
+        onPressed: () => showWorkspaceHelpDialog(context),
+      ),
+      const SizedBox(width: ScribeSpacing.x15),
+      IconButton(
+        key: const ValueKey('language-toggle-button'),
+        style: iconStyle,
+        icon: const Icon(Icons.translate, size: 20),
+        tooltip: strings.languageToggleTooltip,
+        onPressed: widget.onLocaleChanged == null
+            ? null
+            : () => widget.onLocaleChanged!(
+                strings.isEnglish
+                    ? const Locale.fromSubtags(
+                        languageCode: 'zh',
+                        scriptCode: 'Hans',
+                        countryCode: 'CN',
+                      )
+                    : const Locale('en'),
+              ),
+      ),
+      if (_busy) ...<Widget>[
+        const SizedBox(width: ScribeSpacing.x2),
+        const SizedBox(
+          width: 18,
+          height: 18,
+          child: CircularProgressIndicator(strokeWidth: 2),
+        ),
+      ],
+      if (_error != null) ...<Widget>[
+        const SizedBox(width: ScribeSpacing.x15),
+        IconButton(
+          style: iconStyle,
+          icon: const Icon(Icons.close, size: 20),
+          tooltip: strings.closeErrorTooltip,
+          onPressed: () => setState(() => _error = null),
+        ),
+      ],
+    ];
+  }
+
   Widget _workspaceStrip({
     required IconData icon,
     required Color background,
@@ -740,21 +847,27 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
     required Widget action,
   }) {
     final style = Theme.of(context).textTheme.bodySmall;
-    return ColoredBox(
-      color: background,
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: background,
+        border: const Border(bottom: BorderSide(color: ScribePalette.border)),
+      ),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: ScribeSpacing.x3),
+        padding: const EdgeInsets.symmetric(
+          horizontal: ScribeSpacing.x6,
+          vertical: ScribeSpacing.x15,
+        ),
         child: Row(
           children: <Widget>[
-            Icon(icon, color: foreground, size: 17),
-            const SizedBox(width: ScribeSpacing.x2),
+            Icon(icon, color: foreground, size: 18),
+            const SizedBox(width: ScribeSpacing.x3),
             Expanded(
               child: DefaultTextStyle(
                 style: (style ?? const TextStyle()).copyWith(color: foreground),
                 child: message,
               ),
             ),
-            const SizedBox(width: ScribeSpacing.x1),
+            const SizedBox(width: ScribeSpacing.x4),
             action,
           ],
         ),

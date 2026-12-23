@@ -16,7 +16,11 @@ from scribeforge.domain.ocr import BoundingBox, PageOCRResult
 from scribeforge.domain.page_asset import file_sha256
 from scribeforge.domain.risk import PairRisk, ReviewCandidate, RiskReason
 from scribeforge.domain.text_assembly import assemble_group_text
-from scribeforge.pipeline.furniture import pair_furniture_reason, project_furniture
+from scribeforge.pipeline.furniture import (
+    pair_furniture_reason,
+    project_furniture,
+    project_furniture_from_runs,
+)
 from scribeforge.storage.sqlite import (
     DecisionAlreadyExists,
     PageRecord,
@@ -319,8 +323,9 @@ def review_queue(
     furniture detection is why this cannot be computed one page at a time.
     """
 
-    furniture = project_furniture(store, project_id)
-    items: list[ReviewItem] = []
+    loaded_pages: list[tuple[int, int, VerificationRecord, PageOCRResult, PageOCRResult]] = []
+    primary_runs: dict[int, PageOCRResult] = {}
+    secondary_runs: dict[int, PageOCRResult] = {}
     for page in store.list_pages(project_id):
         try:
             verification_id = store.latest_verification_id(project_id, page.page_index)
@@ -329,18 +334,32 @@ def review_queue(
         record = store.load_verification(verification_id)
         primary = store.load_ocr_run(record.primary_run_id)
         secondary = store.load_ocr_run(record.secondary_run_id)
-        page_furniture = furniture.get(page.page_index)
+        loaded_pages.append((page.page_index, verification_id, record, primary, secondary))
+        primary_runs[page.page_index] = primary
+        secondary_runs[page.page_index] = secondary
+
+    furniture = project_furniture_from_runs(primary_runs, secondary_runs)
+    items: list[ReviewItem] = []
+    for page_index, verification_id, record, primary, secondary in loaded_pages:
+        page_furniture = furniture.get(page_index)
+        candidates: list[tuple[int, str | None]] = []
         for pair_index, pair in enumerate(record.alignment.pairs):
             furniture_reason = pair_furniture_reason(page_furniture, pair)
             if furniture_reason is not None and not include_page_furniture:
                 continue
-            if (
-                store.latest_decision_for_verification(
-                    project_id, page.page_index, pair_index, verification_id=verification_id
-                )
-                is not None
-            ):
+            candidates.append((pair_index, furniture_reason))
+        if not candidates:
+            continue
+        decisions = store.latest_decisions_for_verification(
+            project_id,
+            page_index,
+            verification_id=verification_id,
+            pair_indexes=[pair_index for pair_index, _ in candidates],
+        )
+        for pair_index, furniture_reason in candidates:
+            if pair_index in decisions:
                 continue
+            pair = record.alignment.pairs[pair_index]
             if _blank_pair(
                 _line_text(primary, pair.primary_line_indexes),
                 _line_text(secondary, pair.secondary_line_indexes),
@@ -349,7 +368,7 @@ def review_queue(
             risk = record.risks[pair_index]
             items.append(
                 ReviewItem(
-                    page_index=page.page_index,
+                    page_index=page_index,
                     pair_index=pair_index,
                     score=risk.score,
                     reasons=risk.reasons,

@@ -1,3 +1,5 @@
+import 'project_status.dart';
+
 /// 主窗口"下一步"引导条可采取的操作。
 enum NextStepAction {
   none,
@@ -117,5 +119,82 @@ NextStepGuidance nextStepGuidance({
   return const NextStepGuidance(
     NextStepAction.goExport,
     '所有页面已完成复核，可以导出 EPUB / DOCX 了。',
+  );
+}
+
+/// 一键恢复上次项目时的页面路由与自动续跑计划。
+class ProjectResumePlan {
+  const ProjectResumePlan({
+    required this.targetTabIndex,
+    required this.autoRunProcess,
+    required this.notice,
+  });
+
+  final int targetTabIndex;
+  final bool autoRunProcess;
+  final String notice;
+}
+
+/// 根据项目状态与运行环境决定「继续上次项目」应跳转的页面与是否自动续跑。
+ProjectResumePlan planProjectResume({
+  required ProjectStatusSnapshot status,
+  required bool sourceMatches,
+  required bool backendConnected,
+  required bool runtimeReady,
+}) {
+  final importIncomplete =
+      (status.importState != null && status.importState != 'succeeded') ||
+      (status.importState == null && status.sourcePagesTotal != null);
+  final sourceExtentMismatch =
+      status.importState == 'succeeded' &&
+      status.sourcePagesTotal != null &&
+      status.pagesTotal != status.sourcePagesTotal;
+  final sourceExtentUnknown = status.sourcePagesTotal == null;
+  final expectedPages = status.sourcePagesTotal ?? status.pagesTotal;
+  final hasIncompleteOcr =
+      expectedPages > 0 && status.pagesWithBothOcrSuccess < expectedPages;
+  final hasUnfinishedJobs =
+      status.pendingJobs > 0 || status.runningJobs > 0 || status.failedJobs > 0;
+  final needsProcessing =
+      importIncomplete ||
+      hasIncompleteOcr ||
+      hasUnfinishedJobs ||
+      sourceExtentUnknown;
+
+  if (!sourceMatches) {
+    return ProjectResumePlan(
+      targetTabIndex: 1,
+      autoRunProcess: false,
+      notice: '已打开上次项目「${status.title}」，但源文件未匹配，请先重新关联原文件后再继续处理。',
+    );
+  }
+  if (sourceExtentMismatch) {
+    return ProjectResumePlan(
+      targetTabIndex: 1,
+      autoRunProcess: false,
+      notice: '已打开上次项目「${status.title}」，检测到页数与原书不一致，请先检查或恢复备份。',
+    );
+  }
+  if (needsProcessing) {
+    final canAutoRun = backendConnected && runtimeReady;
+    return ProjectResumePlan(
+      targetTabIndex: 1,
+      autoRunProcess: canAutoRun,
+      notice: canAutoRun
+          ? '已恢复上次项目「${status.title}」，正在从断点继续未完成的处理任务…'
+          : '已打开上次项目「${status.title}」，完成 OCR 环境配置后即可继续处理。',
+    );
+  }
+  if (status.reviewQueued > 0) {
+    return ProjectResumePlan(
+      targetTabIndex: 2,
+      autoRunProcess: false,
+      notice: '已恢复上次项目「${status.title}」，已切换到复核队列（剩余 ${status.reviewQueued} 项待处理）。',
+    );
+  }
+  return ProjectResumePlan(
+    targetTabIndex: 4,
+    autoRunProcess: false,
+    notice: '已恢复上次项目「${status.title}」，所有页面已完成复核，可以直接导出成品。',
   );
 }

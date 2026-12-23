@@ -93,10 +93,39 @@ def _project_timing_summary(
 
     Read-only aggregation over persisted latest-attempt job timestamps;
     unmeasured values stay ``None`` instead of being reported as zero.
+    Computes directly from ``list_jobs`` so ``status`` does not re-scan every
+    verification run and OCR payload on large books.
     """
 
-    from scribeforge.processing_report import build_processing_report
+    from scribeforge.domain.jobs import JobStage
+    from scribeforge.processing_report import (
+        _ENGINE_STAGES,
+        _observed_seconds,
+        _stage_report,
+    )
 
-    report = build_processing_report(store, project_id)
-    engine_seconds = {item.engine: item.observed_seconds for item in report.engine_timings}
-    return report.observed_seconds, report.bottleneck_stage, engine_seconds
+    jobs = list(store.list_jobs(project_id))
+    durations = [_observed_seconds(job) for job in jobs]
+    measured = [duration for duration in durations if duration is not None]
+    jobs_by_stage = {
+        stage: [job for job in jobs if job.stage is stage]
+        for stage in sorted(JobStage, key=lambda item: item.order)
+    }
+    stages = [_stage_report(stage, jobs_by_stage[stage]) for stage in jobs_by_stage]
+    observed_seconds: float | None = sum(measured) if measured else None
+    measured_stages = [
+        (stage.observed_seconds, stage.stage)
+        for stage in stages
+        if stage.observed_seconds is not None
+    ]
+    bottleneck = max(measured_stages, key=lambda item: item[0])[1] if measured_stages else None
+    engine_seconds: dict[str, float | None] = {}
+    for engine, stage in _ENGINE_STAGES:
+        stage_jobs = jobs_by_stage.get(stage, [])
+        measured_engine = [
+            duration
+            for duration in (_observed_seconds(job) for job in stage_jobs)
+            if duration is not None
+        ]
+        engine_seconds[engine] = sum(measured_engine) if measured_engine else None
+    return observed_seconds, bottleneck, engine_seconds

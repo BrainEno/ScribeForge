@@ -46,7 +46,9 @@ Use semantic `ColorScheme` roles in widgets (`primary`, `surface`, `error`, etc.
 
 ### Spacing and shape
 
-Use `ScribeSpacing`'s four-point rhythm (`x1`–`x10`: `4`, `8`, `12`, `16`, `20`, `24`, `32`, and `40` px). Typical desktop page padding is `x6`; section gaps are `x5`–`x6`; card padding is `x5`; compact control gaps are `x2`–`x3`.
+Use `ScribeSpacing`'s four-point rhythm (`x1`–`x12`: `4`, `8`, `12`, `16`, `20`, `24`, `28`, `32`, `40`, and `48` px). Desktop pages sit inside `ScribePageBody` (max width `1200` px) with responsive Swiss editorial margins (`40 × 32` px on wide windows ≥ `1100` px, `24` px on medium windows ≥ `680` px, `16` px on narrow windows). Column gutters (`ScribeAdaptivePair`) and section gaps are `x6` (`24` px); card padding is `x6`; compact control gaps are `x2`–`x3`.
+
+The persistent application shell uses a `64` px AppBar with generous trailing `actionsPadding` (`x6` on desktop, `x3` in compact mode), grouping the command-palette pill (`Ctrl+K`) behind a hairline divider from evenly spaced `40 × 40` px utility icon buttons, and a `212` px extended `NavigationRail` on wide windows.
 
 Use `ScribeRadii.control` (`8` px) for controls, `ScribeRadii.card` (`12` px) for cards, and `ScribeRadii.panel` (`16` px) for large grouped panels. Use thin borders and no elevation for ordinary workspace cards. Reserve elevation for menus, dialogs, and transient overlays.
 

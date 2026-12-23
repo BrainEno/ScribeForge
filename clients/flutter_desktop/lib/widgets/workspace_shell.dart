@@ -52,8 +52,11 @@ class WorkspaceShell extends StatelessWidget {
     final strings = DesktopStrings.of(context);
     return Scaffold(
       appBar: AppBar(
-        toolbarHeight: 56,
-        titleSpacing: compact ? 0 : ScribeSpacing.x5,
+        toolbarHeight: 64,
+        titleSpacing: compact ? 0 : ScribeSpacing.x6,
+        actionsPadding: EdgeInsets.only(
+          right: compact ? ScribeSpacing.x3 : ScribeSpacing.x6,
+        ),
         leading: compact
             ? PopupMenuButton<int>(
                 key: const ValueKey('workspace-destination-menu'),
@@ -95,8 +98,8 @@ class WorkspaceShell extends StatelessWidget {
               container: true,
               label: strings.semanticNavigationRail,
               child: NavigationRail(
-                minWidth: 80,
-                minExtendedWidth: 176,
+                minWidth: 84,
+                minExtendedWidth: 212,
                 extended: extended,
                 selectedIndex: selectedIndex,
                 onDestinationSelected: onSelect,
@@ -192,10 +195,10 @@ class _NavigationHeading extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.fromLTRB(
-      ScribeSpacing.x4,
+      ScribeSpacing.x5,
       ScribeSpacing.x5,
       ScribeSpacing.x4,
-      ScribeSpacing.x25,
+      ScribeSpacing.x3,
     ),
     child: Text(
       DesktopStrings.of(context).workspaceSubtitle,

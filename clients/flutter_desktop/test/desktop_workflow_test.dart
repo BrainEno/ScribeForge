@@ -208,6 +208,7 @@ void main() {
 
       await openTab(tester, '复核');
       expect(find.text('第 1 页 · 第 1 组'), findsOneWidget);
+      await tester.ensureVisible(find.text('填入 OCR 1'));
       await tester.tap(find.text('填入 OCR 1'));
       await tester.pump();
       expect(
@@ -215,6 +216,7 @@ void main() {
         isEmpty,
         reason: 'Choosing a candidate fills the editor but is not a decision.',
       );
+      await tester.ensureVisible(find.text('记录人工决策'));
       await tester.tap(find.text('记录人工决策'));
       await waitForWorkflowIdle(tester);
       expect(
@@ -495,7 +497,9 @@ void main() {
       await tester.tap(find.text('开始处理'));
       await waitForWorkflowIdle(tester);
       await openTab(tester, '复核');
+      await tester.ensureVisible(find.text('填入 OCR 1'));
       await tester.tap(find.text('填入 OCR 1'));
+      await tester.ensureVisible(find.text('记录人工决策'));
       await tester.tap(find.text('记录人工决策'));
       await waitForWorkflowIdle(tester);
       await openTab(tester, '导出');
@@ -906,7 +910,9 @@ void main() {
       // Adjudicate the only queued pair from inside the main workspace.
       await openTab(tester, '复核');
       expect(find.text('第 1 页 · 第 1 组'), findsOneWidget);
+      await tester.ensureVisible(find.text('填入 OCR 1'));
       await tester.tap(find.text('填入 OCR 1'));
+      await tester.ensureVisible(find.text('记录人工决策'));
       await tester.tap(find.text('记录人工决策'));
       await waitForWorkflowIdle(tester);
       expect(
@@ -1141,7 +1147,9 @@ void main() {
     await tester.pump();
     expect(find.text('记录人工决策'), findsOneWidget);
 
+    await tester.ensureVisible(find.text('填入 OCR 1'));
     await tester.tap(find.text('填入 OCR 1'));
+    await tester.ensureVisible(find.text('记录人工决策'));
     await tester.tap(find.text('记录人工决策'));
     await waitForWorkflowIdle(tester);
     expect(banner(), contains('导出'));
@@ -1202,9 +1210,70 @@ void main() {
       description: 'the remembered project store to be reopened',
     );
     await waitForWorkflowIdle(tester);
-    // The project is open now, so the banner moved on to the review queue.
+    // The project is open now, routed straight to the review queue (no process).
     expect(banner(), contains('1 项'));
+    expect(find.text('记录人工决策'), findsOneWidget);
+    expect(
+      harness.cli.calls.where((arguments) => arguments.first == 'process'),
+      isEmpty,
+    );
+    expect(
+      harness.cli.calls.where((arguments) => arguments.first == 'status'),
+      hasLength(1),
+    );
   });
+
+  testWidgets(
+    'resuming an unfinished project opens Process and auto-runs checkpoint',
+    (tester) async {
+      final settings = _MemorySettingsStore();
+      await settings.saveLastProjectStore('/fake/store');
+      final harness = await createHarness(tester, settingsStore: settings);
+      harness.cli.fileSystem.addProjectStore('/fake/store');
+      harness.cli._partialFailure = true;
+
+      await pumpUntil(
+        tester,
+        () => find
+            .byKey(const ValueKey('next-step-message'))
+            .evaluate()
+            .isNotEmpty,
+        description: 'the next-step banner to appear',
+      );
+      await tester.tap(find.byKey(const ValueKey('next-step-action')));
+      await pumpUntil(
+        tester,
+        () =>
+            harness.cli.calls.any((arguments) => arguments.first == 'process'),
+        description: 'resume to auto-start unfinished checkpoint processing',
+      );
+      await waitForWorkflowIdle(tester);
+      expect(find.text('导入并处理书籍'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'resuming a missing project store surfaces an error and forgets it',
+    (tester) async {
+      final settings = _MemorySettingsStore();
+      await settings.saveLastProjectStore('/fake/missing-store');
+      await createHarness(tester, settingsStore: settings);
+
+      await pumpUntil(
+        tester,
+        () => find
+            .byKey(const ValueKey('next-step-message'))
+            .evaluate()
+            .isNotEmpty,
+        description: 'the next-step banner to appear',
+      );
+      await tester.tap(find.byKey(const ValueKey('next-step-action')));
+      await waitForWorkflowIdle(tester);
+
+      expect(find.textContaining('找不到上次的项目数据库'), findsOneWidget);
+      expect(await settings.loadLastProjectStore(), isNull);
+    },
+  );
 
   testWidgets(
     'importing a book remembers its project store for the next launch',

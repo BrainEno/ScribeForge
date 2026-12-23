@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from collections.abc import Collection
 
 from ._base import _SQLiteStoreBase
 from .models import (
@@ -551,3 +552,100 @@ class _DecisionRepositoryMixin(_SQLiteStoreBase):
                 risk_score=(None if row["risk_score"] is None else float(row["risk_score"])),
                 risk_reasons=self._json_strings(row["risk_reasons_json"]),
             )
+
+    def latest_decisions_for_verification(
+        self,
+        project_id: int,
+        page_index: int,
+        *,
+        verification_id: int,
+        pair_indexes: Collection[int] | None = None,
+    ) -> dict[int, DecisionRecord]:
+        """Newest decisions for a page in one snapshot, preserving fail-closed checks.
+
+        Mirrors :meth:`latest_decision_for_verification` without opening one
+        connection per aligned pair. When ``pair_indexes`` is supplied, only
+        decisions for those pair indexes are validated and returned so callers
+        that intentionally skip excluded pairs (such as page furniture) keep
+        identical validation scope.
+        """
+
+        allowed_pairs = None if pair_indexes is None else frozenset(pair_indexes)
+        with self._connection() as connection:
+            connection.execute("BEGIN")
+            self._require_project(connection, project_id)
+            page_id = self._page_id(connection, project_id, page_index)
+            run = connection.execute(
+                "SELECT page_id FROM verification_runs WHERE id = ?", (verification_id,)
+            ).fetchone()
+            if run is None or int(run["page_id"]) != page_id:
+                raise ValueError(
+                    f"verification {verification_id} does not belong to "
+                    f"project {project_id} page {page_index}"
+                )
+            latest = connection.execute(
+                "SELECT MAX(id) FROM verification_runs WHERE page_id = ?", (page_id,)
+            ).fetchone()[0]
+            if latest != verification_id:
+                raise ValueError("verification changed; reload the latest page verification")
+            run_count = int(
+                connection.execute(
+                    "SELECT COUNT(*) FROM verification_runs WHERE page_id = ?", (page_id,)
+                ).fetchone()[0]
+            )
+            valid_pairs = {
+                int(item["pair_index"])
+                for item in connection.execute(
+                    "SELECT pair_index FROM alignments WHERE verification_run_id = ?",
+                    (verification_id,),
+                ).fetchall()
+            }
+            rows = connection.execute(
+                """
+                SELECT d.id, d.pair_index, d.selected_text, d.actor, d.evidence_refs_json,
+                       d.created_at, d.risk_score, d.risk_reasons_json
+                FROM decisions d
+                JOIN (
+                    SELECT pair_index, MAX(id) AS max_id
+                    FROM decisions
+                    WHERE page_id = ?
+                    GROUP BY pair_index
+                ) latest ON d.id = latest.max_id
+                ORDER BY d.pair_index
+                """,
+                (page_id,),
+            ).fetchall()
+            decisions: dict[int, DecisionRecord] = {}
+            expected_ref = f"verification_run:{verification_id}"
+            for row in rows:
+                pair_index = int(row["pair_index"])
+                if allowed_pairs is not None and pair_index not in allowed_pairs:
+                    continue
+                try:
+                    decoded = json.loads(str(row["evidence_refs_json"]))
+                    if not isinstance(decoded, list):
+                        raise TypeError("stored JSON list is invalid")
+                    refs = [str(ref) for ref in decoded if str(ref).startswith("verification_run:")]
+                except (ValueError, TypeError):
+                    refs = None
+                bound = refs is not None and refs == [expected_ref]
+                legacy_single_run = refs == [] and run_count == 1
+                if pair_index not in valid_pairs or not (bound or legacy_single_run):
+                    raise ValueError(
+                        f"ambiguous verification batch for decision on project {project_id}, "
+                        f"page {page_index}, pair {pair_index}; "
+                        "preserve the history and create a new project for reprocessing"
+                    )
+                decisions[pair_index] = DecisionRecord(
+                    id=int(row["id"]),
+                    project_id=project_id,
+                    page_index=page_index,
+                    pair_index=pair_index,
+                    selected_text=str(row["selected_text"]),
+                    actor=str(row["actor"]),
+                    evidence_refs=self._json_strings(row["evidence_refs_json"]),
+                    created_at=str(row["created_at"]),
+                    risk_score=(None if row["risk_score"] is None else float(row["risk_score"])),
+                    risk_reasons=self._json_strings(row["risk_reasons_json"]),
+                )
+            return decisions

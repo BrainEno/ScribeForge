@@ -305,10 +305,14 @@ def _matching_pages_for_key(
     fuzzy_all = set(exact_all)
     fuzzy_parity = set(exact_parity)
     max_len_diff = max(1, len(key) // 5)
+    matcher = SequenceMatcher(None, "", key)
     for other_key, other_entry in counts.items():
         if other_key == key or len(other_key) < 5:
             continue
         if abs(len(other_key) - len(key)) > max_len_diff:
+            continue
+        matcher.set_seq1(other_key)
+        if matcher.quick_ratio() < FUZZY_HEAD_SIMILARITY:
             continue
         if _has_conflicting_ordinals(key, other_key):
             continue
@@ -418,6 +422,21 @@ def detect_page_furniture(
             entry.setdefault(parity, set()).add(page_index)
 
     detected: dict[int, dict[int, str]] = {}
+    match_cache: dict[tuple[str, int], set[int]] = {}
+
+    def _cached_matching_pages(key: str, parity: int) -> set[int]:
+        if not key:
+            return set()
+        cache_key = (key, parity)
+        cached = match_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        matched = _matching_pages_for_key(
+            key, counts, parity, repetition_min_pages=repetition_min_pages
+        )
+        match_cache[cache_key] = matched
+        return matched
+
     for page_index, result in pages.items():
         if _only_line_on_page(result):
             # A single line is content by definition: there is nothing else on the
@@ -456,17 +475,13 @@ def detect_page_furniture(
             folio, stripped_head = _strip_embedded_folio(line.text)
             if folio is not None and stripped_head:
                 head = fold_for_comparison(stripped_head)
-                head_pages = _matching_pages_for_key(
-                    head, counts, parity, repetition_min_pages=repetition_min_pages
-                )
+                head_pages = _cached_matching_pages(head, parity)
                 if head and len(head_pages) >= repetition_min_pages:
                     found[index] = REASON_PAGE_NUMBER
                     continue
 
             key = fold_for_comparison(line.text.strip())
-            pages_for_key = _matching_pages_for_key(
-                key, counts, parity, repetition_min_pages=repetition_min_pages
-            )
+            pages_for_key = _cached_matching_pages(key, parity)
             if key and len(pages_for_key) >= repetition_min_pages:
                 found[index] = REASON_REPEATED_IN_MARGIN
                 continue

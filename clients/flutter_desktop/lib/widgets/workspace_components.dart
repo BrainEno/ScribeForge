@@ -57,13 +57,22 @@ class ScribePageHeader extends StatelessWidget {
           ],
         ],
       );
-      if (trailing == null || !compact) return heading;
+      final header = trailing == null || !compact
+          ? heading
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                heading,
+                const SizedBox(height: ScribeSpacing.x3),
+                Align(alignment: AlignmentDirectional.centerEnd, child: trailing),
+              ],
+            );
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          heading,
-          const SizedBox(height: ScribeSpacing.x3),
-          Align(alignment: AlignmentDirectional.centerEnd, child: trailing),
+          header,
+          const SizedBox(height: ScribeSpacing.x4),
+          const Divider(height: 1),
         ],
       );
     },
@@ -93,7 +102,7 @@ class ScribeSectionCard extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(ScribeSpacing.x5),
+        padding: const EdgeInsets.all(ScribeSpacing.x6),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
@@ -120,6 +129,8 @@ class ScribeSectionCard extends StatelessWidget {
                 ],
               ],
             ),
+            const SizedBox(height: ScribeSpacing.x4),
+            const Divider(height: 1),
             const SizedBox(height: ScribeSpacing.x5),
             child,
           ],
@@ -276,18 +287,21 @@ class ScribePageBody extends StatelessWidget {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      final inset = constraints.maxWidth >= 860
-          ? ScribeSpacing.x8
-          : constraints.maxWidth >= 520
-          ? ScribeSpacing.x5
-          : ScribeSpacing.x3;
+      final padding = constraints.maxWidth >= 1100
+          ? const EdgeInsets.symmetric(
+              horizontal: ScribeSpacing.x10,
+              vertical: ScribeSpacing.x8,
+            )
+          : constraints.maxWidth >= 680
+          ? const EdgeInsets.all(ScribeSpacing.x6)
+          : const EdgeInsets.all(ScribeSpacing.x4);
       return SingleChildScrollView(
         primary: false,
-        padding: EdgeInsets.all(inset),
+        padding: padding,
         child: Align(
           alignment: Alignment.topCenter,
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1080),
+            constraints: const BoxConstraints(maxWidth: 1200),
             child: SizedBox(
               width: double.infinity,
               child: Column(
@@ -323,7 +337,7 @@ class ScribeAdaptivePair extends StatelessWidget {
       final split =
           constraints.maxWidth >= splitAt &&
           MediaQuery.textScalerOf(context).scale(14) <= 18;
-      const gap = ScribeSpacing.x4;
+      const gap = ScribeSpacing.x6;
       final width = constraints.maxWidth;
       final primaryWidth = split ? (width - gap) * primaryShare : width;
       return Wrap(
@@ -350,19 +364,21 @@ class ScribeMetric extends StatelessWidget {
   @override
   Widget build(BuildContext context) => DecoratedBox(
     decoration: BoxDecoration(
-      color: ScribePalette.canvas,
+      color: ScribePalette.surfaceRaised,
       borderRadius: BorderRadius.circular(ScribeRadii.control),
+      border: Border.all(color: ScribePalette.border),
     ),
     child: Padding(
       padding: const EdgeInsets.symmetric(
-        horizontal: ScribeSpacing.x3,
-        vertical: ScribeSpacing.x2,
+        horizontal: ScribeSpacing.x4,
+        vertical: ScribeSpacing.x3,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           Text(value, style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: ScribeSpacing.x05),
           Text(label, style: Theme.of(context).textTheme.bodySmall),
         ],
       ),

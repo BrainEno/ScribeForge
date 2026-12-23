@@ -111,18 +111,14 @@ class _ProjectSafetyScreenState extends State<ProjectSafetyScreen> {
   @override
   Widget build(BuildContext context) {
     final title = widget.projectTitle.trim();
-    return SingleChildScrollView(
-      child: Align(
-        alignment: Alignment.topCenter,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1120),
-          child: Padding(
-            key: const ValueKey('project-safety-page'),
-            padding: const EdgeInsets.all(ScribeSpacing.x6),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                ScribePageHeader(
+    return ScribePageBody(
+      children: <Widget>[
+        KeyedSubtree(
+          key: const ValueKey('project-safety-page'),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              ScribePageHeader(
                   icon: Icons.shield_outlined,
                   title: '项目安全中心',
                   subtitle: '检查项目完整性、创建可验证备份，并安全恢复到新目录。',
@@ -195,11 +191,10 @@ class _ProjectSafetyScreenState extends State<ProjectSafetyScreen> {
                   description: '先验证归档，再确认恢复目标；现有项目目录绝不会被覆盖。',
                   child: _buildRestoreContent(),
                 ),
-              ],
-            ),
+            ],
           ),
         ),
-      ),
+      ],
     );
   }
 

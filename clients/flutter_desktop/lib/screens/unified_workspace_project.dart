@@ -65,29 +65,16 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
 
       var sourceMatches = false;
       var exportAllowed = false;
-      var mismatchMessage = '此存储目录没有与所选源文件匹配的唯一项目。';
+      String? mismatchMessage = '此存储目录没有与所选源文件匹配的唯一项目。';
       if (selected != null && sourcePath != null) {
-        final pathMatches = selected.sourcePathMatches(sourcePath);
-        final sourceExists = await _fileSystem.fileExists(sourcePath);
-        final sourceHash = pathMatches && sourceExists
-            ? await _sourceSha256(sourcePath)
-            : null;
-        final hashMatches =
-            sourceHash != null && selected.sourceHashMatches(sourceHash);
-        sourceMatches = projects.length == 1 && pathMatches && hashMatches;
-        exportAllowed =
-            projects.length == 1 &&
-            pathMatches &&
-            (!sourceExists || hashMatches);
-        if (projects.length > 1) {
-          mismatchMessage = '项目存储包含多个项目；请打开每本书各自的项目文件夹。';
-        } else if (!pathMatches) {
-          mismatchMessage = '所选源文件路径与项目记录不一致；请重新选择原文件或新建项目。';
-        } else if (!sourceExists) {
-          mismatchMessage = '找不到项目记录的源文件；请重新关联原文件。';
-        } else if (!hashMatches) {
-          mismatchMessage = '源文件内容与项目记录的 SHA-256 不一致，已阻止继续处理。';
-        }
+        final verification = await _verifyProjectSource(
+          selected,
+          sourcePath,
+          projectCount: projects.length,
+        );
+        sourceMatches = verification.sourceMatches;
+        exportAllowed = verification.exportAllowed;
+        mismatchMessage = verification.mismatchMessage;
       }
       _updateWorkspace(() {
         _projectStatus = selected;
@@ -265,65 +252,216 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
     await _openProjectAt(storePath);
   }
 
+  Future<({bool sourceMatches, bool exportAllowed, String? mismatchMessage})>
+  _verifyProjectSource(
+    ProjectStatusSnapshot selected,
+    String sourcePath, {
+    required int projectCount,
+  }) async {
+    final pathMatches = selected.sourcePathMatches(sourcePath);
+    final sourceExists = await _fileSystem.fileExists(sourcePath);
+    final sourceHash = pathMatches && sourceExists
+        ? await _sourceSha256(sourcePath)
+        : null;
+    final hashMatches =
+        sourceHash != null && selected.sourceHashMatches(sourceHash);
+    final sourceMatches = projectCount == 1 && pathMatches && hashMatches;
+    final exportAllowed =
+        projectCount == 1 && pathMatches && (!sourceExists || hashMatches);
+    String? mismatchMessage;
+    if (projectCount > 1) {
+      mismatchMessage = '项目存储包含多个项目；请打开每本书各自的项目文件夹。';
+    } else if (!pathMatches) {
+      mismatchMessage = '所选源文件路径与项目记录不一致；请重新选择原文件或新建项目。';
+    } else if (!sourceExists) {
+      mismatchMessage = '找不到项目记录的源文件；请重新关联原文件。';
+    } else if (!hashMatches) {
+      mismatchMessage = '源文件内容与项目记录的 SHA-256 不一致，已阻止继续处理。';
+    }
+    return (
+      sourceMatches: sourceMatches,
+      exportAllowed: exportAllowed,
+      mismatchMessage: mismatchMessage,
+    );
+  }
+
+  String _normalizeStorePathInput(String path) {
+    var trimmed = path.trim();
+    while (trimmed.length > 1 &&
+        (trimmed.endsWith('/') || trimmed.endsWith(r'\'))) {
+      // Preserve Windows drive root such as "C:\".
+      if (trimmed.length == 3 && trimmed[1] == ':') break;
+      trimmed = trimmed.substring(0, trimmed.length - 1);
+    }
+    return trimmed;
+  }
+
   /// Validates and loads the project store at [storePath]; shared by the
   /// file picker and the one-click "继续上次项目" resume action.
-  Future<void> _openProjectAt(String storePath) async {
-    final databasePath = ScribeForgeCli.joinPath(storePath, 'project.sqlite3');
-    if (!await _fileSystem.fileExists(databasePath)) {
-      _updateWorkspace(() => _error = '所选文件夹中没有 ScribeForge 项目数据库。');
-      return;
-    }
-    _clearSourceHashCache();
+  Future<void> _openProjectAt(
+    String storePath, {
+    bool resumeWorkflow = false,
+  }) async {
+    final normalizedStore = _normalizeStorePathInput(storePath);
     _updateWorkspace(() {
-      _statusRequestVersion++;
-      _statusLoading = false;
-      _projectStorePath = storePath;
-      _pdfPath = null;
-      _exportOutputDirectory = null;
-      _exportOutputController.clear();
-      _projectStatus = null;
-      _projectSourceMatches = false;
-      _projectCanExport = false;
-      _projectSourceMismatchMessage = null;
-      _resetReviewForProject();
+      _busy = true;
       _error = null;
+      _notice = resumeWorkflow ? '正在恢复上次项目并检查断点进度…' : '正在打开项目…';
     });
+
+    ProjectResumePlan? resumePlan;
+    var openedPreDbSource = false;
     try {
+      final databasePath = ScribeForgeCli.joinPath(
+        normalizedStore,
+        'project.sqlite3',
+      );
+      if (!await _fileSystem.fileExists(databasePath)) {
+        if (!mounted) return;
+        if (resumeWorkflow) {
+          RecentProject? matched;
+          for (final entry in _recentProjects.entries) {
+            if (RecentProject.samePath(entry.storePath, normalizedStore)) {
+              matched = entry;
+              break;
+            }
+          }
+          final sourcePath = matched?.sourcePath?.trim();
+          if (sourcePath != null &&
+              sourcePath.isNotEmpty &&
+              await _fileSystem.fileExists(sourcePath)) {
+            if (!mounted) return;
+            _clearSourceHashCache();
+            _updateWorkspace(() {
+              _statusRequestVersion++;
+              _statusLoading = false;
+              _pdfPath = sourcePath;
+              _projectStorePath = normalizedStore;
+              _projectStatus = null;
+              _projectSourceMatches = true;
+              _projectCanExport = true;
+              _projectSourceMismatchMessage = null;
+              _resetReviewForProject();
+              _selectedIndex = 1;
+              _notice = '已恢复上次选择的书籍，准备从头开始处理…';
+              _error = null;
+            });
+            openedPreDbSource = true;
+            return;
+          }
+        }
+        _updateWorkspace(() {
+          _notice = null;
+          _error = resumeWorkflow
+              ? '找不到上次的项目数据库（$normalizedStore），可能已被移动或删除。'
+              : '所选文件夹中没有 ScribeForge 项目数据库。';
+        });
+        return;
+      }
+
+      _clearSourceHashCache();
+      _updateWorkspace(() {
+        _statusRequestVersion++;
+        _statusLoading = false;
+        _projectStorePath = normalizedStore;
+        _pdfPath = null;
+        _exportOutputDirectory = null;
+        _exportOutputController.clear();
+        _projectStatus = null;
+        _projectSourceMatches = false;
+        _projectCanExport = false;
+        _projectSourceMismatchMessage = null;
+        _resetReviewForProject();
+      });
+
       final buffer = StringBuffer();
       final exitCode = await _cliExecutor.run(
         executable: _cliExecutable,
-        arguments: ScribeForgeCli.statusArguments(storePath: storePath),
+        arguments: ScribeForgeCli.statusArguments(storePath: normalizedStore),
         onOutput: buffer.write,
         onError: buffer.write,
       );
       if (!mounted) return;
       if (exitCode != 0) {
-        _updateWorkspace(() => _error = buffer.toString().trim());
+        final detail = buffer.toString().trim();
+        _updateWorkspace(() {
+          _notice = null;
+          _error = detail.isEmpty
+              ? '读取项目状态失败（退出码 $exitCode）。'
+              : detail;
+        });
         return;
       }
       final projects = ProjectStatusSnapshot.listFromJsonText(
         buffer.toString(),
       );
       if (projects.length != 1) {
-        _updateWorkspace(
-          () => _error = projects.isEmpty
+        _updateWorkspace(() {
+          _notice = null;
+          _error = projects.isEmpty
               ? '所选项目文件夹还没有导入书籍。'
-              : '该文件夹包含多个项目；请打开每本书各自的项目文件夹。',
-        );
+              : '该文件夹包含多个项目；请打开每本书各自的项目文件夹。';
+        });
         return;
       }
+      final project = projects.single;
+      final verification = await _verifyProjectSource(
+        project,
+        project.sourceUri,
+        projectCount: 1,
+      );
+      if (!mounted) return;
       _updateWorkspace(() {
-        _pdfPath = projects.single.sourceUri;
-        _projectStatus = projects.single;
-        _exportTitleController.text = projects.single.title;
-        _selectedIndex = 0;
+        _pdfPath = project.sourceUri;
+        _projectStatus = project;
+        _projectSourceMatches = verification.sourceMatches;
+        _projectCanExport = verification.exportAllowed;
+        _projectSourceMismatchMessage = verification.sourceMatches
+            ? null
+            : verification.mismatchMessage;
+        _exportTitleController.text = project.title;
+        _error = null;
       });
-      _rememberProjectStore(storePath);
-      await _refreshStatus();
+      _rememberProjectStore(normalizedStore);
       await _refreshReviewQueue();
+      if (!mounted) return;
+
+      if (resumeWorkflow) {
+        resumePlan = planProjectResume(
+          status: project,
+          sourceMatches: verification.sourceMatches,
+          backendConnected: _backendConnected,
+          runtimeReady: _ocrRuntimeReady,
+        );
+        _updateWorkspace(() {
+          _selectedIndex = resumePlan!.targetTabIndex;
+          _notice = resumePlan.notice;
+        });
+      } else {
+        _updateWorkspace(() {
+          _selectedIndex = 0;
+          _notice = '已打开项目「${project.title}」。';
+        });
+      }
     } catch (exc) {
       if (!mounted) return;
-      _updateWorkspace(() => _error = '打开项目失败：$exc');
+      _updateWorkspace(() {
+        _notice = null;
+        _error = '打开项目失败：$exc';
+      });
+    } finally {
+      if (mounted) _updateWorkspace(() => _busy = false);
+    }
+
+    if (!mounted) return;
+    if (openedPreDbSource) {
+      if (_backendConnected && _ocrRuntimeReady) {
+        await _runProcess();
+      }
+      return;
+    }
+    if (resumePlan != null && resumePlan.autoRunProcess && _error == null) {
+      await _runProcess();
     }
   }
 
@@ -412,28 +550,12 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
 
   Widget _buildLibraryPage() {
     final onboarding = _firstRunOnboarding();
-    return ScribePageBody(
+    final primaryColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        if (onboarding != null) ...<Widget>[
-          onboarding,
-          const SizedBox(height: ScribeSpacing.x4),
-        ],
-        const ScribePageHeader(
-          icon: Icons.auto_stories_outlined,
-          title: '已导入的书籍',
-          subtitle: '导入新书，或打开已有项目继续处理、复核和导出。',
-        ),
-        const SizedBox(height: ScribeSpacing.x5),
-        _buildEnvironmentOverview(),
-        const SizedBox(height: ScribeSpacing.x4),
-        const Text(
-          '使用步骤：① 检查环境  ② 选择原书并处理  ③ 复核疑点  ④ 导出成品。',
-          key: ValueKey('getting-started-guide'),
-        ),
-        const SizedBox(height: ScribeSpacing.x6),
         Wrap(
-          spacing: 10,
-          runSpacing: 8,
+          spacing: ScribeSpacing.x3,
+          runSpacing: ScribeSpacing.x2,
           children: <Widget>[
             FilledButton.icon(
               icon: const Icon(Icons.add),
@@ -461,20 +583,21 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
               ),
           ],
         ),
-        const SizedBox(height: ScribeSpacing.x5),
+        const SizedBox(height: ScribeSpacing.x6),
         if (_statusLoading && _projectStatus == null)
           const LinearProgressIndicator()
-        else ...[
+        else ...<Widget>[
           if (_projectStatus != null) _buildProjectStatusCard(),
           if (_recentProjects.isNotEmpty) ...<Widget>[
-            const SizedBox(height: ScribeSpacing.x5),
+            if (_projectStatus != null)
+              const SizedBox(height: ScribeSpacing.x6),
             _buildRecentProjectsList(),
           ] else if (_projectStatus == null && !_recentProjectsLoading)
             const Card(
               child: Padding(
                 padding: EdgeInsets.symmetric(
-                  vertical: ScribeSpacing.x10,
-                  horizontal: ScribeSpacing.x4,
+                  vertical: ScribeSpacing.x12,
+                  horizontal: ScribeSpacing.x6,
                 ),
                 child: ScribeEmptyState(
                   icon: Icons.library_books_outlined,
@@ -484,6 +607,42 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
               ),
             ),
         ],
+      ],
+    );
+    final secondaryColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _buildEnvironmentOverview(),
+        const SizedBox(height: ScribeSpacing.x6),
+        const ScribeSectionCard(
+          icon: Icons.route_outlined,
+          title: '工作流程',
+          description: '每个阶段独立保存证据，随时可以安全中断与续跑。',
+          child: Text(
+            '使用步骤：① 检查环境  ② 选择原书并处理  ③ 复核疑点  ④ 导出成品。',
+            key: ValueKey('getting-started-guide'),
+          ),
+        ),
+      ],
+    );
+    return ScribePageBody(
+      children: <Widget>[
+        if (onboarding != null) ...<Widget>[
+          onboarding,
+          const SizedBox(height: ScribeSpacing.x6),
+        ],
+        const ScribePageHeader(
+          icon: Icons.auto_stories_outlined,
+          title: '已导入的书籍',
+          subtitle: '导入新书，或打开已有项目继续处理、复核和导出。',
+        ),
+        const SizedBox(height: ScribeSpacing.x6),
+        ScribeAdaptivePair(
+          splitAt: 920,
+          primaryShare: 0.65,
+          primary: primaryColumn,
+          secondary: secondaryColumn,
+        ),
       ],
     );
   }
@@ -500,7 +659,7 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
     return Card(
       key: const ValueKey('recent-projects'),
       child: Padding(
-        padding: const EdgeInsets.all(ScribeSpacing.x4),
+        padding: const EdgeInsets.all(ScribeSpacing.x6),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
@@ -644,7 +803,7 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
     return Container(
       key: const ValueKey('first-run-onboarding'),
       width: double.infinity,
-      padding: const EdgeInsets.all(ScribeSpacing.x5),
+      padding: const EdgeInsets.all(ScribeSpacing.x6),
       decoration: BoxDecoration(
         color: ScribePalette.mist,
         borderRadius: BorderRadius.circular(ScribeRadii.panel),
@@ -710,7 +869,7 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
     final status = _projectStatus!;
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(ScribeSpacing.x4),
+        padding: const EdgeInsets.all(ScribeSpacing.x6),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[

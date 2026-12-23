@@ -367,6 +367,85 @@ class _VerificationRepositoryMixin(_SQLiteStoreBase):
                 """,
                 (verification_id,),
             ).fetchall()
+            conflicts_by_alignment: dict[int, list[AlignmentConflict]] = {}
+            for conflict_row in connection.execute(
+                """
+                SELECT c.alignment_id, c.kind, c.primary_text, c.secondary_text,
+                       c.primary_start, c.primary_end, c.secondary_start, c.secondary_end
+                FROM alignment_conflicts AS c
+                JOIN alignments AS al ON al.id = c.alignment_id
+                WHERE al.verification_run_id = ?
+                ORDER BY c.alignment_id, c.conflict_index
+                """,
+                (verification_id,),
+            ).fetchall():
+                conflicts_by_alignment.setdefault(int(conflict_row["alignment_id"]), []).append(
+                    AlignmentConflict(
+                        kind=ConflictKind(str(conflict_row["kind"])),
+                        primary_text=str(conflict_row["primary_text"]),
+                        secondary_text=str(conflict_row["secondary_text"]),
+                        primary_start=int(conflict_row["primary_start"]),
+                        primary_end=int(conflict_row["primary_end"]),
+                        secondary_start=int(conflict_row["secondary_start"]),
+                        secondary_end=int(conflict_row["secondary_end"]),
+                    )
+                )
+            members_by_key: dict[tuple[int, str], list[int]] = {}
+            for member_row in connection.execute(
+                """
+                SELECT m.alignment_id, m.side, m.line_index
+                FROM alignment_line_members AS m
+                JOIN alignments AS al ON al.id = m.alignment_id
+                WHERE al.verification_run_id = ?
+                ORDER BY m.alignment_id, m.side, m.member_index
+                """,
+                (verification_id,),
+            ).fetchall():
+                key = (int(member_row["alignment_id"]), str(member_row["side"]))
+                members_by_key.setdefault(key, []).append(int(member_row["line_index"]))
+            ambiguous_ids = {
+                int(amb_row["alignment_id"])
+                for amb_row in connection.execute(
+                    """
+                    SELECT a.alignment_id
+                    FROM alignment_ambiguities AS a
+                    JOIN alignments AS al ON al.id = a.alignment_id
+                    WHERE al.verification_run_id = ?
+                    """,
+                    (verification_id,),
+                ).fetchall()
+            }
+            risks_by_alignment: dict[int, sqlite3.Row] = {
+                int(risk_row["alignment_id"]): risk_row
+                for risk_row in connection.execute(
+                    """
+                    SELECT r.alignment_id, r.score, r.reasons_json,
+                           r.min_confidence, r.content_score
+                    FROM risks AS r
+                    JOIN alignments AS al ON al.id = r.alignment_id
+                    WHERE al.verification_run_id = ?
+                    """,
+                    (verification_id,),
+                ).fetchall()
+            }
+
+            def _checked_members(
+                alignment_id: int, scalar_index: int | None, side: str
+            ) -> tuple[int, ...]:
+                indexes = tuple(members_by_key.get((alignment_id, side), ()))
+                if not indexes:
+                    if scalar_index is None:
+                        return ()
+                    raise ValueError(
+                        f"stored alignment {alignment_id} is missing {side} membership evidence"
+                    )
+                if scalar_index is None or indexes[0] != scalar_index:
+                    raise ValueError(
+                        f"stored alignment {alignment_id} has inconsistent {side} "
+                        "membership evidence"
+                    )
+                return indexes
+
             pairs: list[LineAlignment] = []
             risks: list[PairRisk] = []
             alignment_ids: dict[int, int] = {}
@@ -374,28 +453,7 @@ class _VerificationRepositoryMixin(_SQLiteStoreBase):
                 pair_index = int(row["pair_index"])
                 alignment_id = int(row["id"])
                 alignment_ids[alignment_id] = pair_index
-                conflict_rows = connection.execute(
-                    """
-                    SELECT kind, primary_text, secondary_text, primary_start,
-                           primary_end, secondary_start, secondary_end
-                    FROM alignment_conflicts
-                    WHERE alignment_id = ?
-                    ORDER BY conflict_index
-                    """,
-                    (alignment_id,),
-                ).fetchall()
-                conflicts = tuple(
-                    AlignmentConflict(
-                        kind=ConflictKind(str(conflict["kind"])),
-                        primary_text=str(conflict["primary_text"]),
-                        secondary_text=str(conflict["secondary_text"]),
-                        primary_start=int(conflict["primary_start"]),
-                        primary_end=int(conflict["primary_end"]),
-                        secondary_start=int(conflict["secondary_start"]),
-                        secondary_end=int(conflict["secondary_end"]),
-                    )
-                    for conflict in conflict_rows
-                )
+                conflicts = tuple(conflicts_by_alignment.get(alignment_id, ()))
                 primary_scalar = (
                     None if row["primary_line_index"] is None else int(row["primary_line_index"])
                 )
@@ -404,13 +462,13 @@ class _VerificationRepositoryMixin(_SQLiteStoreBase):
                     if row["secondary_line_index"] is None
                     else int(row["secondary_line_index"])
                 )
-                primary_indexes = self._stored_line_members(
-                    connection, alignment_id, primary_scalar, "primary"
+                primary_indexes = _checked_members(alignment_id, primary_scalar, "primary")
+                secondary_indexes = _checked_members(alignment_id, secondary_scalar, "secondary")
+                ambiguity = (
+                    self._stored_ambiguity(connection, alignment_id)
+                    if alignment_id in ambiguous_ids
+                    else None
                 )
-                secondary_indexes = self._stored_line_members(
-                    connection, alignment_id, secondary_scalar, "secondary"
-                )
-                ambiguity = self._stored_ambiguity(connection, alignment_id)
                 pairs.append(
                     LineAlignment(
                         primary_line_index=primary_scalar,
@@ -432,13 +490,7 @@ class _VerificationRepositoryMixin(_SQLiteStoreBase):
                         ambiguity=ambiguity,
                     )
                 )
-                risk_row = connection.execute(
-                    """
-                    SELECT score, reasons_json, min_confidence, content_score
-                    FROM risks WHERE alignment_id = ?
-                    """,
-                    (alignment_id,),
-                ).fetchone()
+                risk_row = risks_by_alignment.get(alignment_id)
                 if risk_row is None:
                     raise ValueError("stored alignment is missing its risk assessment")
                 risks.append(

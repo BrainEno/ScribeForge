@@ -1,4 +1,4 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot/..
 
 # Resolve dependencies against the official pub.dev / Google storage.
@@ -36,18 +36,7 @@ if ($LASTEXITCODE -ne 0) {
   Write-Host "生成桌面运行器失败（windows/macos/linux）。见上方输出与 flutter doctor。" -ForegroundColor Yellow
   exit 1
 }
-Copy-Item -Force "assets/branding/app_icon.ico" "windows/runner/resources/app_icon.ico"
-# Patch the generated Windows runner title & product name from scribeforge_desktop -> ScribeForge
-if (Test-Path "windows/runner/main.cpp") {
-  $mainCpp = Get-Content "windows/runner/main.cpp" -Raw -Encoding UTF8
-  $mainCpp = $mainCpp -replace 'L"scribeforge_desktop"', 'L"ScribeForge"'
-  Set-Content "windows/runner/main.cpp" $mainCpp -Encoding UTF8
-}
-if (Test-Path "windows/runner/Runner.rc") {
-  $runnerRc = Get-Content "windows/runner/Runner.rc" -Raw -Encoding UTF8
-  $runnerRc = $runnerRc -replace '"scribeforge_desktop"', '"ScribeForge"'
-  Set-Content "windows/runner/Runner.rc" $runnerRc -Encoding UTF8
-}
+& "$PSScriptRoot/configure_windows_runner.ps1" -ProjectRoot (Split-Path -Parent $PSScriptRoot)
 flutter pub get
 if ($LASTEXITCODE -ne 0) {
   Write-Host ""

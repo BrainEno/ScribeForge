@@ -10,7 +10,9 @@ Design motif:
 
 from __future__ import annotations
 
+import io
 import math
+import struct
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter
@@ -246,6 +248,78 @@ def render_icon(size: int = 1024) -> Image.Image:
     return img.resize((size, size), Image.Resampling.LANCZOS)
 
 
+def _encode_bmp_ico_frame(frame: Image.Image) -> bytes:
+    """Encode an RGBA image as a Windows 32-bit BGRA BMP/DIB ICO payload."""
+    rgba = frame.convert("RGBA")
+    width, height = rgba.size
+    pixels = rgba.load()
+    if pixels is None:
+        raise RuntimeError("Failed to read icon pixel buffer")
+
+    xor_bytes = bytearray()
+    and_stride = ((width + 31) // 32) * 4
+    and_bytes = bytearray()
+    for y in range(height - 1, -1, -1):
+        and_row = bytearray(and_stride)
+        for x in range(width):
+            r, g, b, a = pixels[x, y]
+            xor_bytes.extend((b, g, r, a))
+            if a < 128:
+                and_row[x >> 3] |= 0x80 >> (x & 7)
+        and_bytes.extend(and_row)
+
+    header = struct.pack(
+        "<IiiHHIIiiII",
+        40,
+        width,
+        height * 2,
+        1,
+        32,
+        0,
+        len(xor_bytes) + len(and_bytes),
+        0,
+        0,
+        0,
+        0,
+    )
+    return header + bytes(xor_bytes) + bytes(and_bytes)
+
+
+def save_windows_ico(icon: Image.Image, path: Path, sizes: list[tuple[int, int]]) -> None:
+    """Write a Windows-compatible ICO with DIB frames (<256px) and PNG (256px)."""
+    frames: list[tuple[int, int, bytes]] = []
+    for width, height in sizes:
+        resized = icon.resize((width, height), Image.Resampling.LANCZOS).convert("RGBA")
+        if width >= 256 or height >= 256:
+            buf = io.BytesIO()
+            resized.save(buf, format="PNG", optimize=True)
+            payload = buf.getvalue()
+        else:
+            payload = _encode_bmp_ico_frame(resized)
+        frames.append((width, height, payload))
+
+    out = bytearray(struct.pack("<HHH", 0, 1, len(frames)))
+    offset = 6 + 16 * len(frames)
+    for width, height, payload in frames:
+        out.extend(
+            struct.pack(
+                "<BBBBHHII",
+                0 if width == 256 else width,
+                0 if height == 256 else height,
+                0,
+                0,
+                1,
+                32,
+                len(payload),
+                offset,
+            )
+        )
+        offset += len(payload)
+    for _, _, payload in frames:
+        out.extend(payload)
+    path.write_bytes(bytes(out))
+
+
 def main() -> None:
     branding = Path(__file__).resolve().parent.parent / "assets" / "branding"
     branding.mkdir(parents=True, exist_ok=True)
@@ -253,7 +327,7 @@ def main() -> None:
     png_path = branding / "scribeforge-icon.png"
     ico_path = branding / "app_icon.ico"
     icon.save(png_path, format="PNG", optimize=True)
-    icon.save(ico_path, format="ICO", sizes=SIZES_ICO)
+    save_windows_ico(icon, ico_path, SIZES_ICO)
     print(f"Wrote {png_path} ({png_path.stat().st_size} bytes)")
     print(f"Wrote {ico_path} ({ico_path.stat().st_size} bytes)")
 

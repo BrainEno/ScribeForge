@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scribeforge_desktop/models/next_step_guidance.dart';
+import 'package:scribeforge_desktop/models/project_status.dart';
 
 void main() {
   group('nextStepGuidance', () {
@@ -183,6 +184,108 @@ void main() {
         lastProjectStore: '/books/Sample.scribeforge',
       );
       expect(step.action, NextStepAction.goProcess);
+    });
+  });
+
+  group('planProjectResume', () {
+    ProjectStatusSnapshot snapshot({
+      String title = 'Sample',
+      String? importState = 'succeeded',
+      int pagesTotal = 10,
+      int? sourcePagesTotal = 10,
+      int pagesWithBothOcrSuccess = 10,
+      int reviewQueued = 0,
+      int pendingJobs = 0,
+      int runningJobs = 0,
+      int failedJobs = 0,
+    }) => ProjectStatusSnapshot(
+      projectId: 1,
+      title: title,
+      sourceUri: '/books/sample.pdf',
+      sourceSha256: 'abc',
+      pagesTotal: pagesTotal,
+      importState: importState,
+      sourcePagesTotal: sourcePagesTotal,
+      pagesWithBothOcrSuccess: pagesWithBothOcrSuccess,
+      reviewQueued: reviewQueued,
+      pendingJobs: pendingJobs,
+      runningJobs: runningJobs,
+      succeededJobs: 0,
+      failedJobs: failedJobs,
+      failedJobDetails: const <FailedJobSummary>[],
+      activeJobs: const <ActiveJobSummary>[],
+    );
+
+    test('auto-resumes unfinished OCR on Process tab when runtime is ready', () {
+      final plan = planProjectResume(
+        status: snapshot(pagesWithBothOcrSuccess: 4, pendingJobs: 2),
+        sourceMatches: true,
+        backendConnected: true,
+        runtimeReady: true,
+      );
+      expect(plan.targetTabIndex, 1);
+      expect(plan.autoRunProcess, isTrue);
+      expect(plan.notice, contains('正在从断点继续'));
+    });
+
+    test('routes unfinished OCR to Process without auto-run when runtime is not ready', () {
+      final plan = planProjectResume(
+        status: snapshot(pagesWithBothOcrSuccess: 4, failedJobs: 1),
+        sourceMatches: true,
+        backendConnected: true,
+        runtimeReady: false,
+      );
+      expect(plan.targetTabIndex, 1);
+      expect(plan.autoRunProcess, isFalse);
+      expect(plan.notice, contains('完成 OCR 环境配置'));
+    });
+
+    test('pauses safely on Process tab when source does not match', () {
+      final plan = planProjectResume(
+        status: snapshot(pagesWithBothOcrSuccess: 4),
+        sourceMatches: false,
+        backendConnected: true,
+        runtimeReady: true,
+      );
+      expect(plan.targetTabIndex, 1);
+      expect(plan.autoRunProcess, isFalse);
+      expect(plan.notice, contains('源文件未匹配'));
+    });
+
+    test('pauses safely on Process tab when page extent mismatches', () {
+      final plan = planProjectResume(
+        status: snapshot(pagesTotal: 8, sourcePagesTotal: 10),
+        sourceMatches: true,
+        backendConnected: true,
+        runtimeReady: true,
+      );
+      expect(plan.targetTabIndex, 1);
+      expect(plan.autoRunProcess, isFalse);
+      expect(plan.notice, contains('页数与原书不一致'));
+    });
+
+    test('routes completed OCR with queued review to Review tab', () {
+      final plan = planProjectResume(
+        status: snapshot(reviewQueued: 3),
+        sourceMatches: true,
+        backendConnected: true,
+        runtimeReady: true,
+      );
+      expect(plan.targetTabIndex, 2);
+      expect(plan.autoRunProcess, isFalse);
+      expect(plan.notice, contains('3 项'));
+    });
+
+    test('routes fully reviewed project to Export tab', () {
+      final plan = planProjectResume(
+        status: snapshot(reviewQueued: 0),
+        sourceMatches: true,
+        backendConnected: true,
+        runtimeReady: true,
+      );
+      expect(plan.targetTabIndex, 4);
+      expect(plan.autoRunProcess, isFalse);
+      expect(plan.notice, contains('导出'));
     });
   });
 }
