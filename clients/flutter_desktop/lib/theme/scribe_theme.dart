@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 /// Shared semantic palette for the ScribeForge desktop workbench.
@@ -89,21 +91,67 @@ abstract final class ScribeBreakpoints {
 
 /// Material 3 theme shared by all desktop screens and dialogs.
 abstract final class ScribeTheme {
+  /// Platform-native primary CJK UI font. Using a CJK-capable primary family
+  /// (instead of Latin-only `Segoe UI`) prevents Windows DirectWrite/Skia from
+  /// mixing Japanese glyph variants (e.g. `复`, `直`, `页`) into Simplified
+  /// Chinese UI labels and OCR review panes.
+  static String primaryFontFamilyFor(String operatingSystem) =>
+      switch (operatingSystem) {
+        'windows' => 'Microsoft YaHei UI',
+        'macos' => 'PingFang SC',
+        _ => 'Noto Sans CJK SC',
+      };
+
+  static String get primaryFontFamily =>
+      primaryFontFamilyFor(Platform.operatingSystem);
+
   /// System CJK fonts tried in order, so Chinese UI text never renders as
-  /// tofu on machines whose default font lacks CJK glyphs (#184).
+  /// tofu or Japanese glyph fallbacks on machines whose default font lacks
+  /// Simplified Chinese glyphs (#184).
   static const List<String> cjkFontFallback = <String>[
     'Microsoft YaHei UI',
     'Microsoft YaHei',
     'PingFang SC',
+    'Hiragino Sans GB',
     'Noto Sans CJK SC',
     'Noto Sans SC',
+    'Source Han Sans SC',
     'WenQuanYi Micro Hei',
+    'Segoe UI',
     'sans-serif',
   ];
+
+  /// High-legibility text style tuned for OCR candidate proof-reading panes.
+  static TextStyle ocrReadingStyle({
+    double fontSize = 15,
+    FontWeight fontWeight = FontWeight.w400,
+    Color color = ScribePalette.ink,
+  }) => TextStyle(
+    fontFamily: primaryFontFamily,
+    fontFamilyFallback: cjkFontFallback,
+    fontSize: fontSize,
+    height: 1.68,
+    letterSpacing: 0.2,
+    fontWeight: fontWeight,
+    color: color,
+  );
+
+  /// Monospace-leaning style with full CJK fallback for diffs, paths, and logs.
+  static TextStyle monoStyle({
+    double fontSize = 13,
+    Color color = ScribePalette.ink,
+  }) => TextStyle(
+    fontFamily: Platform.isWindows ? 'Cascadia Mono' : 'Menlo',
+    fontFamilyFallback: cjkFontFallback,
+    fontSize: fontSize,
+    height: 1.5,
+    color: color,
+  );
 
   static final ThemeData light = _buildLightTheme();
 
   static ThemeData _buildLightTheme() {
+    final fontFamily = primaryFontFamily;
     final colorScheme =
         ColorScheme.fromSeed(
           seedColor: ScribePalette.forest,
@@ -123,81 +171,103 @@ abstract final class ScribeTheme {
 
     return ThemeData(
       useMaterial3: true,
+      fontFamily: fontFamily,
+      fontFamilyFallback: cjkFontFallback,
       colorScheme: colorScheme,
       scaffoldBackgroundColor: ScribePalette.canvas,
       dividerColor: ScribePalette.border,
       textTheme: const TextTheme(
         headlineSmall: TextStyle(
           fontSize: 26,
-          height: 1.28,
+          height: 1.32,
           fontWeight: FontWeight.w700,
         ),
         titleLarge: TextStyle(
           fontSize: 20,
-          height: 1.35,
+          height: 1.38,
           fontWeight: FontWeight.w600,
         ),
         titleMedium: TextStyle(
           fontSize: 16,
-          height: 1.4,
+          height: 1.44,
           fontWeight: FontWeight.w600,
         ),
         titleSmall: TextStyle(
           fontSize: 14,
-          height: 1.4,
+          height: 1.44,
           fontWeight: FontWeight.w600,
         ),
-        bodyLarge: TextStyle(fontSize: 15, height: 1.5),
-        bodyMedium: TextStyle(fontSize: 14, height: 1.5),
+        bodyLarge: TextStyle(fontSize: 15, height: 1.62),
+        bodyMedium: TextStyle(fontSize: 14, height: 1.56),
         bodySmall: TextStyle(
           fontSize: 13,
-          height: 1.5,
+          height: 1.52,
           color: ScribePalette.mutedInk,
         ),
         labelLarge: TextStyle(
           fontSize: 14,
-          height: 1.35,
+          height: 1.38,
           fontWeight: FontWeight.w600,
         ),
         labelMedium: TextStyle(
           fontSize: 13,
-          height: 1.35,
+          height: 1.38,
           fontWeight: FontWeight.w500,
         ),
         labelSmall: TextStyle(
           fontSize: 12,
-          height: 1.35,
+          height: 1.38,
           fontWeight: FontWeight.w500,
         ),
-      ).apply(fontFamily: 'Segoe UI', fontFamilyFallback: cjkFontFallback),
-      appBarTheme: const AppBarThemeData(
+      ).apply(fontFamily: fontFamily, fontFamilyFallback: cjkFontFallback),
+      appBarTheme: AppBarThemeData(
         backgroundColor: ScribePalette.paper,
         foregroundColor: ScribePalette.ink,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
+        titleTextStyle: TextStyle(
+          fontFamily: fontFamily,
+          fontFamilyFallback: cjkFontFallback,
+          fontSize: 16,
+          fontWeight: FontWeight.w600,
+          color: ScribePalette.ink,
+        ),
       ),
-      navigationRailTheme: const NavigationRailThemeData(
+      navigationRailTheme: NavigationRailThemeData(
         backgroundColor: ScribePalette.paper,
         indicatorColor: ScribePalette.mist,
         selectedLabelTextStyle: TextStyle(
+          fontFamily: fontFamily,
+          fontFamilyFallback: cjkFontFallback,
           color: ScribePalette.forest,
           fontWeight: FontWeight.w700,
+          fontSize: 13,
         ),
-        unselectedLabelTextStyle: TextStyle(color: ScribePalette.mutedInk),
-        selectedIconTheme: IconThemeData(color: ScribePalette.forest, size: 21),
-        unselectedIconTheme: IconThemeData(
+        unselectedLabelTextStyle: TextStyle(
+          fontFamily: fontFamily,
+          fontFamilyFallback: cjkFontFallback,
+          color: ScribePalette.mutedInk,
+          fontSize: 13,
+        ),
+        selectedIconTheme: const IconThemeData(
+          color: ScribePalette.forest,
+          size: 21,
+        ),
+        unselectedIconTheme: const IconThemeData(
           color: ScribePalette.mutedInk,
           size: 21,
         ),
       ),
-      snackBarTheme: const SnackBarThemeData(
+      snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
         backgroundColor: ScribePalette.ink,
         contentTextStyle: TextStyle(
+          fontFamily: fontFamily,
+          fontFamilyFallback: cjkFontFallback,
           color: ScribePalette.paper,
           fontSize: ScribeType.body,
         ),
-        shape: RoundedRectangleBorder(
+        shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.all(Radius.circular(ScribeRadii.control)),
         ),
       ),

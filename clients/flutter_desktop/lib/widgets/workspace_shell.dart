@@ -147,17 +147,28 @@ class _WorkspaceBrand extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        DecoratedBox(
-          decoration: BoxDecoration(
-            color: theme.colorScheme.primary,
-            borderRadius: BorderRadius.circular(ScribeRadii.control),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(ScribeSpacing.x2),
-            child: Icon(
-              Icons.auto_stories_outlined,
-              size: 18,
-              color: theme.colorScheme.onPrimary,
+        ClipRRect(
+          borderRadius: BorderRadius.circular(ScribeRadii.control),
+          child: SizedBox(
+            width: 30,
+            height: 30,
+            child: Image.asset(
+              'assets/branding/scribeforge-icon.png',
+              fit: BoxFit.cover,
+              errorBuilder: (context, error, stackTrace) => DecoratedBox(
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.primary,
+                  borderRadius: BorderRadius.circular(ScribeRadii.control),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(ScribeSpacing.x15),
+                  child: Icon(
+                    Icons.auto_stories_outlined,
+                    size: 18,
+                    color: theme.colorScheme.onPrimary,
+                  ),
+                ),
+              ),
             ),
           ),
         ),

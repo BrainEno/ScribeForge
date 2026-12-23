@@ -4,11 +4,14 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../l10n/desktop_strings.dart';
+import '../models/command_palette.dart';
 import '../models/export_readiness.dart';
 import '../models/model_discovery.dart';
 import '../models/next_step_guidance.dart';
+import '../models/workspace_preferences.dart';
 import '../models/processing_report.dart';
 import '../models/project_status.dart';
 import '../models/review_history.dart';
@@ -33,6 +36,7 @@ import '../services/desktop_file_picker.dart';
 import '../services/export_readiness_service.dart';
 import '../services/export_verification_service.dart';
 import '../services/job_history_service.dart';
+import '../services/mirror_and_gpu_advisor.dart';
 import '../services/ocr_evidence_service.dart';
 import '../services/processing_report_loader.dart';
 import '../services/python_locator.dart';
@@ -43,6 +47,8 @@ import '../services/settings_store.dart';
 import '../services/textless_confirmation_service.dart';
 import '../services/workspace_file_system.dart';
 import '../theme/scribe_theme.dart';
+import '../widgets/command_palette_dialog.dart';
+import '../widgets/shortcut_cheatsheet_overlay.dart';
 import '../widgets/workspace_components.dart';
 import '../widgets/workspace_help_dialog.dart';
 import '../widgets/workspace_shell.dart';
@@ -58,6 +64,7 @@ import 'project_safety_screen.dart';
 import 'reports/report_comparison_screen.dart';
 import 'review/review_history_screen.dart';
 import 'review/review_workspace_page.dart';
+import 'setup/first_run_onboarding_wizard.dart';
 import 'review/superseded_drafts_dialog.dart';
 import 'review/textless_confirmation_screen.dart';
 import 'runtime_health_dialog.dart';
@@ -247,6 +254,7 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
     _exportTitleController.dispose();
     _exportAuthorController.dispose();
     _reviewDecisionFocusNode.dispose();
+    _workspacePreferences.dispose();
     for (final controller in _reviewControllers.values) {
       controller.dispose();
     }
@@ -327,6 +335,117 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
     });
   }
 
+  final WorkspacePreferencesController _workspacePreferences =
+      WorkspacePreferencesController();
+  final Set<String> _recentCommandIds = <String>{};
+
+  Future<void> _openOnboardingWizard() async {
+    final result = await showDialog<OnboardingCompletionResult>(
+      context: context,
+      builder: (_) => FirstRunOnboardingWizard(
+        advisorService: MirrorAndGpuAdvisorService(
+          executor: _cliExecutor,
+          executable: _cliExecutable,
+        ),
+        runtimeRoot: _runtimeStatus?.runtimeRoot,
+        onPickOfflineBundleDir: () =>
+            _filePicker.getDirectoryPath(dialogTitle: '选择离线 OCR 模型目录'),
+      ),
+    );
+    if (!mounted || result == null) return;
+    _workspacePreferences.update(
+      _workspacePreferences.value.copyWith(
+        preferredMirrorId: result.selectedMirrorId,
+        defaultPreprocessPreset: result.selectedPreprocessPreset,
+      ),
+    );
+    setState(() {
+      _notice =
+          '已应用首装配置（镜像：${result.selectedMirrorId}，预处理：${result.selectedPreprocessPreset}）。';
+    });
+    if (result.startInstallNow && _backendConnected) {
+      unawaited(_openRuntimeSetup());
+    }
+  }
+
+  Future<void> _openShortcutCheatsheet() async {
+    await showDialog<void>(
+      context: context,
+      builder: (_) => ShortcutCheatsheetOverlay(
+        preferencesController: _workspacePreferences,
+      ),
+    );
+  }
+
+  Future<void> _openCommandPalette() async {
+    final commands = <PaletteCommand>[
+      PaletteCommand(
+        id: 'nav-library',
+        title: '切换到书籍项目页',
+        subtitle: '打开或导入待处理的扫描 PDF',
+        category: PaletteCommandCategory.navigation,
+        icon: Icons.menu_book_outlined,
+        keywords: const <String>['library', 'book', 'import', '项目', '书籍'],
+        onExecute: () => setState(() => _selectedIndex = 0),
+      ),
+      PaletteCommand(
+        id: 'nav-processing',
+        title: '切换到 OCR 处理页',
+        subtitle: '运行双引擎 OCR 识别与老书预处理',
+        category: PaletteCommandCategory.processing,
+        icon: Icons.auto_awesome_outlined,
+        keywords: const <String>['ocr', 'process', '预处理', '识别'],
+        onExecute: () => setState(() => _selectedIndex = 1),
+      ),
+      PaletteCommand(
+        id: 'nav-review',
+        title: '切换到复核队列页',
+        subtitle: '人工核对双引擎分歧并写入证据链',
+        category: PaletteCommandCategory.review,
+        icon: Icons.fact_check_outlined,
+        keywords: const <String>['review', 'queue', '校对', '复核'],
+        onExecute: () => setState(() => _selectedIndex = 2),
+      ),
+      PaletteCommand(
+        id: 'nav-export',
+        title: '切换到电子书导出页',
+        subtitle: '导出 EPUB 3 / DOCX / MOBI / FB2',
+        category: PaletteCommandCategory.export,
+        icon: Icons.ios_share_outlined,
+        keywords: const <String>['export', 'epub', 'mobi', 'fb2', 'docx', '导出'],
+        onExecute: () => setState(() => _selectedIndex = 4),
+      ),
+      PaletteCommand(
+        id: 'setup-onboarding',
+        title: '打开首次配置与镜像加速向导',
+        subtitle: '检测 GPU 加速、切换国内镜像源与校验离线模型包',
+        category: PaletteCommandCategory.setup,
+        icon: Icons.auto_fix_high_outlined,
+        keywords: const <String>['setup', 'gpu', 'mirror', '镜像', '向导', '加速'],
+        onExecute: () => unawaited(_openOnboardingWizard()),
+      ),
+      PaletteCommand(
+        id: 'ui-shortcuts',
+        title: '快捷键速查与阅读字号设置',
+        subtitle: '查看校对快捷键并调节 OCR 候选阅读字号与界面密度',
+        category: PaletteCommandCategory.review,
+        icon: Icons.keyboard_alt_outlined,
+        shortcutHint: 'Ctrl + /',
+        keywords: const <String>['shortcut', 'font', '快捷键', '字号', '排版'],
+        onExecute: () => unawaited(_openShortcutCheatsheet()),
+      ),
+    ];
+
+    await showDialog<String>(
+      context: context,
+      builder: (_) => CommandPaletteDialog(
+        commands: commands,
+        recentCommandIds: _recentCommandIds,
+        onCommandExecuted: (id) => _recentCommandIds.add(id),
+      ),
+    );
+  }
+
   // ----------------------------------------------------------------- status
 
   @override
@@ -334,55 +453,89 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
     final strings = DesktopStrings.of(context);
     return _settingsLoading || _settingsReadError != null
         ? _buildSettingsRecovery()
-        : WorkspaceShell(
-            destinations: _destinations(strings),
-            selectedIndex: _selectedIndex,
-            onSelect: (index) => setState(() => _selectedIndex = index),
-            actions: <Widget>[
-              IconButton(
-                key: const ValueKey('help-button'),
-                icon: const Icon(Icons.help_outline),
-                tooltip: strings.helpTooltip,
-                onPressed: () => showWorkspaceHelpDialog(context),
-              ),
-              IconButton(
-                key: const ValueKey('language-toggle-button'),
-                icon: const Icon(Icons.translate),
-                tooltip: strings.languageToggleTooltip,
-                onPressed: widget.onLocaleChanged == null
-                    ? null
-                    : () => widget.onLocaleChanged!(
-                        strings.isEnglish
-                            ? const Locale('zh')
-                            : const Locale('en'),
-                      ),
-              ),
-              if (_busy)
-                const Padding(
-                  padding: EdgeInsets.all(ScribeSpacing.x2),
-                  child: SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-                ),
-              if (_error != null)
+        : CallbackShortcuts(
+            bindings: <ShortcutActivator, VoidCallback>{
+              const SingleActivator(LogicalKeyboardKey.keyK, control: true):
+                  _openCommandPalette,
+              const SingleActivator(LogicalKeyboardKey.keyK, meta: true):
+                  _openCommandPalette,
+              const SingleActivator(LogicalKeyboardKey.slash, control: true):
+                  _openShortcutCheatsheet,
+              const SingleActivator(LogicalKeyboardKey.slash, meta: true):
+                  _openShortcutCheatsheet,
+            },
+            child: WorkspaceShell(
+              destinations: _destinations(strings),
+              selectedIndex: _selectedIndex,
+              onSelect: (index) => setState(() => _selectedIndex = index),
+              actions: <Widget>[
                 IconButton(
-                  icon: const Icon(Icons.close, size: 20),
-                  tooltip: strings.closeErrorTooltip,
-                  onPressed: () => setState(() => _error = null),
+                  key: const ValueKey('command-palette-button'),
+                  icon: const Icon(Icons.search),
+                  tooltip: '快速命令面板 (Ctrl+K)',
+                  onPressed: _openCommandPalette,
                 ),
-            ],
-            notices: <Widget>[_buildNoticeBar(), _buildNextStepBar()],
-            pages: <Widget>[
-              _buildLibraryPage(),
-              _buildProcessPage(),
-              _buildReviewPage(),
-              _buildCandidateComparisonPage(),
-              _buildExportPage(),
-              _buildProjectSafetyPage(),
-              this._buildSettingsPage(),
-            ],
+                IconButton(
+                  key: const ValueKey('onboarding-wizard-button'),
+                  icon: const Icon(Icons.auto_fix_high_outlined),
+                  tooltip: '首次配置与镜像加速向导',
+                  onPressed: _openOnboardingWizard,
+                ),
+                IconButton(
+                  key: const ValueKey('shortcuts-button'),
+                  icon: const Icon(Icons.keyboard_alt_outlined),
+                  tooltip: '快捷键速查与阅读排版设置',
+                  onPressed: _openShortcutCheatsheet,
+                ),
+                IconButton(
+                  key: const ValueKey('help-button'),
+                  icon: const Icon(Icons.help_outline),
+                  tooltip: strings.helpTooltip,
+                  onPressed: () => showWorkspaceHelpDialog(context),
+                ),
+                IconButton(
+                  key: const ValueKey('language-toggle-button'),
+                  icon: const Icon(Icons.translate),
+                  tooltip: strings.languageToggleTooltip,
+                  onPressed: widget.onLocaleChanged == null
+                      ? null
+                      : () => widget.onLocaleChanged!(
+                          strings.isEnglish
+                              ? const Locale.fromSubtags(
+                                  languageCode: 'zh',
+                                  scriptCode: 'Hans',
+                                  countryCode: 'CN',
+                                )
+                              : const Locale('en'),
+                        ),
+                ),
+                if (_busy)
+                  const Padding(
+                    padding: EdgeInsets.all(ScribeSpacing.x2),
+                    child: SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  ),
+                if (_error != null)
+                  IconButton(
+                    icon: const Icon(Icons.close, size: 20),
+                    tooltip: strings.closeErrorTooltip,
+                    onPressed: () => setState(() => _error = null),
+                  ),
+              ],
+              notices: <Widget>[_buildNoticeBar(), _buildNextStepBar()],
+              pages: <Widget>[
+                _buildLibraryPage(),
+                _buildProcessPage(),
+                _buildReviewPage(),
+                _buildCandidateComparisonPage(),
+                _buildExportPage(),
+                _buildProjectSafetyPage(),
+                this._buildSettingsPage(),
+              ],
+            ),
           );
   }
 

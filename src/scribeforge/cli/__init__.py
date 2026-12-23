@@ -98,9 +98,11 @@ from ._review import (
     _textless_preview,
 )
 from ._runtime import (
+    _runtime_advisor,
     _runtime_check,
     _runtime_clean,
     _runtime_discover_models,
+    _runtime_mirrors,
     _runtime_status,
     _setup,
     _vlm_check,
@@ -261,6 +263,10 @@ def _dispatch(
         return _runtime_clean(args, out)
     if args.command == "runtime-discover-models":
         return _runtime_discover_models(args, out)
+    if args.command == "runtime-advisor":
+        return _runtime_advisor(args, out)
+    if args.command == "runtime-mirrors":
+        return _runtime_mirrors(args, out)
     if args.command == "vlm-check":
         return _vlm_check(args, out)
     if args.command == "status":
@@ -422,6 +428,9 @@ def _dispatch(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    from scribeforge.utf8_stdio import configure_utf8_stdio
+
+    configure_utf8_stdio()
     return run(sys.argv[1:] if argv is None else argv)
 
 

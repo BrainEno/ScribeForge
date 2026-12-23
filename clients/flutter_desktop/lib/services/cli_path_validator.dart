@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'utf8_process_env.dart';
+
 enum CliPathProbeStatus {
   ok,
   empty,
@@ -253,7 +255,11 @@ class CliPathValidator {
   }) async {
     final Process process;
     try {
-      process = await Process.start(executable, arguments);
+      process = await Process.start(
+        executable,
+        arguments,
+        environment: buildUtf8ProcessEnvironment(),
+      );
     } on ProcessException catch (error) {
       return CliProcessOutcome.launchFailed('$error');
     }

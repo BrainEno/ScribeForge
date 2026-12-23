@@ -72,20 +72,26 @@ class ReviewEvidenceCard extends StatelessWidget {
     final theme = Theme.of(context);
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: ScribePalette.canvas,
+        color: ScribePalette.surfaceRaised,
         border: Border.all(color: ScribePalette.border),
         borderRadius: BorderRadius.circular(ScribeRadii.card),
       ),
       child: Padding(
-        padding: const EdgeInsets.all(ScribeSpacing.x3),
+        padding: const EdgeInsets.all(ScribeSpacing.x35),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Text(label, style: theme.textTheme.labelMedium),
+            Text(
+              label,
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: ScribePalette.forest,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
             const SizedBox(height: ScribeSpacing.x2),
             SelectableText(
               text == null || text.isEmpty ? '（无文本）' : text,
-              style: theme.textTheme.bodyLarge,
+              style: ScribeTheme.ocrReadingStyle(),
             ),
           ],
         ),
@@ -93,32 +99,65 @@ class ReviewEvidenceCard extends StatelessWidget {
     );
   }
 
-  Widget _buildReviewImage(String label, String imagePath) {
+  Widget _buildReviewImage(
+    BuildContext context,
+    String label,
+    String imagePath,
+  ) {
     return Padding(
-      padding: const EdgeInsets.only(bottom: ScribeSpacing.x2),
+      padding: const EdgeInsets.only(bottom: ScribeSpacing.x3),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Text(
-            label,
-            style: const TextStyle(
-              fontWeight: FontWeight.w600,
-              fontSize: ScribeType.caption,
-            ),
+          Row(
+            children: <Widget>[
+              Text(
+                label,
+                style: Theme.of(context).textTheme.labelMedium
+                    ?.copyWith(fontWeight: FontWeight.w600),
+              ),
+              const Spacer(),
+              TextButton.icon(
+                onPressed: () => showReviewImageInspector(context, item),
+                icon: const Icon(Icons.zoom_in, size: 16),
+                label: const Text('放大对比'),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  minimumSize: const Size(32, 30),
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: ScribeSpacing.x15),
-          ClipRRect(
+          InkWell(
+            onTap: () => showReviewImageInspector(context, item),
             borderRadius: BorderRadius.circular(ScribeRadii.control),
-            child: Image.file(
-              File(imagePath),
+            child: Container(
               width: double.infinity,
-              height: 150,
-              fit: BoxFit.contain,
-              errorBuilder: (context, error, stackTrace) => Container(
-                height: 90,
-                alignment: Alignment.center,
-                color: ScribePalette.imagePlaceholder,
-                child: const Text('无法载入图像；文字证据仍可复核。'),
+              height: 220,
+              decoration: BoxDecoration(
+                color: ScribePalette.imageBackdrop,
+                borderRadius: BorderRadius.circular(ScribeRadii.control),
+                border: Border.all(color: ScribePalette.border),
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(ScribeRadii.control),
+                child: InteractiveViewer(
+                  minScale: 1.0,
+                  maxScale: 4.0,
+                  child: Image.file(
+                    File(imagePath),
+                    width: double.infinity,
+                    height: 220,
+                    fit: BoxFit.contain,
+                    errorBuilder: (context, error, stackTrace) => Container(
+                      height: 100,
+                      alignment: Alignment.center,
+                      color: ScribePalette.imagePlaceholder,
+                      child: const Text('无法载入图像；文字证据仍可复核。'),
+                    ),
+                  ),
+                ),
               ),
             ),
           ),
@@ -268,11 +307,15 @@ class ReviewEvidenceCard extends StatelessWidget {
                 ],
                 const SizedBox(height: ScribeSpacing.x1),
                 if (item.cropPath != null)
-                  _buildReviewImage('候选区域裁切', item.cropPath!),
-                _buildReviewImage('原始页面图像', item.sourceImagePath),
+                  _buildReviewImage(context, '候选区域裁切', item.cropPath!),
+                _buildReviewImage(context, '原始页面图像', item.sourceImagePath),
                 if (item.coordinateFrame == 'preprocessed' &&
                     item.ocrFrameImagePath != null)
-                  _buildReviewImage('OCR 坐标帧（预处理图像）', item.ocrFrameImagePath!),
+                  _buildReviewImage(
+                    context,
+                    'OCR 坐标帧（预处理图像）',
+                    item.ocrFrameImagePath!,
+                  ),
                 if (item.coordinateFrame == 'unknown')
                   const Text('OCR 坐标帧未知或无法验证；请勿根据坐标推断原图位置。'),
                 const SizedBox(height: ScribeSpacing.x3),
@@ -282,8 +325,9 @@ class ReviewEvidenceCard extends StatelessWidget {
                   key: const ValueKey('review-decision-input'),
                   controller: controller,
                   focusNode: decisionFocusNode,
+                  style: ScribeTheme.ocrReadingStyle(),
                   minLines: 1,
-                  maxLines: 3,
+                  maxLines: 4,
                   decoration: const InputDecoration(
                     labelText: '人工确认的文字',
                     hintText: '比较上述证据后，输入你确认的文字',

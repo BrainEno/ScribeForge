@@ -1,5 +1,6 @@
-import 'dart:convert';
 import 'dart:io';
+
+import 'utf8_process_env.dart';
 
 /// Joins [parts] with the separator of the given operating system.
 ///
@@ -117,10 +118,20 @@ class BackendEnvironmentProvisioner {
     List<String> arguments, {
     void Function(String chunk)? onOutput,
   }) async {
-    final process = await Process.start(executable, arguments);
-    process.stdout.transform(utf8.decoder).listen(onOutput);
-    process.stderr.transform(utf8.decoder).listen(onOutput);
-    return process.exitCode;
+    final process = await Process.start(
+      executable,
+      arguments,
+      environment: buildUtf8ProcessEnvironment(),
+    );
+    final stdoutDone = process.stdout
+        .transform(Utf8ProcessCodec.decoder)
+        .forEach((chunk) => onOutput?.call(chunk));
+    final stderrDone = process.stderr
+        .transform(Utf8ProcessCodec.decoder)
+        .forEach((chunk) => onOutput?.call(chunk));
+    final code = await process.exitCode;
+    await Future.wait(<Future<void>>[stdoutDone, stderrDone]);
+    return code;
   }
 
   /// Default venv location: a `backend-venv` folder inside the settings dir.
@@ -239,10 +250,7 @@ class BackendEnvironmentProvisioner {
       '-e',
       backendSourcePath,
     ];
-    log(
-      r'$ ${paths.pythonExecutable} ${pipArgs.join('
-      ')}',
-    );
+    log('\$ ${paths.pythonExecutable} ${pipArgs.join(' ')}');
     code = await runner(paths.pythonExecutable, pipArgs, onOutput: log);
     if (code != 0) {
       final error = '安装后端到虚拟环境失败（退出码 $code），见上方日志。';
@@ -265,7 +273,7 @@ class BackendEnvironmentProvisioner {
       );
     }
 
-    log(r'$ ${paths.cliExecutable} --help');
+    log('\$ ${paths.cliExecutable} --help');
     code = await runner(paths.cliExecutable, <String>['--help'], onOutput: log);
     if (code != 0) {
       final error = '后端已安装但 `--help` 冒烟检查失败（退出码 $code）。';

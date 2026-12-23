@@ -6,6 +6,7 @@ import subprocess
 from collections.abc import Sequence
 
 from scribeforge.runtime.models import HardwareProfile
+from scribeforge.utf8_stdio import utf8_subprocess_env
 
 
 def parse_nvidia_smi(output: str) -> tuple[str, str, int] | None:
@@ -43,6 +44,8 @@ def _ram_mb(*, timeout_seconds: float = 10) -> int | None:
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
+                errors="replace",
+                env=utf8_subprocess_env(),
                 timeout=timeout_seconds,
             )
             return int(completed.stdout.strip())
@@ -70,6 +73,8 @@ def _nvidia_profile(
             capture_output=True,
             text=True,
             encoding="utf-8",
+            errors="replace",
+            env=utf8_subprocess_env(),
             timeout=timeout_seconds,
         )
     except (OSError, subprocess.SubprocessError):

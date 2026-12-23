@@ -25,7 +25,7 @@ class _ScribeForgeDesktopAppState extends State<ScribeForgeDesktopApp> {
   @override
   Widget build(BuildContext context) => MaterialApp(
     locale: _locale,
-    title: 'ScribeForge Desktop',
+    title: 'ScribeForge',
     debugShowCheckedModeBanner: false,
     theme: ScribeTheme.light,
     localizationsDelegates: const <LocalizationsDelegate<dynamic>>[
@@ -37,9 +37,19 @@ class _ScribeForgeDesktopAppState extends State<ScribeForgeDesktopApp> {
     supportedLocales: DesktopStrings.supportedLocales,
     localeResolutionCallback: (deviceLocale, supportedLocales) {
       final languageCode = deviceLocale?.languageCode;
-      return supportedLocales.firstWhere(
-        (locale) => locale.languageCode == languageCode,
-        orElse: () => const Locale('zh'),
+      if (languageCode == 'en') {
+        return supportedLocales.firstWhere(
+          (locale) => locale.languageCode == 'en',
+          orElse: () => const Locale('en'),
+        );
+      }
+      // Explicitly attach scriptCode: 'Hans' / countryCode: 'CN' so Windows
+      // DirectWrite / Skia resolves Simplified Chinese glyphs (e.g. 复, 直, 页)
+      // instead of falling back to Japanese CJK glyph variants.
+      return const Locale.fromSubtags(
+        languageCode: 'zh',
+        scriptCode: 'Hans',
+        countryCode: 'CN',
       );
     },
     home: UnifiedWorkspace(
