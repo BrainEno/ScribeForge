@@ -51,7 +51,18 @@ EXTENDED_MARGIN_BAND = 0.13
 REPETITION_MIN_PAGES = 3
 
 # Fuzzy similarity floor for noisy OCR readings of the same running head.
-FUZZY_HEAD_SIMILARITY = 0.82
+# Kept conservative (0.86 + numeral/ordinal consistency guard) because missing a
+# header is always preferable to deleting genuine body text or chapter titles.
+FUZZY_HEAD_SIMILARITY = 0.86
+
+# Matches Arabic numerals and Chinese chapter/section ordinals so distinct
+# chapter titles (e.g. "第一章 春风十里" vs "第二章 春风十里", or "Chapter 1"
+# vs "Chapter 2") are never fuzzy-merged into a running head.
+_ORDINAL_TOKEN_RE = re.compile(r"\d+|第[一二三四五六七八九十百千零〇两]+")
+
+# Heading height multiplier above median body line height: a top-margin line
+# noticeably taller than body text is a chapter/section title, never a running head.
+LARGE_HEADING_HEIGHT_RATIO = 1.25
 
 # Small top explanatory notes (e.g. small-print book/section labels above the text
 # block) must be meaningfully shorter in height than median body lines and clearly
@@ -143,16 +154,83 @@ def _strip_embedded_folio(text: str) -> tuple[str | None, str]:
     return folio, head
 
 
+def _median_body_height(result: PageOCRResult, *, exclude_index: int | None = None) -> float | None:
+    heights = sorted(
+        other.box.height
+        for other_idx, other in enumerate(result.lines)
+        if other_idx != exclude_index and not other.bbox_missing and other.box.height > 0.0
+    )
+    if len(heights) < 3:
+        return None
+    mid = len(heights) // 2
+    return heights[mid] if len(heights) % 2 else (heights[mid - 1] + heights[mid]) / 2.0
+
+
+def _looks_like_large_heading(result: PageOCRResult, index: int) -> bool:
+    """True when a margin line is clearly taller than body text (a chapter title)."""
+
+    if result.direction.is_vertical:
+        return False
+    line = result.lines[index]
+    if line.bbox_missing or line.box.height <= 0.0:
+        return False
+    median_height = _median_body_height(result, exclude_index=index)
+    if median_height is None or median_height <= 0.0:
+        return False
+    return line.box.height >= median_height * LARGE_HEADING_HEIGHT_RATIO
+
+
+def _is_edge_margin_line(result: PageOCRResult, index: int) -> bool:
+    """True when ``index`` is inside MARGIN_BAND or sits on the outer margin edge.
+
+    Lines in the extended band ``(0.08, 0.13]`` are only eligible for repetition
+    removal when no normal interior body line sits between them and the page edge.
+    """
+
+    if _in_margin(result, index, band=MARGIN_BAND):
+        return True
+    if not _in_margin(result, index, band=EXTENDED_MARGIN_BAND):
+        return False
+    line = result.lines[index]
+    if line.bbox_missing:
+        return False
+    if result.direction.is_vertical:
+        return True
+    if line.box.y <= EXTENDED_MARGIN_BAND:
+        return not any(
+            other_idx != index
+            and not other.bbox_missing
+            and other.box.y + other.box.height <= line.box.y
+            and not _in_margin(result, other_idx, band=EXTENDED_MARGIN_BAND)
+            for other_idx, other in enumerate(result.lines)
+        )
+    return not any(
+        other_idx != index
+        and not other.bbox_missing
+        and other.box.y >= line.box.y + line.box.height
+        and not _in_margin(result, other_idx, band=EXTENDED_MARGIN_BAND)
+        for other_idx, other in enumerate(result.lines)
+    )
+
+
+def _has_conflicting_ordinals(left: str, right: str) -> bool:
+    left_tokens = _ORDINAL_TOKEN_RE.findall(left)
+    right_tokens = _ORDINAL_TOKEN_RE.findall(right)
+    return bool(left_tokens or right_tokens) and left_tokens != right_tokens
+
+
 def _is_small_top_explanatory_note(result: PageOCRResult, index: int) -> bool:
     """True when a top-margin line is clearly small-print explanatory furniture.
 
     Old scanned books frequently print small-font book titles, section rubrics, or
     editorial notes above the main text block. To avoid ever deleting a chapter
-    heading or body line, this requires all four independent signals:
+    heading, multi-line top editorial note, or body line, this requires:
     1. horizontal page with >= 4 lines (reliable median body line height),
     2. line sits in the top band and is not declared a TITLE block,
-    3. box height is significantly smaller than the median body line height, and
-    4. a clear vertical gap separates it from the next line below.
+    3. box height is significantly smaller than the median body line height,
+    4. a clear vertical gap separates it from the next line below, and
+    5. no non-folio line sits tightly above it (protecting multi-line small-font
+       prefaces, epigraphs, or editorial notes at the top of a page).
     """
 
     if result.direction.is_vertical or len(result.lines) < 4:
@@ -169,16 +247,8 @@ def _is_small_top_explanatory_note(result: PageOCRResult, index: int) -> bool:
     if not stripped or len(stripped) > SMALL_TOP_NOTE_MAX_CHARS:
         return False
 
-    heights = sorted(
-        other.box.height
-        for other_idx, other in enumerate(result.lines)
-        if other_idx != index and not other.bbox_missing and other.box.height > 0.0
-    )
-    if len(heights) < 3:
-        return False
-    mid = len(heights) // 2
-    median_height = heights[mid] if len(heights) % 2 else (heights[mid - 1] + heights[mid]) / 2.0
-    if median_height <= 0.0:
+    median_height = _median_body_height(result, exclude_index=index)
+    if median_height is None or median_height <= 0.0:
         return False
     if line.box.height > median_height * SMALL_TOP_NOTE_HEIGHT_RATIO:
         return False
@@ -191,8 +261,25 @@ def _is_small_top_explanatory_note(result: PageOCRResult, index: int) -> bool:
     ]
     if not below_ys:
         return False
-    gap = min(below_ys) - line_bottom
-    return gap >= median_height * SMALL_TOP_NOTE_GAP_RATIO
+    gap_below = min(below_ys) - line_bottom
+    if gap_below < median_height * SMALL_TOP_NOTE_GAP_RATIO:
+        return False
+
+    # Protect multi-line small-font editorial notes or body blocks at the top:
+    # if another non-folio line sits tightly above this line, both are part of a
+    # multi-line block rather than a single-line running rubric.
+    for other_idx, other in enumerate(result.lines):
+        if other_idx == index or other.bbox_missing:
+            continue
+        other_bottom = other.box.y + other.box.height
+        if other_bottom <= line.box.y + 1e-6:
+            above_gap = line.box.y - other_bottom
+            if (
+                above_gap < median_height * SMALL_TOP_NOTE_GAP_RATIO
+                and not parse_page_label(other.text).is_numbered
+            ):
+                return False
+    return True
 
 
 def _matching_pages_for_key(
@@ -212,16 +299,18 @@ def _matching_pages_for_key(
     if len(exact_all) >= repetition_min_pages or len(exact_parity) >= repetition_min_pages:
         return exact_all or exact_parity
 
-    if len(key) < 4:
+    if len(key) < 5:
         return exact_all or exact_parity
 
     fuzzy_all = set(exact_all)
     fuzzy_parity = set(exact_parity)
-    max_len_diff = max(2, len(key) // 4)
+    max_len_diff = max(1, len(key) // 5)
     for other_key, other_entry in counts.items():
-        if other_key == key or len(other_key) < 4:
+        if other_key == key or len(other_key) < 5:
             continue
         if abs(len(other_key) - len(key)) > max_len_diff:
+            continue
+        if _has_conflicting_ordinals(key, other_key):
             continue
         if SequenceMatcher(None, key, other_key).ratio() >= FUZZY_HEAD_SIMILARITY:
             fuzzy_all.update(other_entry.get("all", set()))
@@ -341,9 +430,9 @@ def detect_page_furniture(
             if _declared_furniture(result, index):
                 found[index] = REASON_DECLARED_BLOCK
                 continue
-            if _declared_title(result, index):
+            if _declared_title(result, index) or _looks_like_large_heading(result, index):
                 continue
-            if not _in_margin(result, index, band=EXTENDED_MARGIN_BAND):
+            if not _is_edge_margin_line(result, index):
                 continue
             page_label = parse_page_label(line.text)
             if page_label.is_numbered:

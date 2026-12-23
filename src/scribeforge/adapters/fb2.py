@@ -195,6 +195,7 @@ def build_fb2(
         f'<FictionBook xmlns="{FB2_NS}" xmlns:l="{XLINK_NS}">'
         "<description>"
         "<title-info>"
+        "<genre>nonfiction</genre>"
         f"{_author_xml(author)}"
         f"<book-title>{escape(book.title)}</book-title>"
         f"{cover_xml}"
@@ -204,9 +205,9 @@ def build_fb2(
         f"{_author_xml(author)}"
         "<program-used>ScribeForge</program-used>"
         f'<date value="{modified_str[:10]}">{modified_str}</date>'
+        f"<src-ocr>normalization:{escape(normalization)}</src-ocr>"
         f"<id>{escape(identifier)}</id>"
         "<version>1.0</version>"
-        f"<src-ocr>normalization:{escape(normalization)}</src-ocr>"
         "</document-info>"
         "</description>"
         f"<body>{''.join(sections)}</body>"

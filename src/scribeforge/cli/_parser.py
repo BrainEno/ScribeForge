@@ -202,6 +202,16 @@ def _register_pipeline_parsers(
         ),
     )
     process.add_argument(
+        "--preprocess-preset",
+        choices=("default", "old-book", "passthrough"),
+        default="default",
+        help=(
+            "Preprocessing preset: 'default' (deskew/deshadow/contrast), "
+            "'old-book' (adds adaptive low-DPI upscaling and stroke sharpening for aged scans), "
+            "or 'passthrough' (no transforms, lossless copy only)."
+        ),
+    )
+    process.add_argument(
         "--preprocess-binarize",
         action="store_true",
         help=(

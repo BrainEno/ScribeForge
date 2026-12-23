@@ -355,6 +355,35 @@ def _build_palmdb(
     return bytes(out)
 
 
+def _split_utf8_chunks(data: bytes, chunk_size: int = _RECORD_CHUNK_SIZE) -> list[bytes]:
+    """Split UTF-8 bytes into <= ``chunk_size`` slices without splitting codepoints.
+
+    PalmDOC text records hold at most 4096 uncompressed bytes. Slicing blindly
+    at 4096 can bisect a multi-byte UTF-8 CJK character across two records;
+    backing up over UTF-8 continuation bytes (0x80..0xBF) keeps every record
+    valid UTF-8 on its own with ``extra_record_data_flags == 0``.
+    """
+
+    if not data:
+        return [b""]
+    chunks: list[bytes] = []
+    n = len(data)
+    offset = 0
+    while offset < n:
+        end = min(offset + chunk_size, n)
+        if end < n:
+            # Back up past any UTF-8 continuation bytes so the split lands on a
+            # codepoint boundary (at most 3 bytes for 4-byte UTF-8 sequences).
+            back = end
+            while back > offset and (data[back] & 0xC0) == 0x80:
+                back -= 1
+            if back > offset:
+                end = back
+        chunks.append(data[offset:end])
+        offset = end
+    return chunks
+
+
 def build_mobi(
     book: VerifiedBook,
     *,
@@ -377,28 +406,31 @@ def build_mobi(
 
     flow = build_flow(book, layout=layout)
 
-    # Order embedded images with cover first (so EXTH cover offset 0 points to it).
+    # Order embedded images with cover first (so EXTH cover offset 0 points to it),
+    # deduplicating by file_name so no image record is emitted twice.
     ordered_images: list[VerifiedImage | VerifiedInlineFigure] = []
+    seen_image_names: set[str] = set()
     if book.cover_image is not None:
         ordered_images.append(book.cover_image)
+        seen_image_names.add(book.cover_image.file_name)
     for image in book.images:
-        if image is not book.cover_image:
+        if image.file_name not in seen_image_names:
             ordered_images.append(image)
-    ordered_images.extend(book.inline_figures)
+            seen_image_names.add(image.file_name)
+    for figure in book.inline_figures:
+        if figure.file_name not in seen_image_names:
+            ordered_images.append(figure)
+            seen_image_names.add(figure.file_name)
 
     image_recindex = {img.file_name: idx + 1 for idx, img in enumerate(ordered_images)}
     html_bytes = _render_mobi_html(book, flow, image_recindex)
 
-    text_records: list[bytes] = []
-    for offset in range(0, len(html_bytes), _RECORD_CHUNK_SIZE):
-        chunk = html_bytes[offset : offset + _RECORD_CHUNK_SIZE]
-        text_records.append(palmdoc_compress(chunk))
-    if not text_records:
-        text_records.append(b"")
+    text_records = [palmdoc_compress(chunk) for chunk in _split_utf8_chunks(html_bytes)]
 
     num_text_records = len(text_records)
     first_non_book_index = 1 + num_text_records
     first_image_index = first_non_book_index if ordered_images else _NO_INDEX
+    last_content_record = num_text_records + len(ordered_images)
     flis_index = first_non_book_index + len(ordered_images)
     fcis_index = flis_index + 1
 
@@ -427,6 +459,7 @@ def build_mobi(
         0,
     )
 
+    # MOBI 6 header (232 bytes, record-0 offsets 0x10..0xF7).
     mobi_header = bytearray(
         struct.pack(
             ">4sIIIIIIIIIIIIIIIIIIIIIIIII",
@@ -436,67 +469,65 @@ def build_mobi(
             _UTF8_ENCODING,
             unique_id,
             _MOBI_VERSION,
-            _NO_INDEX,  # orthographic index
-            _NO_INDEX,  # inflection index
-            _NO_INDEX,  # index names
-            _NO_INDEX,  # index keys
-            _NO_INDEX,  # extra index 0
-            _NO_INDEX,  # extra index 1
-            _NO_INDEX,  # extra index 2
-            _NO_INDEX,  # extra index 3
-            _NO_INDEX,  # extra index 4
-            _NO_INDEX,  # extra index 5
-            first_non_book_index,
-            full_name_offset,
-            len(title_bytes),
-            _locale_code(language),
-            0,  # input language
-            0,  # output language
-            _MOBI_VERSION,
-            first_image_index,
-            0,  # huffman record offset
-            0,  # huffman record count
+            _NO_INDEX,  # 0x28 orthographic index
+            _NO_INDEX,  # 0x2C inflection index
+            _NO_INDEX,  # 0x30 index names
+            _NO_INDEX,  # 0x34 index keys
+            _NO_INDEX,  # 0x38 extra index 0
+            _NO_INDEX,  # 0x3C extra index 1
+            _NO_INDEX,  # 0x40 extra index 2
+            _NO_INDEX,  # 0x44 extra index 3
+            _NO_INDEX,  # 0x48 extra index 4
+            _NO_INDEX,  # 0x4C extra index 5
+            first_non_book_index,  # 0x50
+            full_name_offset,  # 0x54
+            len(title_bytes),  # 0x58
+            _locale_code(language),  # 0x5C
+            0,  # 0x60 input language
+            0,  # 0x64 output language
+            _MOBI_VERSION,  # 0x68 min version
+            first_image_index,  # 0x6C
+            0,  # 0x70 huffman record offset
+            0,  # 0x74 huffman record count
         )
     )
-    # Pad MOBI header up to 232 bytes with EXTH flags, DRM=none, content range, FLIS/FCIS.
+    # 0x78..0x83: huffman table offset/length + EXTH flags (0x80)
     mobi_header.extend(
         struct.pack(
-            ">IIIIIIII",
-            0,  # huffman table offset
-            0,  # huffman table length
-            _EXTH_FLAG,
-            0,
-            0,
-            0,
-            0,
-            0,
+            ">III",
+            0,  # 0x78 huffman table offset
+            0,  # 0x7C huffman table length
+            _EXTH_FLAG,  # 0x80 EXTH flags
         )
     )
-    # 32 bytes unknown/reserved + DRM fields + content records + FCIS/FLIS
-    mobi_header.extend(b"\x00" * 16)
+    # 0x84..0xA7: 36 bytes reserved/unknown
+    mobi_header.extend(b"\x00" * 36)
+    # 0xA8..0xB7: DRM offset/count/size/flags (no DRM)
+    mobi_header.extend(struct.pack(">IIII", _NO_INDEX, 0, 0, 0))
+    # 0xB8..0xBF: 8 bytes reserved
+    mobi_header.extend(b"\x00" * 8)
+    # 0xC0..0xF7: content range, FCIS/FLIS, compilation placeholders, extra flags, INDX
     mobi_header.extend(
         struct.pack(
-            ">IIIIHHIIIIIIII",
-            _NO_INDEX,  # DRM offset
-            0,  # DRM count
-            0,  # DRM size
-            0,  # DRM flags
-            1,  # first content record
-            num_text_records,  # last content record
-            1,  # unknown
-            fcis_index,
-            1,  # FCIS count
-            flis_index,
-            1,  # FLIS count
-            0,  # unknown
-            0,  # unknown
-            _NO_INDEX,  # INDX record offset
+            ">HHIIIIIIIIIIII",
+            1,  # 0xC0 first content record
+            last_content_record,  # 0xC2 last content record
+            1,  # 0xC4 unknown
+            fcis_index,  # 0xC8 FCIS record number
+            1,  # 0xCC FCIS record count
+            flis_index,  # 0xD0 FLIS record number
+            1,  # 0xD4 FLIS record count
+            0,  # 0xD8 unknown
+            0,  # 0xDC unknown
+            _NO_INDEX,  # 0xE0 unknown
+            0,  # 0xE4 first compilation data section count
+            _NO_INDEX,  # 0xE8 number of compilation data sections
+            _NO_INDEX,  # 0xEC unknown
+            0,  # 0xF0 extra record data flags
         )
     )
-    if len(mobi_header) < _MOBI_HEADER_LENGTH:
-        mobi_header.extend(b"\x00" * (_MOBI_HEADER_LENGTH - len(mobi_header)))
-    else:
-        mobi_header = mobi_header[:_MOBI_HEADER_LENGTH]
+    mobi_header.extend(struct.pack(">I", _NO_INDEX))  # 0xF4 INDX record offset
+    assert len(mobi_header) == _MOBI_HEADER_LENGTH
 
     record_0 = palmdoc_header + bytes(mobi_header) + exth + full_name_padded
 

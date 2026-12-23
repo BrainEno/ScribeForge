@@ -686,12 +686,14 @@ def check_docx(data: bytes, book: VerifiedBook) -> None:
 
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
+_MOBI_RECINDEX_RE = re.compile(r'recindex="(\d+)"')
 _FB2_NS_URI = "http://www.gribuser.ru/xml/fictionbook/2.0"
-_FB2_NS = {"fb": _FB2_NS_URI}
+_XLINK_NS_URI = "http://www.w3.org/1999/xlink"
+_FB2_NS = {"fb": _FB2_NS_URI, "l": _XLINK_NS_URI}
 
 
 def check_mobi(data: bytes, book: VerifiedBook, *, layout: str = AUTO_LAYOUT) -> None:
-    """Verify a rendered MOBI (PalmDB + PalmDOC + MOBI6) file against the verified book."""
+    """Verify a rendered MOBI (PalmDB + PalmDOC + MOBI6 + EXTH) file against the verified book."""
 
     from scribeforge.adapters.mobi import palmdoc_decompress
 
@@ -720,7 +722,7 @@ def check_mobi(data: bytes, book: VerifiedBook, *, layout: str = AUTO_LAYOUT) ->
 
     record0 = records[0]
     _require(len(record0) >= 16 + 232, "MOBI record 0 is too short for PalmDOC + MOBI headers")
-    compression, _unused, text_length, text_record_count, _record_size = struct.unpack(
+    compression, _unused, text_length, text_record_count, record_size = struct.unpack(
         ">HHIHH", record0[:12]
     )
     _require(
@@ -731,48 +733,126 @@ def check_mobi(data: bytes, book: VerifiedBook, *, layout: str = AUTO_LAYOUT) ->
         record0[16:20] == b"MOBI",
         "MOBI record 0 is missing the MOBI header magic",
     )
+    header_len = struct.unpack(">I", record0[20:24])[0]
+    _require(header_len == 232, f"unexpected MOBI header length {header_len}")
     encoding = struct.unpack(">I", record0[28:32])[0]
     _require(encoding == 65001, f"MOBI encoding must be UTF-8 (65001), got {encoding}")
     _require(
-        1 + text_record_count <= num_records,
+        1 + text_record_count + 3 <= num_records,
         "MOBI text record count exceeds PalmDB record count",
     )
 
-    chunks = [
-        palmdoc_decompress(rec) if compression == 2 else rec
-        for rec in records[1 : 1 + text_record_count]
-    ]
+    first_non_book_index = struct.unpack(">I", record0[0x50:0x54])[0]
+    full_name_offset = struct.unpack(">I", record0[0x54:0x58])[0]
+    full_name_length = struct.unpack(">I", record0[0x58:0x5C])[0]
+    first_image_index = struct.unpack(">I", record0[0x6C:0x70])[0]
+    exth_flags = struct.unpack(">I", record0[0x80:0x84])[0]
+    first_content_rec, last_content_rec = struct.unpack(">HH", record0[0xC0:0xC4])
+    fcis_index = struct.unpack(">I", record0[0xC8:0xCC])[0]
+    flis_index = struct.unpack(">I", record0[0xD0:0xD4])[0]
+
+    _require(
+        first_non_book_index == 1 + text_record_count,
+        f"MOBI first_non_book_index {first_non_book_index} != {1 + text_record_count}",
+    )
+    _require(
+        full_name_offset + full_name_length <= len(record0),
+        "MOBI full_name offset/length exceeds record 0",
+    )
+    _require(
+        record0[full_name_offset : full_name_offset + full_name_length].decode("utf-8")
+        == book.title,
+        "MOBI full name differs from book title",
+    )
+    _require(bool(exth_flags & 0x40), "MOBI EXTH flag must be set")
+    _require(record0[16 + header_len : 20 + header_len] == b"EXTH", "MOBI EXTH header missing")
+
+    image_records = records[1 + text_record_count : num_records - 3]
+    if image_records:
+        _require(
+            first_image_index == 1 + text_record_count,
+            f"MOBI first_image_index {first_image_index} != {1 + text_record_count}",
+        )
+    else:
+        _require(
+            first_image_index == 0xFFFFFFFF,
+            f"MOBI without images must set first_image_index to 0xFFFFFFFF, got {first_image_index}",
+        )
+    _require(
+        first_content_rec == 1 and last_content_rec == text_record_count + len(image_records),
+        "MOBI content record range does not match text + image records",
+    )
+    _require(
+        0 <= flis_index < num_records and records[flis_index][:4] == b"FLIS",
+        "MOBI FLIS record pointer is invalid",
+    )
+    _require(
+        0 <= fcis_index < num_records and records[fcis_index][:4] == b"FCIS",
+        "MOBI FCIS record pointer is invalid",
+    )
+    _require(records[-1] == b"\xe9\x8e\x0d\x0a", "MOBI trailing EOF record is invalid")
+
+    chunks: list[bytes] = []
+    for rec_idx, rec in enumerate(records[1 : 1 + text_record_count], start=1):
+        chunk = palmdoc_decompress(rec) if compression == 2 else rec
+        _require(
+            len(chunk) <= record_size,
+            f"MOBI text record {rec_idx} exceeds record_size ({len(chunk)} > {record_size})",
+        )
+        try:
+            chunk.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ExportIntegrityError(
+                f"MOBI text record {rec_idx} splits a UTF-8 sequence: {exc}"
+            ) from exc
+        chunks.append(chunk)
+
     raw_html = b"".join(chunks)
     _require(
         len(raw_html) == text_length,
         f"decompressed MOBI text length {len(raw_html)} differs from header {text_length}",
     )
-    try:
-        html_text = raw_html.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise ExportIntegrityError(f"MOBI text is not valid UTF-8: {exc}") from exc
+    html_text = raw_html.decode("utf-8")
+
+    for rec_str in _MOBI_RECINDEX_RE.findall(html_text):
+        rec_num = int(rec_str)
+        _require(
+            1 <= rec_num <= len(image_records),
+            f"MOBI img recindex {rec_num} out of range (1..{len(image_records)})",
+        )
 
     plain_text = html_lib.unescape(_HTML_TAG_RE.sub("", html_text))
     squashed_body = _squash(plain_text)
 
     flow = build_flow(book, layout=layout)
+    cursor = 0
     for document in flow.documents:
         for paragraph in document.paragraphs:
             expected_piece = _squash(strip_inline_emphasis(paragraph.text))
+            pos = squashed_body.find(expected_piece, cursor)
             _require(
-                expected_piece in squashed_body,
-                f"MOBI document {document.file_name} is missing verified text",
+                pos != -1,
+                f"MOBI document {document.file_name} is missing or out-of-order verified text",
             )
+            cursor = pos + len(expected_piece)
 
-    expected_image_digests = [img.sha256 for img in book.images] + [
-        fig.sha256 for fig in book.inline_figures
-    ]
-    # Image records sit between the last text record and the 3 trailing FLIS/FCIS/EOF records.
-    image_records = records[1 + text_record_count : num_records - 3]
+    expected_image_digests: list[str] = []
+    seen_img_names: set[str] = set()
+    if book.cover_image is not None:
+        expected_image_digests.append(book.cover_image.sha256)
+        seen_img_names.add(book.cover_image.file_name)
+    for img in book.images:
+        if img.file_name not in seen_img_names:
+            expected_image_digests.append(img.sha256)
+            seen_img_names.add(img.file_name)
+    for fig in book.inline_figures:
+        if fig.file_name not in seen_img_names:
+            expected_image_digests.append(fig.sha256)
+            seen_img_names.add(fig.file_name)
     actual_image_digests = [hashlib.sha256(rec).hexdigest() for rec in image_records]
     _require(
-        sorted(actual_image_digests) == sorted(expected_image_digests),
-        "MOBI image records do not match the book's verified images",
+        actual_image_digests == expected_image_digests,
+        "MOBI image records do not match the book's verified images in order",
     )
     _require_no_text_lost(book)
     _require_flow_preserves_pages(book, flow)
@@ -780,6 +860,8 @@ def check_mobi(data: bytes, book: VerifiedBook, *, layout: str = AUTO_LAYOUT) ->
 
 def check_fb2(data: bytes, book: VerifiedBook, *, layout: str = AUTO_LAYOUT) -> None:
     """Verify a rendered FictionBook 2.0 (.fb2) document against the verified book."""
+
+    from scribeforge.domain.paragraphs import LineRole
 
     try:
         root = ET.fromstring(data)
@@ -790,31 +872,155 @@ def check_fb2(data: bytes, book: VerifiedBook, *, layout: str = AUTO_LAYOUT) -> 
         root.tag == f"{{{_FB2_NS_URI}}}FictionBook",
         f"FB2 root element is not FictionBook: {root.tag!r}",
     )
-    title_el = root.find("fb:description/fb:title-info/fb:book-title", _FB2_NS)
+    title_info = root.find("fb:description/fb:title-info", _FB2_NS)
+    _require(title_info is not None, "FB2 is missing description/title-info")
+    assert title_info is not None
+    _require(title_info.find("fb:genre", _FB2_NS) is not None, "FB2 title-info is missing <genre>")
     _require(
-        _entry_text(title_el) == book.title,
+        title_info.find("fb:author", _FB2_NS) is not None, "FB2 title-info is missing <author>"
+    )
+    _require(
+        _entry_text(title_info.find("fb:book-title", _FB2_NS)) == book.title,
         "FB2 book-title differs from the book",
     )
+    _require(title_info.find("fb:lang", _FB2_NS) is not None, "FB2 title-info is missing <lang>")
 
-    body_texts: list[str] = []
-    for body in root.findall("fb:body", _FB2_NS):
-        body_texts.append("".join(body.itertext()))
-    squashed_body = _squash("".join(body_texts))
+    doc_info = root.find("fb:description/fb:document-info", _FB2_NS)
+    _require(doc_info is not None, "FB2 is missing description/document-info")
+    assert doc_info is not None
+    for req_tag in ("author", "date", "id", "version"):
+        _require(
+            doc_info.find(f"fb:{req_tag}", _FB2_NS) is not None,
+            f"FB2 document-info is missing <{req_tag}>",
+        )
 
     flow = build_flow(book, layout=layout)
-    for document in flow.documents:
-        for paragraph in document.paragraphs:
-            expected_piece = _squash(strip_inline_emphasis(paragraph.text))
+
+    # Separate main body and optional notes body.
+    bodies = root.findall("fb:body", _FB2_NS)
+    _require(bool(bodies), "FB2 has no <body> element")
+    main_body = next((b for b in bodies if b.get("name") != "notes"), None)
+    notes_body = next((b for b in bodies if b.get("name") == "notes"), None)
+    _require(main_body is not None, "FB2 is missing main <body>")
+    assert main_body is not None
+
+    # Verify chapter section count and exact title order.
+    main_sections = main_body.findall("fb:section", _FB2_NS)
+    _require(
+        len(main_sections) == len(flow.documents),
+        f"FB2 has {len(main_sections)} section(s), expected {len(flow.documents)}",
+    )
+    for section, document in zip(main_sections, flow.documents):
+        sec_title = _entry_text(section.find("fb:title/fb:p", _FB2_NS))
+        _require(
+            sec_title == document.title,
+            f"FB2 section title {sec_title!r} differs from expected {document.title!r}",
+        )
+
+    # Verify footnote link <-> notes section bijective correspondence.
+    href_attr = f"{{{_XLINK_NS_URI}}}href"
+    note_links: list[str] = []
+    for link in main_body.findall(".//fb:a", _FB2_NS):
+        if link.get("type") == "note":
+            target = (link.get(href_attr) or "").lstrip("#")
+            _require(bool(target), "FB2 note link has empty l:href")
+            note_links.append(target)
+
+    note_sections_by_id: dict[str, str] = {}
+    if notes_body is not None:
+        for note_sec in notes_body.findall("fb:section", _FB2_NS):
+            nid = note_sec.get("id") or ""
+            _require(bool(nid), "FB2 note section is missing id")
+            _require(nid not in note_sections_by_id, f"duplicate FB2 note section id {nid!r}")
+            note_ps = ["".join(p.itertext()) for p in note_sec.findall("fb:p", _FB2_NS)]
+            note_sections_by_id[nid] = "".join(note_ps)
+
+    _require(
+        set(note_links) == set(note_sections_by_id.keys())
+        and len(note_links) == len(note_sections_by_id),
+        "FB2 footnote links do not correspond 1-to-1 with notes body sections",
+    )
+
+    # Verify exact paragraph count, semantic element retention, and sequential order.
+    expected_verses = 0
+    expected_verse_lines = 0
+    expected_cites = 0
+    expects_emphasis = False
+    for section, document in zip(main_sections, flow.documents):
+        actual_blocks: list[str] = []
+        caption_set = {img.caption for img in document.images if img.caption} | {
+            fig.caption for _, fig in document.inline_figures if fig.caption
+        }
+        for child in section:
+            local = child.tag.removeprefix(f"{{{_FB2_NS_URI}}}")
+            if local in ("title", "image"):
+                continue
+            if local == "poem":
+                verses = ["".join(v.itertext()) for v in child.findall(".//fb:v", _FB2_NS)]
+                actual_blocks.append("\n".join(verses))
+            elif local == "cite" or local == "subtitle":
+                actual_blocks.append("".join(child.itertext()))
+            elif local == "p":
+                note_a = child.find("fb:a[@type='note']", _FB2_NS)
+                if note_a is not None:
+                    target = (note_a.get(href_attr) or "").lstrip("#")
+                    actual_blocks.append(note_sections_by_id[target])
+                else:
+                    text_val = "".join(child.itertext())
+                    if (
+                        text_val in caption_set
+                        and len(actual_blocks) < len(document.paragraphs) + len(caption_set)
+                        and not any(
+                            _squash(strip_inline_emphasis(p.text)) == _squash(text_val)
+                            for p in document.paragraphs
+                        )
+                    ):
+                        continue
+                    actual_blocks.append(text_val)
+        _require(
+            len(actual_blocks) == len(document.paragraphs),
+            f"FB2 section {document.item_id} has {len(actual_blocks)} block(s), "
+            f"expected {len(document.paragraphs)}",
+        )
+        for actual, paragraph in zip(actual_blocks, document.paragraphs):
+            expected_plain = strip_inline_emphasis(paragraph.text)
+            if expected_plain != paragraph.text:
+                expects_emphasis = True
+            if paragraph.role is LineRole.VERSE:
+                expected_verses += 1
+                expected_verse_lines += len(paragraph.text.split("\n"))
+            elif paragraph.role in (LineRole.BLOCKQUOTE, LineRole.MARGINALIA):
+                expected_cites += 1
             _require(
-                expected_piece in squashed_body,
-                f"FB2 document {document.file_name} is missing verified text",
+                _squash(actual) == _squash(expected_plain),
+                f"FB2 section {document.item_id} paragraph text or order differs from verified book",
             )
 
+    actual_poems = main_body.findall(".//fb:poem", _FB2_NS)
+    actual_v_lines = main_body.findall(".//fb:poem//fb:v", _FB2_NS)
+    actual_cites = main_body.findall(".//fb:cite", _FB2_NS)
+    _require(
+        len(actual_poems) == expected_verses and len(actual_v_lines) == expected_verse_lines,
+        "FB2 <poem>/<v> count does not match verified verse blocks",
+    )
+    _require(
+        len(actual_cites) == expected_cites,
+        "FB2 <cite> count does not match verified blockquote/marginalia blocks",
+    )
+    if expects_emphasis:
+        _require(
+            bool(root.findall(".//fb:emphasis", _FB2_NS)),
+            "FB2 is missing <emphasis> elements for verified italic spans",
+        )
+
+    # Verify binary payloads and image reference consistency.
     expected_binaries: dict[str, str] = {image.file_name: image.sha256 for image in book.images}
     expected_binaries.update({figure.file_name: figure.sha256 for figure in book.inline_figures})
     actual_binaries: dict[str, str] = {}
     for binary in root.findall("fb:binary", _FB2_NS):
         bin_id = binary.get("id") or ""
+        _require(bool(bin_id), "FB2 <binary> is missing id attribute")
+        _require(bin_id not in actual_binaries, f"duplicate FB2 <binary> id {bin_id!r}")
         try:
             decoded = base64.b64decode(binary.text or "", validate=True)
         except ValueError as exc:
@@ -823,6 +1029,17 @@ def check_fb2(data: bytes, book: VerifiedBook, *, layout: str = AUTO_LAYOUT) -> 
     _require(
         actual_binaries == expected_binaries,
         "FB2 binary image payloads do not match the verified book",
+    )
+    referenced_images = {
+        (img.get(href_attr) or "").lstrip("#") for img in root.findall(".//fb:image", _FB2_NS)
+    }
+    _require(
+        referenced_images <= set(actual_binaries.keys()),
+        "FB2 <image> references missing <binary> id",
+    )
+    _require(
+        set(actual_binaries.keys()) <= referenced_images,
+        "FB2 contains unreferenced <binary> payload",
     )
     _require_no_text_lost(book)
     _require_flow_preserves_pages(book, flow)

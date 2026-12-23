@@ -181,16 +181,18 @@ def _export(args: argparse.Namespace, out: TextIO) -> int:
     from scribeforge.pipeline.layout_evidence import collect_layout_observations
 
     try:
-        is_epub = args.out.suffix.lower() == ".epub"
+        embeds_images = args.out.suffix.lower() in (".epub", ".mobi", ".fb2")
         layout_observations = collect_layout_observations(
             store,
             project.id,
             embedded_pages=(
-                frozenset(image.page_index for image in book.images) if is_epub else frozenset()
+                frozenset(image.page_index for image in book.images)
+                if embeds_images
+                else frozenset()
             ),
             confirmed_regions=(
                 frozenset((figure.run_id, figure.block_index) for figure in book.inline_figures)
-                if is_epub
+                if embeds_images
                 else frozenset()
             ),
         )

@@ -99,6 +99,8 @@ class PreprocessSettings:
                 "contrast_cutoff": self.contrast_cutoff,
                 "denoise_size": self.denoise_size,
                 "border_threshold": self.border_threshold,
+                "min_short_edge": self.min_short_edge,
+                "sharpen_percent": self.sharpen_percent,
                 "adapt_to_page": self.adapt_to_page,
             }
         )
@@ -211,6 +213,8 @@ class PageDegradation:
     dark_point: float
     blur_variance: float = 1000.0
     short_edge_px: int = 2000
+    noise_level: float = 0.0
+    local_blur_variance: float | None = None
 
     @property
     def needs_deshadow(self) -> bool:
@@ -240,9 +244,17 @@ class PageDegradation:
 
     @property
     def needs_sharpen(self) -> bool:
-        """Soft or out-of-focus scan measured by low Laplacian edge variance."""
+        """Soft or out-of-focus scan measured by contrast-normalized edge sharpness.
 
-        return self.blur_variance < 180.0
+        Refuses to trigger sharpening on heavily speckled/grainy scans where an
+        unsharp mask would amplify paper noise more than stroke edges.
+        """
+
+        if self.noise_level >= 45.0:
+            return False
+        if self.blur_variance < 180.0:
+            return True
+        return self.local_blur_variance is not None and self.local_blur_variance < 140.0
 
     @property
     def is_degraded(self) -> bool:

@@ -23,6 +23,7 @@ from scribeforge.domain.content import (
     VerifiedImage,
     VerifiedPage,
 )
+from scribeforge.domain.paragraphs import LineRole
 
 
 def create_fixtures(directory: Path) -> tuple[Path, Path]:
@@ -39,11 +40,29 @@ def create_fixtures(directory: Path) -> tuple[Path, Path]:
         cover_data,
         alt="封面",
     )
+    rich_texts = (
+        "第一章",
+        "古籍原文与 *斜体* 标点。",
+        "床前明月光",
+        "疑是地上霜",
+        "子曰：学而时习之，不亦说乎。",
+        "此段为旁批说明。",
+        "① 此处为页底注释。",
+    )
+    rich_roles = (
+        LineRole.HEADING,
+        LineRole.BODY,
+        LineRole.VERSE,
+        LineRole.VERSE,
+        LineRole.BLOCKQUOTE,
+        LineRole.MARGINALIA,
+        LineRole.FOOTNOTE,
+    )
     book = VerifiedBook(
         "ScribeForge EPUBCheck 测试",
         (
             VerifiedPage(0, ()),
-            VerifiedPage(1, ("第一章", "古籍原文与标点。")),
+            VerifiedPage(1, rich_texts, line_roles=rich_roles),
             VerifiedPage(2, ("第二页的文字 & symbols.",)),
         ),
         chapters=(VerifiedChapter("第一章", 1, 1),),

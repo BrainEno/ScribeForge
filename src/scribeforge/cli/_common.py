@@ -25,6 +25,8 @@ from scribeforge.domain.preprocess import (
     PreprocessOperation,
     PreprocessSettings,
     default_settings,
+    old_book_settings,
+    passthrough_settings,
 )
 from scribeforge.domain.vlm import VLMReviewer
 from scribeforge.pipeline.rounds import RepairSettings
@@ -255,13 +257,29 @@ def _preprocess_settings(args: argparse.Namespace) -> PreprocessSettings | None:
 
     if getattr(args, "no_preprocess", False):
         return None
-    operations = list(default_settings().operations)
-    if getattr(args, "preprocess_binarize", False):
+    preset = getattr(args, "preprocess_preset", "default") or "default"
+    if preset == "old-book":
+        base = old_book_settings()
+    elif preset == "passthrough":
+        base = passthrough_settings()
+    else:
+        base = default_settings()
+    operations = list(base.operations)
+    if (
+        getattr(args, "preprocess_binarize", False)
+        and PreprocessOperation.BINARIZE not in operations
+    ):
         operations.append(PreprocessOperation.BINARIZE)
     max_skew = getattr(args, "preprocess_max_skew", None)
     return PreprocessSettings(
         operations=tuple(operations),
-        max_skew_degrees=(default_settings().max_skew_degrees if max_skew is None else max_skew),
+        adapt_to_page=base.adapt_to_page,
+        max_skew_degrees=(base.max_skew_degrees if max_skew is None else max_skew),
+        contrast_cutoff=base.contrast_cutoff,
+        denoise_size=base.denoise_size,
+        border_threshold=base.border_threshold,
+        min_short_edge=base.min_short_edge,
+        sharpen_percent=base.sharpen_percent,
     )
 
 

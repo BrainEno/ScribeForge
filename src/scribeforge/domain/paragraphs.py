@@ -220,6 +220,16 @@ def join_lines(left: str, right: str) -> str:
 VERSE_MAX_WIDTH_RATIO = 0.72
 #: Minimum consecutive lines required to recognise a verse or blockquote block.
 MIN_SPECIAL_BLOCK_LINES = 2
+#: Minimum left indent (in character widths) for verse/blockquote blocks so
+#: consecutive 2-character-indented short prose paragraphs (e.g. dialogue or
+#: chapter title lines) are never misclassified as poetry.
+BLOCK_INDENT_CHARACTERS = 2.5
+
+
+def _is_block_indented(line: TextLine, geometry: PageMetrics) -> bool:
+    if line.box is None:
+        return False
+    return (line.box.x - geometry.left_margin) > geometry.character_width * BLOCK_INDENT_CHARACTERS
 
 
 def classify_layout_roles(
@@ -257,12 +267,12 @@ def classify_layout_roles(
             line.role is not LineRole.BODY
             or not line.text.strip()
             or line.box is None
-            or not geometry.is_indented(line)
+            or not _is_block_indented(line, geometry)
         ):
             i += 1
             continue
 
-        # Gather maximal contiguous run of indented BODY lines (breaking on
+        # Gather maximal contiguous run of block-indented BODY lines (breaking on
         # vertical gaps so adjacent verse and blockquote blocks stay distinct).
         run_end = i
         while run_end < n:
@@ -271,7 +281,7 @@ def classify_layout_roles(
                 cand.role is not LineRole.BODY
                 or not cand.text.strip()
                 or cand.box is None
-                or not geometry.is_indented(cand)
+                or not _is_block_indented(cand, geometry)
             ):
                 break
             if run_end > i:
@@ -286,27 +296,61 @@ def classify_layout_roles(
 
         run = result[i:run_end]
         if len(run) >= MIN_SPECIAL_BLOCK_LINES:
-            all_short = all(
+            short_flags = [
                 item.box is not None
                 and geometry.is_short(item)
                 and item.box.width <= measure_width * VERSE_MAX_WIDTH_RATIO
                 for item in run
-            )
-            xs = [item.box.x for item in run if item.box is not None]
-            centers = [item.box.x + item.box.width / 2.0 for item in run if item.box is not None]
-            left_spread = max(xs) - min(xs)
-            center_spread = max(centers) - min(centers)
-            consistent_align = (
-                left_spread <= max(geometry.character_width * 3.0, 0.06) or center_spread <= 0.08
-            )
-            if all_short and consistent_align:
-                for idx in range(i, run_end):
-                    item = result[idx]
-                    result[idx] = TextLine(item.text, item.box, LineRole.VERSE)
-            elif not all_short and left_spread <= max(geometry.character_width * 2.5, 0.05):
-                for idx in range(i, run_end):
-                    item = result[idx]
-                    result[idx] = TextLine(item.text, item.box, LineRole.BLOCKQUOTE)
+            ]
+
+            # Step 1: Identify maximal contiguous sub-runs of >= 2 short indented
+            # lines with consistent alignment (left, alternating, or centered) as
+            # VERSE so adjacent prose first-lines or blockquotes never absorb them.
+            verse_ranges: list[tuple[int, int]] = []
+            k = 0
+            while k < len(run):
+                if not short_flags[k]:
+                    k += 1
+                    continue
+                v_end = k
+                while v_end < len(run) and short_flags[v_end]:
+                    v_end += 1
+                if v_end - k >= MIN_SPECIAL_BLOCK_LINES:
+                    sub = run[k:v_end]
+                    xs = [item.box.x for item in sub if item.box is not None]
+                    centers = [
+                        item.box.x + item.box.width / 2.0 for item in sub if item.box is not None
+                    ]
+                    left_spread = max(xs) - min(xs)
+                    center_spread = max(centers) - min(centers)
+                    consistent_verse = (
+                        left_spread <= max(geometry.character_width * 4.5, 0.10)
+                        or center_spread <= 0.08
+                    )
+                    if consistent_verse:
+                        verse_ranges.append((k, v_end))
+                k = v_end
+
+            for v_start, v_end in verse_ranges:
+                for offset in range(v_start, v_end):
+                    item = result[i + offset]
+                    result[i + offset] = TextLine(item.text, item.box, LineRole.VERSE)
+
+            # Step 2: Classify any remaining contiguous non-verse sub-runs of >= 2
+            # lines that include at least one full-measure line and share a left
+            # margin as BLOCKQUOTE; single indented prose lines stay BODY.
+            gap_start = 0
+            for v_start, v_end in [*verse_ranges, (len(run), len(run))]:
+                if v_start - gap_start >= MIN_SPECIAL_BLOCK_LINES:
+                    sub = run[gap_start:v_start]
+                    has_full = any(not flag for flag in short_flags[gap_start:v_start])
+                    xs = [item.box.x for item in sub if item.box is not None]
+                    left_spread = max(xs) - min(xs)
+                    if has_full and left_spread <= max(geometry.character_width * 2.5, 0.05):
+                        for offset in range(gap_start, v_start):
+                            item = result[i + offset]
+                            result[i + offset] = TextLine(item.text, item.box, LineRole.BLOCKQUOTE)
+                gap_start = v_end
 
         i = max(i + 1, run_end)
     return result

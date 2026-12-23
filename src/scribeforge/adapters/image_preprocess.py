@@ -125,6 +125,9 @@ def _projection_score(binary: np.ndarray) -> float:
     return float(profile.var() / (mean * mean))
 
 
+_EDGE_SHARPNESS_SCALE = 40.0
+
+
 def _laplacian_variance(gray: np.ndarray) -> float:
     """Measure edge sharpness via discrete 4-neighbour Laplacian variance."""
 
@@ -138,6 +141,77 @@ def _laplacian_variance(gray: np.ndarray) -> float:
         + gray[1:-1, 2:]
     )
     return float(laplacian.var())
+
+
+def _measure_edge_sharpness(
+    flattened: np.ndarray,
+    mask: np.ndarray,
+    *,
+    ink_mean: float,
+    paper_mean: float,
+) -> tuple[float, float, float | None]:
+    """Contrast-normalized, noise-guarded global & local ink-edge sharpness.
+
+    Raw whole-page Laplacian variance conflates blur with low contrast, yellowed
+    paper, sparse/thin CJK strokes, and background grain noise. Measuring the
+    4-neighbour Laplacian on contrast-normalized ink-edge pixels and subtracting
+    the paper-region noise floor isolates true stroke focus; evaluating a 3x3
+    grid catches locally out-of-focus regions (e.g. near a book spine).
+    """
+
+    if flattened.ndim != 2 or flattened.shape[0] < 9 or flattened.shape[1] < 9:
+        return 1000.0, 0.0, None
+    separation = max(paper_mean - ink_mean, 20.0)
+    normalized = np.clip((flattened - ink_mean) / separation * 255.0, 0.0, 255.0)
+    laplacian = (
+        -4.0 * normalized[1:-1, 1:-1]
+        + normalized[:-2, 1:-1]
+        + normalized[2:, 1:-1]
+        + normalized[1:-1, :-2]
+        + normalized[1:-1, 2:]
+    )
+    # 1-pixel 8-connected dilation of the ink mask isolates stroke edges without
+    # letting blank paper area dilute the score on sparse/thin-stroke pages.
+    ink_band = (
+        mask[1:-1, 1:-1]
+        | mask[:-2, 1:-1]
+        | mask[2:, 1:-1]
+        | mask[1:-1, :-2]
+        | mask[1:-1, 2:]
+        | mask[:-2, :-2]
+        | mask[:-2, 2:]
+        | mask[2:, :-2]
+        | mask[2:, 2:]
+    )
+    if not ink_band.any():
+        return 1000.0, 0.0, None
+    paper_band = ~ink_band
+    noise_var = float(np.var(laplacian[paper_band])) if paper_band.any() else 0.0
+    edge_var = float(np.var(laplacian[ink_band]))
+    net_global = max(0.0, edge_var - noise_var) / _EDGE_SHARPNESS_SCALE
+    noise_level = float(np.sqrt(max(0.0, noise_var)))
+
+    tile_h = laplacian.shape[0] // 3
+    tile_w = laplacian.shape[1] // 3
+    tile_scores: list[float] = []
+    if tile_h >= 8 and tile_w >= 8:
+        for row in range(3):
+            for col in range(3):
+                sl = (
+                    slice(row * tile_h, (row + 1) * tile_h),
+                    slice(col * tile_w, (col + 1) * tile_w),
+                )
+                tile_ink = ink_band[sl]
+                if int(tile_ink.sum()) < 50:
+                    continue
+                tile_paper = paper_band[sl]
+                tile_edge_var = float(np.var(laplacian[sl][tile_ink]))
+                tile_noise_var = (
+                    float(np.var(laplacian[sl][tile_paper])) if tile_paper.any() else noise_var
+                )
+                tile_scores.append(max(0.0, tile_edge_var - tile_noise_var) / _EDGE_SHARPNESS_SCALE)
+    local_min = min(tile_scores) if tile_scores else None
+    return net_global, noise_level, local_min
 
 
 def measure_degradation(image: Image.Image) -> PageDegradation:
@@ -163,7 +237,6 @@ def measure_degradation(image: Image.Image) -> PageDegradation:
     gray_full = _to_gray_array(image)
     analysis = _analysis_image(image)
     gray = _to_gray_array(analysis)
-    blur_variance = _laplacian_variance(gray)
     flattened = flatten_illumination(gray)
     mask = threshold_mask(flattened)
     ink = flattened[mask]
@@ -179,7 +252,17 @@ def measure_degradation(image: Image.Image) -> PageDegradation:
             dark_point=0.0,
             blur_variance=1000.0,
             short_edge_px=short_edge_px,
+            noise_level=0.0,
+            local_blur_variance=None,
         )
+    ink_mean = float(ink.mean())
+    paper_mean = float(paper.mean())
+    blur_variance, noise_level, local_blur_variance = _measure_edge_sharpness(
+        flattened,
+        mask,
+        ink_mean=ink_mean,
+        paper_mean=paper_mean,
+    )
     # Measured on the raw (not flattened) page: flattening removes exactly the
     # uneven illumination this statistic exists to detect.
     per_column = np.percentile(gray, 90, axis=0)
@@ -188,13 +271,15 @@ def measure_degradation(image: Image.Image) -> PageDegradation:
     full_ink = gray_full[full_mask]
     dark_point = float(np.percentile(full_ink, 5)) if full_ink.size else 0.0
     return PageDegradation(
-        ink_mean=float(ink.mean()),
-        paper_mean=float(paper.mean()),
+        ink_mean=ink_mean,
+        paper_mean=paper_mean,
         background_spread=max(0.0, spread),
-        ink_paper_separation=float(paper.mean() - ink.mean()),
+        ink_paper_separation=paper_mean - ink_mean,
         dark_point=dark_point,
         blur_variance=blur_variance,
         short_edge_px=short_edge_px,
+        noise_level=noise_level,
+        local_blur_variance=local_blur_variance,
     )
 
 
@@ -261,20 +346,17 @@ def estimate_skew_degrees(
                 best_score = score
                 best_angle = angle
 
-    if upright <= 0:
-        return best_angle
-    if best_score < upright * _MIN_SKEW_GAIN:
-        return 0.0
-
-    # Stage 2: sub-degree refinement around the winning coarse angle.
+    # Stage 2: sub-degree refinement around the winning coarse angle — including
+    # 0.0° so genuine small tilts (< step / 2, e.g. ±0.1°..±0.4°) are detected.
     fine_step = 0.1
-    if step > fine_step and best_angle != 0.0:
+    if step > fine_step:
         center = best_angle
-        for delta_steps in range(-4, 5):
+        half_span = max(1, round((step - fine_step) / fine_step))
+        for delta_steps in range(-half_span, half_span + 1):
             if delta_steps == 0:
                 continue
             candidate = round(center + delta_steps * fine_step, 2)
-            if abs(candidate) > max_skew_degrees:
+            if abs(candidate) > max_skew_degrees or candidate == 0.0:
                 continue
             rotated_gray = _to_gray_array(
                 analysis.rotate(candidate, resample=Image.Resampling.BILINEAR, fillcolor=255)
@@ -283,6 +365,11 @@ def estimate_skew_degrees(
             if score > best_score:
                 best_score = score
                 best_angle = candidate
+
+    if upright <= 0:
+        return best_angle
+    if best_score < upright * _MIN_SKEW_GAIN:
+        return 0.0
     return best_angle
 
 
@@ -423,13 +510,22 @@ def apply_preprocess(
     planned = settings.operations
     skipped = [operation.value for operation in planned if operation not in operations]
     applied: list[PreprocessOperation] = []
+    local_blur_note = (
+        f";local_blur_variance={degradation.local_blur_variance:.1f}"
+        if degradation.local_blur_variance is not None
+        else ""
+    )
     notes: dict[str, str] = {
         "measured": (
             f"ink_mean={degradation.ink_mean:.1f};"
             f"paper_mean={degradation.paper_mean:.1f};"
             f"background_spread={degradation.background_spread:.1f};"
             f"separation={degradation.ink_paper_separation:.1f};"
-            f"dark_point={degradation.dark_point:.1f}"
+            f"dark_point={degradation.dark_point:.1f};"
+            f"blur_variance={degradation.blur_variance:.1f};"
+            f"noise_level={degradation.noise_level:.1f};"
+            f"short_edge_px={degradation.short_edge_px}"
+            f"{local_blur_note}"
         )
     }
     if skipped:
