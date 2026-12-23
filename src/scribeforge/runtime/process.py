@@ -14,6 +14,7 @@ from scribeforge.domain.cancellation import (
     ProcessingCancelled,
     current_cancellation_token,
 )
+from scribeforge.utf8_stdio import utf8_subprocess_env
 
 _PROCESS_POLL_INTERVAL_SECONDS = 0.05
 _MAX_ERROR_DETAIL_BYTES = 32 * 1024
@@ -56,7 +57,7 @@ def run_runtime_process(
             stdin=subprocess.DEVNULL,
             stdout=stdout_file,
             stderr=stderr_file,
-            env=None if environment is None else dict(environment),
+            env=utf8_subprocess_env(environment),
             **process_options,
         )
         started_at = time.monotonic()

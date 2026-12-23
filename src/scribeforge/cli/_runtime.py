@@ -458,3 +458,180 @@ def _setup_json(args: argparse.Namespace, out: TextIO) -> int:
         json.dumps(report, ensure_ascii=True, sort_keys=True), file=out, flush=True
     )  # ASCII-safe for frozen cp1252 consoles (#214)
     return result_code
+
+
+def _runtime_advisor(args: argparse.Namespace, out: TextIO) -> int:
+    """Inspect local hardware and recommend GPU/CPU acceleration and concurrency."""
+    from scribeforge.runtime.gpu_advisor import probe_local_hardware, recommend_acceleration
+
+    runtime_root: Path = (
+        args.runtime_root if args.runtime_root is not None else default_runtime_root()
+    )
+    snapshot = probe_local_hardware(str(runtime_root))
+    advice = recommend_acceleration(snapshot)
+    payload = {
+        "schema_version": 1,
+        "hardware": snapshot.to_dict(),
+        "recommendation": advice.to_dict(),
+    }
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=True, sort_keys=True), file=out)
+    else:
+        print(f"Backend mode: {advice.backend_mode} ({advice.tier})", file=out)
+        print(f"OS / Arch: {snapshot.os_name} / {snapshot.arch}", file=out)
+        gpu_label = snapshot.gpus[0].name if snapshot.gpus else "None detected"
+        print(f"GPU: {gpu_label}", file=out)
+        print(
+            f"Recommended workers: {advice.worker_concurrency} | Batch size: {advice.batch_size}",
+            file=out,
+        )
+        print(f"Summary: {advice.summary_zh}", file=out)
+        for warning in advice.warnings_zh:
+            print(f"Warning: {warning}", file=out)
+        for step in advice.install_hints_zh:
+            print(f"Hint: {step}", file=out)
+    return EXIT_OK
+
+
+def _runtime_mirrors(args: argparse.Namespace, out: TextIO) -> int:
+    """List, configure, or inspect mirror presets and offline model bundles."""
+    from scribeforge.runtime.mirror_config import (
+        BUILTIN_MIRROR_PRESETS,
+        build_custom_mirror,
+        get_mirror_preset,
+        inspect_offline_model_bundle,
+    )
+
+    runtime_root: Path = (
+        args.runtime_root if args.runtime_root is not None else default_runtime_root()
+    )
+
+    if args.inspect_bundle is not None:
+        report = inspect_offline_model_bundle(args.inspect_bundle)
+        payload = {"schema_version": 1, **report.to_dict()}
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=True, sort_keys=True), file=out)
+        else:
+            print(f"Bundle: {report.bundle_path}", file=out)
+            print(f"Valid: {report.valid}", file=out)
+            print(f"Engines: {', '.join(report.detected_engines) or 'none'}", file=out)
+        return EXIT_OK if report.valid else EXIT_PARTIAL
+
+    config_file = runtime_root / "mirror-config.json"
+
+    if args.preset is not None:
+        preset_key = args.preset
+        try:
+            if preset_key == "custom":
+                preset = build_custom_mirror(
+                    pypi_index_url=args.pypi_url or "https://pypi.tuna.tsinghua.edu.cn/simple",
+                    hf_endpoint=args.hf_endpoint or "https://hf-mirror.com",
+                    modelscope_enabled=bool(args.modelscope_endpoint),
+                )
+            else:
+                preset = get_mirror_preset(preset_key)
+        except ValueError as exc:
+            print(f"error: invalid mirror configuration: {exc}", file=sys.stderr)
+            return EXIT_FATAL
+        runtime_root.mkdir(parents=True, exist_ok=True)
+        config_file.write_text(
+            json.dumps(preset.to_dict(), ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        payload = {
+            "schema_version": 1,
+            "action": "saved",
+            "config_path": str(config_file),
+            "active": preset.to_dict(),
+            "env": preset.environment_overrides(),
+        }
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=True, sort_keys=True), file=out)
+        else:
+            print(f"Saved mirror preset '{preset.preset_id}' to {config_file}", file=out)
+        return EXIT_OK
+
+    active = get_mirror_preset("tsinghua")
+    if config_file.is_file():
+        try:
+            saved = json.loads(config_file.read_text(encoding="utf-8"))
+            if isinstance(saved, dict) and isinstance(saved.get("preset_id"), str):
+                saved_id = saved["preset_id"]
+                if saved_id == "custom" and isinstance(saved.get("pypi_index_url"), str):
+                    active = build_custom_mirror(
+                        pypi_index_url=saved["pypi_index_url"],
+                        hf_endpoint=str(saved.get("hf_endpoint") or "https://hf-mirror.com"),
+                        modelscope_enabled=bool(saved.get("modelscope_enabled", False)),
+                    )
+                else:
+                    active = get_mirror_preset(saved_id)
+        except (OSError, ValueError):
+            pass
+
+    payload = {
+        "schema_version": 1,
+        "active": active.to_dict(),
+        "env": active.environment_overrides(),
+        "presets": [preset.to_dict() for preset in BUILTIN_MIRROR_PRESETS],
+    }
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=True, sort_keys=True), file=out)
+    else:
+        print(f"Active mirror preset: {active.preset_id} ({active.display_name_zh})", file=out)
+        print(f"  PyPI: {active.pypi_index_url}", file=out)
+        print(f"  HuggingFace: {active.hf_endpoint}", file=out)
+    return EXIT_OK
+
+
+def register_runtime_advisor_parsers(
+    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
+    """Register the `runtime-advisor` and `runtime-mirrors` CLI subcommands."""
+    advisor = subparsers.add_parser(
+        "runtime-advisor",
+        help="Inspect local GPU/CPU/RAM/disk hardware and recommend OCR acceleration settings.",
+    )
+    advisor.add_argument(
+        "--runtime-root",
+        type=Path,
+        default=None,
+        help="Runtime directory used for disk-space estimation.",
+    )
+    advisor.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit a machine-readable hardware and acceleration recommendation report.",
+    )
+
+    mirrors = subparsers.add_parser(
+        "runtime-mirrors",
+        help="List or configure China/global PyPI & model mirror presets, or inspect an offline bundle.",
+    )
+    mirrors.add_argument(
+        "--runtime-root",
+        type=Path,
+        default=None,
+        help="Runtime directory where mirror-config.json is stored.",
+    )
+    mirrors.add_argument(
+        "--preset",
+        choices=("tsinghua", "aliyun", "huawei", "official", "custom"),
+        default=None,
+        help="Select and persist a mirror preset.",
+    )
+    mirrors.add_argument("--pypi-url", default=None, help="Custom PyPI simple index URL.")
+    mirrors.add_argument("--hf-endpoint", default=None, help="Custom HuggingFace endpoint URL.")
+    mirrors.add_argument(
+        "--modelscope-endpoint", default=None, help="Custom ModelScope endpoint URL."
+    )
+    mirrors.add_argument(
+        "--inspect-bundle",
+        type=Path,
+        default=None,
+        help="Inspect a local offline OCR model bundle directory without modifying it.",
+    )
+    mirrors.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit a machine-readable JSON report.",
+    )

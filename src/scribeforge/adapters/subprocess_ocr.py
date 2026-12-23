@@ -415,12 +415,14 @@ def _run_worker_process(
             process_options["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         else:
             process_options["start_new_session"] = True
+        from scribeforge.utf8_stdio import utf8_subprocess_env
+
         process = subprocess.Popen(
             list(command),
             stdin=subprocess.DEVNULL,
             stdout=stdout_file,
             stderr=stderr_file,
-            env=None if environment is None else dict(environment),
+            env=utf8_subprocess_env(environment),
             **process_options,
         )
         started_at = time.monotonic()

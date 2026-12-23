@@ -21,6 +21,21 @@ fi
 flutter --version
 flutter create --platforms=windows,macos,linux --project-name scribeforge_desktop .
 cp assets/branding/app_icon.ico windows/runner/resources/app_icon.ico
+# Apply ScribeForge branding to macOS runner icon set & display name when on macOS
+if [ "$(uname -s)" = "Darwin" ] && [ -f "assets/branding/scribeforge-icon.png" ] && command -v sips >/dev/null 2>&1; then
+  ICONSET_DIR="macos/Runner/Assets.xcassets/AppIcon.appiconset"
+  if [ -d "$ICONSET_DIR" ]; then
+    for sz in 16 32 64 128 256 512 1024; do
+      sips -z "$sz" "$sz" "assets/branding/scribeforge-icon.png" --out "$ICONSET_DIR/app_icon_${sz}.png" >/dev/null 2>&1 || true
+    done
+  fi
+  if [ -f "macos/Runner/Info.plist" ] && [ -x "/usr/libexec/PlistBuddy" ]; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleName ScribeForge" "macos/Runner/Info.plist" >/dev/null 2>&1 || true
+  fi
+fi
+if [ -f "windows/runner/main.cpp" ]; then
+  sed -i.bak 's/L"scribeforge_desktop"/L"ScribeForge"/g' "windows/runner/main.cpp" && rm -f "windows/runner/main.cpp.bak"
+fi
 if ! flutter pub get; then
   echo ""
   echo "依赖解析失败。若提示 wrong content-hash，请使用官方源："

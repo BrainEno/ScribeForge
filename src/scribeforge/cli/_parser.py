@@ -173,6 +173,10 @@ def _register_runtime_parsers(
     )
     _add_vlm_arguments(vlm_check)
 
+    from scribeforge.cli._runtime import register_runtime_advisor_parsers
+
+    register_runtime_advisor_parsers(subparsers)
+
 
 def _register_pipeline_parsers(
     subparsers: argparse._SubParsersAction[argparse.ArgumentParser],

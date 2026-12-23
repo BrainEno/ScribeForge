@@ -1,4 +1,7 @@
+import 'dart:convert';
 import 'dart:io';
+
+import 'utf8_process_env.dart';
 
 /// One probed Python interpreter: the executable plus any launcher arguments
 /// (the Windows `py` launcher needs `-3`, so it cannot be used as a bare path).
@@ -67,7 +70,13 @@ class PythonLocator {
     List<String> arguments,
   ) async {
     try {
-      final result = await Process.run(executable, arguments);
+      final result = await Process.run(
+        executable,
+        arguments,
+        environment: buildUtf8ProcessEnvironment(),
+        stdoutEncoding: const Utf8Codec(allowMalformed: true),
+        stderrEncoding: const Utf8Codec(allowMalformed: true),
+      );
       if (result.exitCode != 0) return null;
       final output = '${result.stdout}${result.stderr}'.trim();
       if (output.isEmpty) return null;

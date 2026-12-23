@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'utf8_process_env.dart';
+
 import 'settings_store.dart';
 
 class ScribeForgeCli {
@@ -331,7 +333,11 @@ class ScribeForgeCli {
     void Function(String chunk)? onError,
     void Function(Process process)? onProcessStarted,
   }) async {
-    final process = await Process.start(executable, arguments);
+    final process = await Process.start(
+      executable,
+      arguments,
+      environment: buildUtf8ProcessEnvironment(),
+    );
     try {
       onProcessStarted?.call(process);
     } catch (_) {

@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from scribeforge.domain.vlm import LITERAL_TRANSCRIPTION_POLICY, VLMReading
+from scribeforge.utf8_stdio import utf8_subprocess_env
 
 
 class SubprocessVLMReviewer:
@@ -32,6 +33,8 @@ class SubprocessVLMReviewer:
             capture_output=True,
             text=True,
             encoding="utf-8",
+            errors="replace",
+            env=utf8_subprocess_env(),
         )
         raw: Any = json.loads(completed.stdout)
         if not isinstance(raw, dict) or raw.get("schema_version") != 1:

@@ -40,6 +40,8 @@ EXPECTED_SUBCOMMANDS = {
     "runtime-check",
     "runtime-clean",
     "runtime-discover-models",
+    "runtime-advisor",
+    "runtime-mirrors",
     "vlm-check",
     "status",
     "diagnose-book",

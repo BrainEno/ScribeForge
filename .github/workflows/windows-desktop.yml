@@ -124,6 +124,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           flutter create --platforms=windows --project-name scribeforge_desktop .
           Copy-Item -Force "assets/branding/app_icon.ico" "windows/runner/resources/app_icon.ico"
+          (Get-Content "windows/runner/main.cpp" -Raw -Encoding UTF8) -replace 'L"scribeforge_desktop"', 'L"ScribeForge"' | Set-Content "windows/runner/main.cpp" -Encoding UTF8
           flutter pub get
           flutter test test/backend_resolver_test.dart test/backend_diagnostics_test.dart
           flutter build windows --release
