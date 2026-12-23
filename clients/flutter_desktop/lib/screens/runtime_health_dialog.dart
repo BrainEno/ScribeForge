@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 
+import '../l10n/desktop_strings.dart';
 import '../models/runtime_health.dart';
 import '../services/cli_executor.dart';
 import '../services/cli_runner.dart';
+import '../theme/scribe_theme.dart';
+import '../widgets/responsive_dialog_body.dart';
 
 /// Explicit sample check: never takes a book path and never installs a model.
 class RuntimeHealthDialog extends StatefulWidget {
@@ -27,6 +30,7 @@ class _RuntimeHealthDialogState extends State<RuntimeHealthDialog> {
 
   Future<void> _start() async {
     if (running) return;
+    final s = DesktopStrings.of(context);
     setState(() {
       running = true;
       cancelling = false;
@@ -65,22 +69,27 @@ class _RuntimeHealthDialogState extends State<RuntimeHealthDialog> {
       stream.finish();
       final result = stream.report!;
       if ((code == 0) != result.success || (code == 130) != result.cancelled) {
-        throw const FormatException('检查退出码与报告不一致');
+        throw FormatException(s.runtimeHealthExitMismatchError);
       }
       if (mounted) setState(() => report = result);
     } on Object catch (exc) {
-      if (mounted)
+      if (mounted) {
+        final strings = DesktopStrings.of(context);
         setState(
-          () => error =
-              '无法完成检查：$exc${diagnostics.trim().isEmpty ? '' : '\n${diagnostics.trim()}'}',
+          () => error = strings.runtimeHealthUnableToFinish(
+            exc,
+            diagnostics.trim(),
+          ),
         );
+      }
     } finally {
-      if (mounted)
+      if (mounted) {
         setState(() {
           running = false;
           cancelling = false;
           current = null;
         });
+      }
     }
   }
 
@@ -90,84 +99,98 @@ class _RuntimeHealthDialogState extends State<RuntimeHealthDialog> {
     try {
       await widget.executor.cancel();
     } on Object catch (exc) {
-      if (mounted)
+      if (mounted) {
+        final strings = DesktopStrings.of(context);
         setState(() {
           cancelling = false;
-          error = '取消请求失败：$exc';
+          error = strings.runtimeHealthCancelFailed(exc);
         });
+      }
     }
   }
 
   @override
-  Widget build(BuildContext context) => PopScope(
-    canPop: !running,
-    child: AlertDialog(
-      title: const Text('测试 OCR 环境'),
-      content: SizedBox(
-        width: 620,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                '使用内置的英文示例图片分别运行 MinerU 和 PaddleOCR，不读取或修改你的书籍，也不会安装模型。检查可能需要几分钟并占用内存或显存。',
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                '会使用临时文件和模型缓存，并请求离线模式；第三方组件并非由系统网络隔离。通过只证明此刻示例可运行，不代表整本书或中文识别准确。',
-              ),
-              if (running) ...[
-                const SizedBox(height: 16),
-                const LinearProgressIndicator(),
-                const SizedBox(height: 8),
-                Text(cancelling ? '正在取消，请稍候…' : '正在检查 ${current ?? '运行环境'}…'),
-              ],
-              if (report != null) ...[
-                const SizedBox(height: 16),
-                Text(
-                  report!.cancelled
-                      ? '检查已取消'
-                      : report!.success
-                      ? '两个引擎的示例识别均通过'
-                      : '检查未全部通过',
-                  key: const ValueKey('runtime-health-result'),
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                for (final item in report!.items) ...[
-                  const SizedBox(height: 8),
-                  Text('${item.label}：${item.stateLabel}'),
-                  if (item.detail != null) SelectableText(item.detail!),
+  Widget build(BuildContext context) {
+    final s = DesktopStrings.of(context);
+    return PopScope(
+      canPop: !running,
+      child: AlertDialog(
+        title: Text(s.runtimeHealthTitle),
+        content: ResponsiveDialogBody(
+          maxWidth: 620,
+          scrollable: false,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(s.runtimeHealthIntro),
+                const SizedBox(height: ScribeSpacing.x2),
+                Text(s.runtimeHealthPrivacyNote),
+                if (running) ...[
+                  const SizedBox(height: ScribeSpacing.x4),
+                  const LinearProgressIndicator(),
+                  const SizedBox(height: ScribeSpacing.x2),
+                  Text(
+                    cancelling
+                        ? s.runtimeHealthCancellingStatus
+                        : s.runtimeHealthCheckingStatus(current),
+                  ),
                 ],
-                if (report!.error != null) SelectableText(report!.error!),
-                if (!report!.success && !report!.cancelled)
-                  const Text('可返回环境设置重新检测，或选择对应引擎进行修复。分享诊断前请检查是否含有私人信息。'),
+                if (report != null) ...[
+                  const SizedBox(height: ScribeSpacing.x4),
+                  Text(
+                    report!.cancelled
+                        ? s.runtimeHealthResultCancelled
+                        : report!.success
+                        ? s.runtimeHealthResultPassed
+                        : s.runtimeHealthResultFailed,
+                    key: const ValueKey('runtime-health-result'),
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  for (final item in report!.items) ...[
+                    const SizedBox(height: ScribeSpacing.x2),
+                    Text(s.runtimeHealthItemLine(item.label, item.stateLabel)),
+                    if (item.detail != null) SelectableText(item.detail!),
+                  ],
+                  if (report!.error != null) SelectableText(report!.error!),
+                  if (!report!.success && !report!.cancelled)
+                    Text(s.runtimeHealthFailureHint),
+                ],
+                if (error != null) ...[
+                  const SizedBox(height: ScribeSpacing.x3),
+                  SelectableText(error!),
+                ],
               ],
-              if (error != null) ...[
-                const SizedBox(height: 12),
-                SelectableText(error!),
-              ],
-            ],
+            ),
           ),
         ),
+        actions: [
+          if (running)
+            TextButton(
+              onPressed: cancelling ? null : _cancel,
+              child: Text(
+                cancelling
+                    ? s.runtimeHealthCancellingButton
+                    : s.runtimeHealthCancelButton,
+              ),
+            ),
+          if (!running)
+            TextButton(
+              onPressed: () => Navigator.pop(context, report),
+              child: Text(s.commonClose),
+            ),
+          if (!running)
+            FilledButton(
+              onPressed: _start,
+              child: Text(
+                report == null && error == null
+                    ? s.runtimeHealthStartButton
+                    : s.runtimeHealthRerunButton,
+              ),
+            ),
+        ],
       ),
-      actions: [
-        if (running)
-          TextButton(
-            onPressed: cancelling ? null : _cancel,
-            child: Text(cancelling ? '正在取消…' : '取消检查'),
-          ),
-        if (!running)
-          TextButton(
-            onPressed: () => Navigator.pop(context, report),
-            child: const Text('关闭'),
-          ),
-        if (!running)
-          FilledButton(
-            onPressed: _start,
-            child: Text(report == null && error == null ? '开始示例检查' : '再次检查'),
-          ),
-      ],
-    ),
-  );
+    );
+  }
 }

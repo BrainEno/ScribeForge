@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../models/review_queue.dart';
+import '../../theme/scribe_theme.dart';
 
 Future<void> showReviewImageInspector(
   BuildContext context,
@@ -177,7 +178,7 @@ class _ReviewImageInspectorState extends State<_ReviewImageInspector> {
           },
         ),
         Text(image.description, style: theme.textTheme.bodySmall),
-        const SizedBox(height: 6),
+        const SizedBox(height: ScribeSpacing.x15),
         Expanded(
           child: DecoratedBox(
             decoration: BoxDecoration(
@@ -203,7 +204,7 @@ class _ReviewImageInspectorState extends State<_ReviewImageInspector> {
                     semanticLabel: image.label,
                     errorBuilder: (context, error, stack) => Center(
                       child: Padding(
-                        padding: const EdgeInsets.all(16),
+                        padding: const EdgeInsets.all(ScribeSpacing.x4),
                         child: Text(
                           '无法载入${image.label}。请检查项目图像是否还在原位置。',
                           textAlign: TextAlign.center,
@@ -225,7 +226,10 @@ class _ReviewImageInspectorState extends State<_ReviewImageInspector> {
     final size = MediaQuery.sizeOf(context);
     final item = widget.item;
     return Dialog(
-      insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      insetPadding: const EdgeInsets.symmetric(
+        horizontal: ScribeSpacing.x3,
+        vertical: ScribeSpacing.x25,
+      ),
       child: SizedBox(
         width: math.min(1100.0, math.max(0.0, size.width - 24)),
         height: math.min(760.0, math.max(0.0, size.height - 20)),
@@ -247,7 +251,7 @@ class _ReviewImageInspectorState extends State<_ReviewImageInspector> {
           child: Focus(
             autofocus: true,
             child: Padding(
-              padding: const EdgeInsets.all(14),
+              padding: const EdgeInsets.all(ScribeSpacing.x35),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
@@ -274,7 +278,7 @@ class _ReviewImageInspectorState extends State<_ReviewImageInspector> {
                     _buildToolbar(),
                     if (item.coordinateFrame == 'unknown')
                       const Text('坐标帧未知：此处不叠加位置框，也不推断候选在原图的位置。'),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: ScribeSpacing.x15),
                     Expanded(
                       child: LayoutBuilder(
                         builder: (context, constraints) {

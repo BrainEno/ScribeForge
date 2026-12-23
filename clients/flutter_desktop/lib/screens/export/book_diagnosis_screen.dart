@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../services/book_diagnosis_service.dart';
 import '../../services/desktop_file_picker.dart';
+import '../../theme/scribe_theme.dart';
 
 /// Compare counts and reported source markers; never interprets them as proof.
 class BookDiagnosisScreen extends StatefulWidget {
@@ -78,13 +79,13 @@ class _BookDiagnosisScreenState extends State<BookDiagnosisScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('检查 EPUB 与原书页数')),
       body: ListView(
-        padding: const EdgeInsets.all(24),
+        padding: const EdgeInsets.all(ScribeSpacing.x6),
         children: <Widget>[
           const Text('检查使用当前项目及其原始文件，不运行 OCR，也不修改项目。'),
-          const SizedBox(height: 12),
+          const SizedBox(height: ScribeSpacing.x3),
           SelectableText('原文件：${widget.sourcePath}'),
           if (_epubPath != null) SelectableText('EPUB：$_epubPath'),
-          const SizedBox(height: 12),
+          const SizedBox(height: ScribeSpacing.x3),
           Align(
             alignment: Alignment.centerLeft,
             child: OutlinedButton.icon(
@@ -95,19 +96,19 @@ class _BookDiagnosisScreenState extends State<BookDiagnosisScreen> {
             ),
           ),
           if (_busy) ...[
-            const SizedBox(height: 12),
+            const SizedBox(height: ScribeSpacing.x3),
             const LinearProgressIndicator(),
             const Text('正在校验原文件并读取项目和 EPUB…'),
           ],
           if (_error != null) ...[
-            const SizedBox(height: 12),
+            const SizedBox(height: ScribeSpacing.x3),
             SelectableText(
               _error!,
               style: TextStyle(color: Theme.of(context).colorScheme.error),
             ),
           ],
           if (result != null) ...[
-            const SizedBox(height: 20),
+            const SizedBox(height: ScribeSpacing.x5),
             Text('原书物理页：${result.sourcePages}'),
             Text(
               '项目已导入：${result.importedPages} 页 · 未导入：${result.missingImported} 页',
@@ -133,7 +134,7 @@ class _BookDiagnosisScreenState extends State<BookDiagnosisScreen> {
               const Text('项目记录的原书总页数与本次源文件不一致；请保留证据并恢复备份。'),
             if (result.hasUnrecognizedDocuments)
               const Text('部分 EPUB 文档的页标格式未识别，不能把它当作缺页结论。'),
-            const SizedBox(height: 16),
+            const SizedBox(height: ScribeSpacing.x4),
             const Text(
               '阅读器屏幕页数会随字号和窗口变化，不等于 PDF 物理页数。页标数量不能证明文字识别完整或准确；此检查也不能证明 EPUB 属于当前项目。',
             ),

@@ -91,25 +91,29 @@ class WorkspaceShell extends StatelessWidget {
       body: Row(
         children: <Widget>[
           if (!compact)
-            NavigationRail(
-              minWidth: 80,
-              minExtendedWidth: 176,
-              extended: extended,
-              selectedIndex: selectedIndex,
-              onDestinationSelected: onSelect,
-              labelType: extended
-                  ? NavigationRailLabelType.none
-                  : NavigationRailLabelType.all,
-              useIndicator: true,
-              scrollable: true,
-              leading: extended ? const _NavigationHeading() : null,
-              destinations: <NavigationRailDestination>[
-                for (final destination in destinations)
-                  NavigationRailDestination(
-                    icon: Icon(destination.icon),
-                    label: Text(destination.label),
-                  ),
-              ],
+            Semantics(
+              container: true,
+              label: strings.semanticNavigationRail,
+              child: NavigationRail(
+                minWidth: 80,
+                minExtendedWidth: 176,
+                extended: extended,
+                selectedIndex: selectedIndex,
+                onDestinationSelected: onSelect,
+                labelType: extended
+                    ? NavigationRailLabelType.none
+                    : NavigationRailLabelType.all,
+                useIndicator: true,
+                scrollable: true,
+                leading: extended ? const _NavigationHeading() : null,
+                destinations: <NavigationRailDestination>[
+                  for (final destination in destinations)
+                    NavigationRailDestination(
+                      icon: Icon(destination.icon),
+                      label: Text(destination.label),
+                    ),
+                ],
+              ),
             )
           else
             const SizedBox.shrink(),
@@ -176,8 +180,16 @@ class _NavigationHeading extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(18, 19, 18, 10),
-    child: Text('数字化工作台', style: Theme.of(context).textTheme.bodySmall),
+    padding: const EdgeInsets.fromLTRB(
+      ScribeSpacing.x4,
+      ScribeSpacing.x5,
+      ScribeSpacing.x4,
+      ScribeSpacing.x25,
+    ),
+    child: Text(
+      DesktopStrings.of(context).workspaceSubtitle,
+      style: Theme.of(context).textTheme.bodySmall,
+    ),
   );
 }
 
@@ -199,13 +211,17 @@ class WorkspaceFileField extends StatelessWidget {
       if (constraints.maxWidth < 420) {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[field, const SizedBox(height: 8), action],
+          children: <Widget>[
+            field,
+            const SizedBox(height: ScribeSpacing.x2),
+            action,
+          ],
         );
       }
       return Row(
         children: <Widget>[
           Expanded(child: field),
-          const SizedBox(width: 10),
+          const SizedBox(width: ScribeSpacing.x25),
           action,
         ],
       );

@@ -76,9 +76,10 @@ extension _WorkspaceReview on _UnifiedWorkspaceState {
         final diagnostic = diagnostics.isEmpty
             ? output.toString()
             : diagnostics.toString();
+        final s = DesktopStrings.of(context);
         _updateWorkspace(
           () => _error = diagnostic.trim().isEmpty
-              ? '读取复核队列失败（退出码 $exitCode）。'
+              ? s.reviewQueueFailedCode(exitCode)
               : diagnostic.trim(),
         );
         return;
@@ -130,10 +131,17 @@ extension _WorkspaceReview on _UnifiedWorkspaceState {
                 delta: 0,
               );
         _error = null;
-        if (hadOldText) _notice = '核验版本已变化。旧草稿已单独保留，请重新核对。';
+        if (hadOldText) {
+          _notice = DesktopStrings.of(context).reviewVersionChangedNotice;
+        }
       });
     } catch (error) {
-      if (isCurrent()) _updateWorkspace(() => _error = '读取复核队列失败：$error');
+      if (isCurrent()) {
+        _updateWorkspace(
+          () =>
+              _error = DesktopStrings.of(context).reviewQueueFailedError(error),
+        );
+      }
     } finally {
       if (isCurrent()) _updateWorkspace(() => _reviewLoading = false);
     }
@@ -177,6 +185,7 @@ extension _WorkspaceReview on _UnifiedWorkspaceState {
       );
       if (!mounted || storePath != _projectStorePath) return;
       if (exitCode == 0) {
+        final s = DesktopStrings.of(context);
         _updateWorkspace(() {
           _reviewQueue.removeWhere((row) => reviewItemKey(row) == key);
           _selectedReviewIndex = ReviewQueueNavigation.move(
@@ -186,20 +195,28 @@ extension _WorkspaceReview on _UnifiedWorkspaceState {
           );
           final detached = _reviewControllers.remove(_draftKey(item));
           if (detached != null) _disposeDraftsAfterFrame([detached]);
-          _notice =
-              '已记录第 ${item.pageIndex + 1} 页第 ${item.pairIndex + 1} 组的人工决策';
+          _notice = s.reviewDecisionRecordedNotice(
+            item.pageIndex + 1,
+            item.pairIndex + 1,
+          );
           _error = null;
         });
         await _refreshStatus(waitForInFlight: true);
         _focusReviewDecisionInputAfterFrame();
       } else {
+        final s = DesktopStrings.of(context);
         _updateWorkspace(
-          () => _error = '未记录人工决策。请复制必要的草稿内容，再刷新队列。${buffer.toString().trim()}',
+          () => _error = s.reviewDecisionNotRecordedError(
+            buffer.toString().trim(),
+          ),
         );
       }
     } catch (exc) {
       if (!mounted || storePath != _projectStorePath) return;
-      _updateWorkspace(() => _error = '记录决策失败：$exc');
+      _updateWorkspace(
+        () =>
+            _error = DesktopStrings.of(context).reviewDecisionFailedError(exc),
+      );
     } finally {
       if (mounted) _updateWorkspace(() => _busy = false);
     }

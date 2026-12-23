@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../l10n/desktop_strings.dart';
 import '../../models/superseded_review_drafts.dart';
+import '../../theme/scribe_theme.dart';
+import '../../widgets/responsive_dialog_body.dart';
 
 class SupersededDraftsDialog extends StatefulWidget {
   const SupersededDraftsDialog({super.key, required this.archive});
@@ -16,60 +19,67 @@ class _SupersededDraftsDialogState extends State<SupersededDraftsDialog> {
   String? _message;
 
   Future<void> _copy(SupersededReviewDraft draft) async {
-    var message = '已复制旧稿。请对照当前证据重新核对。';
+    final s = DesktopStrings.of(context);
+    var message = s.supersededDraftCopiedMessage;
     try {
       await Clipboard.setData(ClipboardData(text: draft.text));
     } on PlatformException {
-      message = '剪贴板不可用，可以手动选中文字。';
+      message = s.supersededDraftClipboardUnavailable;
     }
     if (mounted) setState(() => _message = message);
   }
 
   @override
   Widget build(BuildContext context) {
+    final s = DesktopStrings.of(context);
     final drafts = widget.archive.newestFirst;
     return AlertDialog(
       scrollable: true,
-      title: const Text('旧版本复核草稿'),
-      content: SizedBox(
-        width: 600,
+      title: Text(s.supersededDraftsTitle),
+      content: ResponsiveDialogBody(
+        maxWidth: 600,
+        scrollable: false,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            const Text('这些文字基于不同的核验证据，未写入决策。只能查看或复制，不会自动填入新证据。'),
-            const Text('仅保存在当前会话，最多保留最近 30 条。切换项目或退出会清除。'),
+            Text(s.supersededDraftsIntro),
+            Text(s.supersededDraftsRetention),
             if (_message case final message?)
               Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
+                padding: const EdgeInsets.symmetric(vertical: ScribeSpacing.x2),
                 child: Text(message),
               ),
-            if (drafts.isEmpty) const Text('没有保留的旧草稿。'),
+            if (drafts.isEmpty) Text(s.supersededDraftsEmpty),
             for (final draft in drafts)
               Card(
                 child: Padding(
-                  padding: const EdgeInsets.all(12),
+                  padding: const EdgeInsets.all(ScribeSpacing.x3),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
                       Text(draft.location),
-                      Text('原证据版本：${draft.token ?? '未提供'}'),
+                      Text(
+                        s.supersededDraftTokenLabel(
+                          draft.token ?? s.commonNotProvided,
+                        ),
+                      ),
                       const Divider(),
                       SelectableText(draft.text),
                       Wrap(
-                        spacing: 8,
+                        spacing: ScribeSpacing.x2,
                         children: <Widget>[
                           TextButton.icon(
                             onPressed: () => _copy(draft),
                             icon: const Icon(Icons.copy),
-                            label: const Text('复制旧稿'),
+                            label: Text(s.supersededDraftCopyButton),
                           ),
                           TextButton(
                             onPressed: () => setState(() {
                               widget.archive.remove(draft);
-                              _message = '已移除此旧稿。';
+                              _message = s.supersededDraftRemovedMessage;
                             }),
-                            child: const Text('移除此旧稿'),
+                            child: Text(s.supersededDraftRemoveButton),
                           ),
                         ],
                       ),
@@ -83,7 +93,7 @@ class _SupersededDraftsDialogState extends State<SupersededDraftsDialog> {
       actions: <Widget>[
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('关闭'),
+          child: Text(s.commonClose),
         ),
       ],
     );

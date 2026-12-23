@@ -183,12 +183,12 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
               key: const ValueKey('environment-headline'),
               style: Theme.of(context).textTheme.titleMedium,
             ),
-            const SizedBox(height: 6),
+            const SizedBox(height: ScribeSpacing.x15),
             Text(_environmentExplanation),
             const SizedBox(height: ScribeSpacing.x1),
             Text(_healthSummary, key: const ValueKey('home-health-summary')),
             if (_runtimeStatusError != null) ...[
-              const SizedBox(height: 6),
+              const SizedBox(height: ScribeSpacing.x15),
               SelectableText(_runtimeStatusError!),
             ],
             const SizedBox(height: ScribeSpacing.x2),
@@ -345,7 +345,7 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
             if (_runtimeStatusError != null)
               SelectableText(_runtimeStatusError!),
             Text('核心来源：$coreLabel'),
-            const SizedBox(height: 6),
+            const SizedBox(height: ScribeSpacing.x15),
             Text(
               _backendConnected
                   ? '点击初始化后，会自动准备 uv、私有 Python 3.12、MinerU、PaddleOCR 和模型。不会修改系统 Python；首次安装需要网络与额外磁盘空间。'
@@ -353,7 +353,7 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
               style: Theme.of(context).textTheme.bodySmall,
             ),
             if (_diskBudgetLine() != null) ...<Widget>[
-              const SizedBox(height: 6),
+              const SizedBox(height: ScribeSpacing.x15),
               Text(
                 _diskBudgetLine()!,
                 key: const ValueKey('disk-budget-line'),
@@ -370,7 +370,10 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
               Text(
                 _diskAdvice,
                 key: const ValueKey('disk-insufficient-advice'),
-                style: TextStyle(color: ScribePalette.amber, fontSize: 12),
+                style: TextStyle(
+                  color: ScribePalette.amber,
+                  fontSize: ScribeType.caption,
+                ),
               ),
             ],
             if (_runtimeStatus?.models?.allCoreModelsPresent == true &&
@@ -918,20 +921,26 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
               '无需手动执行命令行：直接点击'
               '“自动创建后端环境”，客户端会检测 Python 和源码目录，安装后端并接着配置 OCR。'
               '完整桌面安装包自带后端，无需此步骤。',
-              style: TextStyle(color: ScribePalette.mutedInk, fontSize: 12),
+              style: TextStyle(
+                color: ScribePalette.mutedInk,
+                fontSize: ScribeType.caption,
+              ),
             ),
             const SizedBox(height: ScribeSpacing.x2),
             Text(
               'Python 解释器：${_backendPython.isEmpty ? '未设置（将自动检测系统 Python）' : _backendPython}',
-              style: const TextStyle(fontSize: 12),
+              style: const TextStyle(fontSize: ScribeType.caption),
             ),
             Text(
               '源码目录：${_backendSourcePath.isEmpty ? '未设置（将自动向上检测）' : _backendSourcePath}',
-              style: const TextStyle(fontSize: 12),
+              style: const TextStyle(fontSize: ScribeType.caption),
             ),
             Text(
               '虚拟环境目录：$_backendVenvDirectory',
-              style: TextStyle(color: ScribePalette.mutedInk, fontSize: 12),
+              style: TextStyle(
+                color: ScribePalette.mutedInk,
+                fontSize: ScribeType.caption,
+              ),
             ),
             const SizedBox(height: ScribeSpacing.x3),
             Wrap(

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../../services/figure_confirmation_service.dart';
 import '../../services/layout_preview_service.dart';
 import '../../theme/scribe_theme.dart';
+import '../../widgets/responsive_dialog_body.dart';
 
 /// Inspection plus the separate human confirmation step for an inline figure.
 class LayoutPreviewDialog extends StatefulWidget {
@@ -125,8 +126,9 @@ class _LayoutPreviewDialogState extends State<LayoutPreviewDialog> {
     canPop: !_loading && !_confirming,
     child: AlertDialog(
       title: const Text('检查区域并确认为插图'),
-      content: SizedBox(
-        width: 640,
+      content: ResponsiveDialogBody(
+        maxWidth: 640,
+        scrollable: false,
         child: SingleChildScrollView(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -135,36 +137,36 @@ class _LayoutPreviewDialogState extends State<LayoutPreviewDialog> {
               Text(
                 '物理第 ${widget.page + 1} 页 · OCR #${widget.run} · 区域 ${widget.block}（${widget.blockType}）',
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: ScribeSpacing.x2),
               const Text(
                 '模型可能漏图、裁掉内容或包含正文。请对照原页。生成预览本身不是人工确认；只有下方“确认为插图”才会把裁切按阅读顺序嵌入 EPUB。',
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: ScribeSpacing.x2),
               const Text(
                 '开始后将在系统临时目录生成包含原书内容的 PNG，读取后尝试删除；异常退出可能留下文件。不要在不可信的共享设备上操作。',
               ),
               if (_loading || _confirming) ...[
-                const SizedBox(height: 12),
+                const SizedBox(height: ScribeSpacing.x3),
                 const LinearProgressIndicator(),
               ],
               if (_error case final error?) ...[
-                const SizedBox(height: 12),
+                const SizedBox(height: ScribeSpacing.x3),
                 SelectableText(
                   error,
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
               ],
               if (_preview case final result?) ...[
-                const SizedBox(height: 12),
+                const SizedBox(height: ScribeSpacing.x3),
                 Text(
                   '未经确认 · 最新核验 #${result.verificationId} · ${result.engine}',
                 ),
                 Text(
                   '原页 ${result.frameSize[0]} × ${result.frameSize[1]}，像素范围 [${result.pixelBox.join(', ')}]（右、下边界不含）',
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: ScribeSpacing.x2),
                 const Text('原页概览和模型框（红色）只用于对照，缩略图不代表原始分辨率。可缩放查看。'),
-                const SizedBox(height: 8),
+                const SizedBox(height: ScribeSpacing.x2),
                 LayoutBuilder(
                   builder: (context, constraints) {
                     final overview = _ImagePane(
@@ -187,26 +189,26 @@ class _LayoutPreviewDialogState extends State<LayoutPreviewDialog> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Expanded(child: overview),
-                        const SizedBox(width: 12),
+                        const SizedBox(width: ScribeSpacing.x3),
                         Expanded(child: crop),
                       ],
                     );
                   },
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: ScribeSpacing.x2),
                 SelectableText(
                   '原页 SHA-256：${result.sourceSha256}\n区域 SHA-256：${result.previewSha256}\n概览 SHA-256：${result.contextSha256}',
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: ScribeSpacing.x4),
                 Text(
                   '确认为 EPUB 插图',
                   style: Theme.of(context).textTheme.titleSmall,
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: ScribeSpacing.x1),
                 const Text(
                   '仅在裁切内容正确、位置合适时确认。确认会把这份裁切字节按阅读顺序嵌入 EPUB；不会修改 OCR 或决策。',
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: ScribeSpacing.x2),
                 TextField(
                   key: const ValueKey('confirm-anchor-pair'),
                   controller: _anchorController,
@@ -219,7 +221,7 @@ class _LayoutPreviewDialogState extends State<LayoutPreviewDialog> {
                     border: const OutlineInputBorder(),
                   ),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: ScribeSpacing.x2),
                 TextField(
                   key: const ValueKey('confirm-caption'),
                   controller: _captionController,
@@ -230,7 +232,7 @@ class _LayoutPreviewDialogState extends State<LayoutPreviewDialog> {
                     border: OutlineInputBorder(),
                   ),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: ScribeSpacing.x2),
                 TextField(
                   key: const ValueKey('confirm-reason'),
                   controller: _reasonController,
@@ -245,7 +247,7 @@ class _LayoutPreviewDialogState extends State<LayoutPreviewDialog> {
                   ),
                 ),
                 if (_receipt case final receipt?) ...[
-                  const SizedBox(height: 12),
+                  const SizedBox(height: ScribeSpacing.x3),
                   SelectableText(
                     receipt,
                     style: TextStyle(
@@ -302,7 +304,7 @@ class _ImagePane extends StatelessWidget {
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
       Text(title, style: Theme.of(context).textTheme.titleSmall),
-      const SizedBox(height: 4),
+      const SizedBox(height: ScribeSpacing.x1),
       SizedBox(
         height: 280,
         child: InteractiveViewer(

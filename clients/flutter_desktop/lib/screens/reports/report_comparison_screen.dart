@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../../models/report_comparison.dart';
 import '../../services/desktop_file_picker.dart';
 import '../../services/report_comparison_service.dart';
+import '../../theme/scribe_theme.dart';
 
 const _filters = <String, String>{
   'changed': '有变化',
@@ -265,7 +266,10 @@ class _ReportComparisonScreenState extends State<ReportComparisonScreen> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              padding: const EdgeInsets.symmetric(
+                horizontal: ScribeSpacing.x4,
+                vertical: ScribeSpacing.x2,
+              ),
               child: Wrap(
                 spacing: 8,
                 runSpacing: 6,
@@ -292,7 +296,9 @@ class _ReportComparisonScreenState extends State<ReportComparisonScreen> {
             if (_busy) const LinearProgressIndicator(),
             if (_error != null)
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: ScribeSpacing.x4,
+                ),
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxHeight: 88),
                   child: SingleChildScrollView(
@@ -309,7 +315,7 @@ class _ReportComparisonScreenState extends State<ReportComparisonScreen> {
               child: result == null
                   ? const Center(
                       child: Padding(
-                        padding: EdgeInsets.all(20),
+                        padding: EdgeInsets.all(ScribeSpacing.x5),
                         child: Text('从“处理报告”导出两份 JSON 后，在这里查看变化。对比不会修改报告或项目。'),
                       ),
                     )
@@ -347,13 +353,13 @@ class _ReportComparisonScreenState extends State<ReportComparisonScreen> {
   }
 
   Widget _overview(ReportComparison result) => ListView(
-    padding: const EdgeInsets.all(16),
+    padding: const EdgeInsets.all(ScribeSpacing.x4),
     children: [
       const Text(
         '变化量 = 新版 − 基准。相同标题和项目编号不证明来源相同。'
         '耗时是最近一次尝试的累计值，不是整书实际耗时。',
       ),
-      const SizedBox(height: 10),
+      const SizedBox(height: ScribeSpacing.x25),
       _ReportIdentityCard(label: '基准', identity: result.baseline),
       _ReportIdentityCard(label: '新版', identity: result.candidate),
       if (result.baseline.digest == result.candidate.digest)
@@ -390,14 +396,14 @@ class _ReportComparisonScreenState extends State<ReportComparisonScreen> {
     if (!result.pageComparison) {
       return const Center(
         child: Padding(
-          padding: EdgeInsets.all(16),
+          padding: EdgeInsets.all(ScribeSpacing.x4),
           child: Text('页码对比未启用。请先在概览核对两份报告，再决定是否按页码比较。'),
         ),
       );
     }
     return ListView.builder(
       controller: _pageScroll,
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(ScribeSpacing.x4),
       itemCount: result.pages.length + 2,
       itemBuilder: (context, index) {
         if (index == 0) {
@@ -423,7 +429,7 @@ class _ReportComparisonScreenState extends State<ReportComparisonScreen> {
               ),
               if (result.matched == 0)
                 const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 20),
+                  padding: EdgeInsets.symmetric(vertical: ScribeSpacing.x5),
                   child: Text('没有符合此筛选的页面。'),
                 ),
             ],
@@ -494,7 +500,7 @@ class _ReportComparisonScreenState extends State<ReportComparisonScreen> {
   }
 
   Widget _stages(ReportComparison result) => ListView.builder(
-    padding: const EdgeInsets.all(16),
+    padding: const EdgeInsets.all(ScribeSpacing.x4),
     itemCount: result.stages.length + 1,
     itemBuilder: (context, index) {
       if (index == 0) {
@@ -509,7 +515,12 @@ class _ReportComparisonScreenState extends State<ReportComparisonScreen> {
           subtitle: Text(
             '耗时差：${_number(stage.seconds.change, seconds: true, change: true)}',
           ),
-          childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+          childrenPadding: const EdgeInsets.fromLTRB(
+            ScribeSpacing.x3,
+            0,
+            ScribeSpacing.x3,
+            ScribeSpacing.x3,
+          ),
           children: [
             _DeltaRow(label: '累计计时', delta: stage.seconds, seconds: true),
             _DeltaGroup(values: stage.counts),
@@ -528,7 +539,7 @@ class _ReportComparisonScreenState extends State<ReportComparisonScreen> {
         return comparison != 0 ? comparison : a.key.compareTo(b.key);
       });
     return ListView.builder(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(ScribeSpacing.x4),
       itemCount: entries.length + 1,
       itemBuilder: (context, index) => index == 0
           ? entries.isEmpty
@@ -551,7 +562,7 @@ class _ReportIdentityCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Card(
     child: Padding(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(ScribeSpacing.x3),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -583,7 +594,12 @@ class _PageCard extends StatelessWidget {
         '耗时差 ${_number(page.seconds.change, seconds: true, change: true)} · '
         '待复核差 ${_number(page.counts['open_pairs']?.change, change: true)}',
       ),
-      childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+      childrenPadding: const EdgeInsets.fromLTRB(
+        ScribeSpacing.x3,
+        0,
+        ScribeSpacing.x3,
+        ScribeSpacing.x3,
+      ),
       expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (page.coverageChanged) const Text('页缺失或计时阶段不同，不计算本页累计耗时差。'),
@@ -619,7 +635,7 @@ class _DeltaLegend extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => const Padding(
-    padding: EdgeInsets.symmetric(vertical: 8),
+    padding: EdgeInsets.symmetric(vertical: ScribeSpacing.x2),
     child: Text('基准 → 新版（变化量）；“—”表示未记录或不可比较。'),
   );
 }
@@ -651,7 +667,7 @@ class _DeltaRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 4),
+    padding: const EdgeInsets.symmetric(vertical: ScribeSpacing.x1),
     child: Wrap(
       spacing: 12,
       runSpacing: 2,

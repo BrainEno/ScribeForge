@@ -461,7 +461,7 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
               ),
           ],
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: ScribeSpacing.x5),
         if (_statusLoading && _projectStatus == null)
           const LinearProgressIndicator()
         else ...[
@@ -710,7 +710,7 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
     final status = _projectStatus!;
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(ScribeSpacing.x4),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
@@ -720,7 +720,7 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
                   child: Text(
                     status.title,
                     style: const TextStyle(
-                      fontSize: 16,
+                      fontSize: ScribeType.subhead,
                       fontWeight: FontWeight.w600,
                     ),
                   ),
@@ -733,54 +733,66 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
                   ),
               ],
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: ScribeSpacing.x1),
             Text(
               status.sourceUri,
-              style: TextStyle(color: ScribePalette.neutralInk, fontSize: 12),
+              style: TextStyle(
+                color: ScribePalette.neutralInk,
+                fontSize: ScribeType.caption,
+              ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: ScribeSpacing.x3),
             LinearProgressIndicator(value: status.ocrProgress),
-            const SizedBox(height: 6),
+            const SizedBox(height: ScribeSpacing.x15),
             Text(
               '${status.pagesWithBothOcrSuccess} / ${status.pagesTotal} 已导入页完成双引擎 OCR',
-              style: const TextStyle(fontSize: 12),
+              style: const TextStyle(fontSize: ScribeType.caption),
             ),
             if (status.sourcePagesTotal != null) ...[
-              const SizedBox(height: 6),
+              const SizedBox(height: ScribeSpacing.x15),
               Text(
                 '原书 ${status.sourcePagesTotal} 页 · 已导入 ${status.pagesTotal} 页',
-                style: const TextStyle(fontSize: 12),
+                style: const TextStyle(fontSize: ScribeType.caption),
               ),
             ],
             if (status.importState == 'succeeded' &&
                 status.sourcePagesTotal != null &&
                 status.pagesTotal != status.sourcePagesTotal) ...[
-              const SizedBox(height: 6),
+              const SizedBox(height: ScribeSpacing.x15),
               Text(
                 '项目页数与原书不一致；请恢复备份或重新导入，暂不能导出全书。',
-                style: TextStyle(color: ScribePalette.amber, fontSize: 12),
+                style: TextStyle(
+                  color: ScribePalette.amber,
+                  fontSize: ScribeType.caption,
+                ),
               ),
             ],
             if (status.importState == 'succeeded' &&
                 status.sourcePagesTotal == null) ...[
-              const SizedBox(height: 6),
+              const SizedBox(height: ScribeSpacing.x15),
               Text(
                 '原书总页数未知；请用原文件继续处理以核实页数。',
-                style: TextStyle(color: ScribePalette.amber, fontSize: 12),
+                style: TextStyle(
+                  color: ScribePalette.amber,
+                  fontSize: ScribeType.caption,
+                ),
               ),
             ],
             if (status.importState != 'succeeded') ...[
-              const SizedBox(height: 6),
+              const SizedBox(height: ScribeSpacing.x15),
               Text(
                 status.importState == null
                     ? (status.sourcePagesTotal == null
                           ? '原书总页数未知；已导入页数不能证明全书已导入。'
                           : '导入任务记录缺失；请恢复备份或重新导入原书。')
                     : '源文件导入尚未完成（${status.importState}）；请继续处理，暂不能导出全书。',
-                style: TextStyle(color: ScribePalette.amber, fontSize: 12),
+                style: TextStyle(
+                  color: ScribePalette.amber,
+                  fontSize: ScribeType.caption,
+                ),
               ),
             ],
-            const SizedBox(height: 8),
+            const SizedBox(height: ScribeSpacing.x2),
             Wrap(
               spacing: ScribeSpacing.x2,
               runSpacing: ScribeSpacing.x2,
@@ -792,7 +804,7 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
               ],
             ),
             if (status.currentJob != null) ...[
-              const SizedBox(height: 6),
+              const SizedBox(height: ScribeSpacing.x15),
               Text(
                 '当前页面任务：${_stageLabel(status.currentJob!.stage)}'
                 '${status.currentJob!.pageIndex == null ? '' : ' · 第 ${status.currentJob!.pageIndex! + 1} 页'}',
@@ -802,17 +814,20 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
                 ),
               ),
             ],
-            const SizedBox(height: 8),
+            const SizedBox(height: ScribeSpacing.x2),
             Text(
               '复核队列：${status.reviewQueued} 项待处理',
-              style: const TextStyle(fontSize: 12),
+              style: const TextStyle(fontSize: ScribeType.caption),
             ),
             if (!_projectSourceMatches &&
                 _projectSourceMismatchMessage != null) ...[
-              const SizedBox(height: 8),
+              const SizedBox(height: ScribeSpacing.x2),
               Text(
                 _projectSourceMismatchMessage!,
-                style: TextStyle(color: ScribePalette.amber, fontSize: 12),
+                style: TextStyle(
+                  color: ScribePalette.amber,
+                  fontSize: ScribeType.caption,
+                ),
               ),
               TextButton.icon(
                 onPressed: _busy ? null : _relinkSource,
@@ -829,17 +844,23 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
             if (status.failedJobs > status.failedJobDetails.length)
               Text('当前状态仅显示前 ${status.failedJobDetails.length} 条失败；历史可分页查看。'),
             if (status.failedJobDetails.isNotEmpty) ...[
-              const SizedBox(height: 8),
+              const SizedBox(height: ScribeSpacing.x2),
               const Text(
                 '失败任务：',
-                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
+                style: TextStyle(
+                  fontWeight: FontWeight.w600,
+                  fontSize: ScribeType.caption,
+                ),
               ),
               ...status.failedJobDetails.map(
                 (failed) => Padding(
-                  padding: const EdgeInsets.only(top: 2),
+                  padding: const EdgeInsets.only(top: ScribeSpacing.x05),
                   child: Text(
                     failed.description,
-                    style: TextStyle(color: ScribePalette.amber, fontSize: 11),
+                    style: TextStyle(
+                      color: ScribePalette.amber,
+                      fontSize: ScribeType.micro,
+                    ),
                   ),
                 ),
               ),

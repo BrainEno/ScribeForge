@@ -43,17 +43,25 @@ abstract final class ScribePalette {
 /// Type sizes that recur outside `Theme.textTheme` (badges, dense captions).
 /// Named so a reader can tell "small on purpose" from a stray number.
 abstract final class ScribeType {
+  static const double micro = 11;
   static const double caption = 12;
   static const double label = 13;
   static const double body = 14;
+  static const double subhead = 16;
   static const double sectionTitle = 17;
+  static const double headline = 18;
+  static const double title = 20;
 }
 
 /// Four-point spacing rhythm for workspace layout and shared components.
 abstract final class ScribeSpacing {
+  static const double x05 = 2;
   static const double x1 = 4;
+  static const double x15 = 6;
   static const double x2 = 8;
+  static const double x25 = 10;
   static const double x3 = 12;
+  static const double x35 = 14;
   static const double x4 = 16;
   static const double x5 = 20;
   static const double x6 = 24;
@@ -63,9 +71,20 @@ abstract final class ScribeSpacing {
 
 /// Semantic corner radii used by controls, cards, and grouped panels.
 abstract final class ScribeRadii {
+  static const double chip = 6;
   static const double control = 8;
   static const double card = 12;
   static const double panel = 16;
+}
+
+/// Responsive layout breakpoints and dialog sizing contracts (issue #223).
+abstract final class ScribeBreakpoints {
+  static const double minWindowWidth = 800;
+  static const double minWindowHeight = 600;
+  static const double compactNavWidth = 960;
+  static const double narrowDialogMaxWidth = 560;
+  static const double wideDialogMaxWidth = 760;
+  static const double dialogMaxHeightRatio = 0.85;
 }
 
 /// Material 3 theme shared by all desktop screens and dialogs.

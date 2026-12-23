@@ -8,6 +8,7 @@ import '../models/runtime_status.dart';
 import '../models/setup_journey.dart';
 import '../theme/scribe_theme.dart';
 import '../widgets/workspace_components.dart';
+import '../widgets/responsive_dialog_body.dart';
 
 typedef RuntimeSetupRunner = Future<int> Function({
   required String? backend,
@@ -433,7 +434,7 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
           const SizedBox(height: ScribeSpacing.x1),
           Text(_diskBudgetSummary()),
           for (final entry in disk.backends.entries) ...<Widget>[
-            const SizedBox(height: 2),
+            const SizedBox(height: ScribeSpacing.x05),
             Text(
               '${_backendLabel(entry.key)}：下载 ${formatBytes(entry.value.downloadBytes)}'
               ' / 安装后占用 ${formatBytes(entry.value.installBytes)}'
@@ -847,8 +848,9 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
           const Expanded(child: Text('首次 OCR 运行时配置')),
         ],
       ),
-      content: SizedBox(
-        width: 680,
+      content: ResponsiveDialogBody(
+        maxWidth: 680,
+        scrollable: false,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxHeight: 600),
           child: SingleChildScrollView(
@@ -897,7 +899,7 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
                     child: SelectableText(
                       _diagnostic!,
                       key: const ValueKey('setup-diagnostic'),
-                      style: const TextStyle(fontSize: 12),
+                      style: const TextStyle(fontSize: ScribeType.caption),
                     ),
                   ),
                 ],
@@ -1000,7 +1002,7 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
           const SizedBox(height: ScribeSpacing.x1),
           for (final activity in _activity.reversed.take(8))
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: 2),
+              padding: const EdgeInsets.symmetric(vertical: ScribeSpacing.x05),
               child: Text(activity, style: theme.textTheme.bodySmall),
             ),
         ],
@@ -1117,7 +1119,7 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
             ),
           ],
           if (snapshot?.estimates != null) ...<Widget>[
-            const SizedBox(height: 2),
+            const SizedBox(height: ScribeSpacing.x05),
             Text(
               '预估：下载 ${formatBytes(snapshot!.estimates!.downloadBytes)}'
               ' / 占用 ${formatBytes(snapshot.estimates!.totalBytes)}'
@@ -1134,7 +1136,7 @@ class _RuntimeSetupDialogState extends State<RuntimeSetupDialog> {
             if (progress.totalSteps > 0) ...<Widget>[
               const SizedBox(height: ScribeSpacing.x1),
               LinearProgressIndicator(value: progress.fractionComplete),
-              const SizedBox(height: 3),
+              const SizedBox(height: ScribeSpacing.x1),
               Text(
                 '已完成 ${progress.completedSteps} / ${progress.totalSteps} 步'
                 '${_byteProgressText(progress)}',

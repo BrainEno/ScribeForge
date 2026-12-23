@@ -219,7 +219,7 @@ class _TextlessConfirmationScreenState
           ),
         ),
       ),
-      const SizedBox(height: 8),
+      const SizedBox(height: ScribeSpacing.x2),
       SelectableText('已核对页图 SHA-256：${preview.digest}'),
     ],
   );
@@ -252,7 +252,7 @@ class _TextlessConfirmationScreenState
               : (kind) => setState(() => _kind = kind),
         ),
         if (_kind case final kind?) Text(kind.description),
-        const SizedBox(height: 10),
+        const SizedBox(height: ScribeSpacing.x25),
         TextFormField(
           key: const ValueKey('textless-confirmation-reason'),
           controller: _reason,
@@ -265,7 +265,7 @@ class _TextlessConfirmationScreenState
             hintText: '描述你在原页看到的内容',
           ),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: ScribeSpacing.x3),
         Align(
           alignment: Alignment.centerLeft,
           child: FilledButton.icon(
@@ -282,13 +282,13 @@ class _TextlessConfirmationScreenState
   Widget _history(TextlessPreview preview) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: <Widget>[
-      const SizedBox(height: 12),
+      const SizedBox(height: ScribeSpacing.x3),
       Text('此页确认历史', style: Theme.of(context).textTheme.titleMedium),
       if (preview.history.isEmpty) const Text('尚未保存过此页的无文字确认。'),
       for (final entry in preview.history)
         Card(
           child: Padding(
-            padding: const EdgeInsets.all(12),
+            padding: const EdgeInsets.all(ScribeSpacing.x3),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
@@ -327,7 +327,7 @@ class _TextlessConfirmationScreenState
           ],
         ),
         body: ListView(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(ScribeSpacing.x4),
           children: <Widget>[
             if (_loading || _saving) const LinearProgressIndicator(),
             if (_readError case final error?)

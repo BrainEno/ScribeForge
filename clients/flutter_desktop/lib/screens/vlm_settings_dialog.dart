@@ -4,11 +4,13 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../l10n/desktop_strings.dart';
 import '../services/cli_executor.dart';
 import '../services/cli_runner.dart';
 import '../services/desktop_file_picker.dart';
 import '../services/settings_store.dart';
 import '../theme/scribe_theme.dart';
+import '../widgets/responsive_dialog_body.dart';
 
 /// A tiny built-in sample crop (1×1 PNG) so users can run the connectivity
 /// probe without hunting for a local image file first (issue #217).
@@ -97,10 +99,10 @@ class _VlmSettingsDialogState extends State<VlmSettingsDialog> {
     super.dispose();
   }
 
-  DesktopVlmSettings _settingsFromFields() {
+  DesktopVlmSettings _settingsFromFields(DesktopStrings s) {
     final timeout = double.tryParse(_timeoutController.text.trim());
     if (timeout == null || !timeout.isFinite || timeout <= 0) {
-      throw const FormatException('超时时间必须是大于 0 的数字。');
+      throw FormatException(s.vlmTimeoutPositiveError);
     }
     return DesktopVlmSettings(
       enabled: _enabled,
@@ -114,11 +116,12 @@ class _VlmSettingsDialogState extends State<VlmSettingsDialog> {
 
   Future<void> _testEndpoint() async {
     if (!_formKey.currentState!.validate()) return;
+    final s = DesktopStrings.of(context);
     DesktopVlmSettings settings;
     try {
-      settings = _settingsFromFields();
+      settings = _settingsFromFields(s);
       if (!settings.isConfigured) {
-        throw const FormatException('请输入接口地址和模型名称后再测试。');
+        throw FormatException(s.vlmMissingEndpointOrModelError);
       }
     } on FormatException catch (error) {
       setState(() => _testOutput = error.message);
@@ -127,7 +130,7 @@ class _VlmSettingsDialogState extends State<VlmSettingsDialog> {
 
     final imagePath = _testImagePathController.text.trim();
     if (imagePath.isEmpty) {
-      setState(() => _testOutput = '请先选择测试图片（可使用内置示例裁切图）。');
+      setState(() => _testOutput = s.vlmMissingTestImageError);
       return;
     }
 
@@ -136,18 +139,18 @@ class _VlmSettingsDialogState extends State<VlmSettingsDialog> {
     final host = Uri.tryParse(settings.endpoint.trim())?.host ?? '';
     if (_isRemoteHost(host) && !_confirmRemoteSend) {
       setState(() {
-        _testOutput =
-            '本次测试会把图片发送到远程端点 $host。'
-            '请先勾选“我确认发送到远程端点”，或改用本机地址。';
+        _testOutput = s.vlmConfirmRemoteRequired(host);
       });
       return;
     }
 
     setState(() {
       _testing = true;
-      _testOutput =
-          '正在测试：图片 $imagePath → ${settings.endpoint.trim()} '
-          '(模型 ${settings.model})…';
+      _testOutput = s.vlmTestingStatus(
+        imagePath,
+        settings.endpoint.trim(),
+        settings.model,
+      );
     });
     final output = StringBuffer();
     void append(String chunk) {
@@ -165,16 +168,16 @@ class _VlmSettingsDialogState extends State<VlmSettingsDialog> {
         onOutput: append,
         onError: append,
       );
-      append('\n\n退出码：$exitCode');
+      append(s.vlmExitCodeLine(exitCode));
       if (exitCode == 0) {
-        append('\n预检成功。本次输出不会保存为裁决结果。');
+        append(s.vlmProbeSuccessLine);
       } else if (exitCode == 1) {
-        append('\n模型返回不确定或为空；请检查示例裁切图与提示词。');
+        append(s.vlmProbeUncertainLine);
       } else {
-        append('\n预检失败。请检查接口地址、模型、环境变量令牌与网络设置。');
+        append(s.vlmProbeFailureLine);
       }
     } on Object catch (error) {
-      append('\n无法启动 VLM 预检：$error');
+      append(s.vlmProbeLaunchError(error));
     } finally {
       if (mounted) setState(() => _testing = false);
     }
@@ -204,21 +207,10 @@ class _VlmSettingsDialogState extends State<VlmSettingsDialog> {
     return value != null && value.isNotEmpty;
   }
 
-  String _apiKeyGuidance(String name) {
-    if (widget.operatingSystem == 'windows') {
-      return '未检测到环境变量 $name。可在 PowerShell 中运行 '
-              'setx $name "你的密钥"（永久生效），或在当前窗口用 '
-              r'$env:' +
-          '$name="你的密钥"' +
-          '；设置后需要重启本应用才能生效。';
-    }
-    return '未检测到环境变量 $name。可在终端运行 export $name="你的密钥" '
-        '（或写入 ~/.zshrc / ~/.bashrc 永久生效）；设置后需要重启本应用。';
-  }
-
   Future<void> _pickTestImage() async {
+    final s = DesktopStrings.of(context);
     final path = await widget.filePicker.pickFile(
-      dialogTitle: '选择测试图片',
+      dialogTitle: s.vlmPickTestImageTitle,
       allowedExtensions: const <String>['png', 'jpg', 'jpeg', 'webp', 'bmp'],
     );
     if (!mounted || path == null || path.trim().isEmpty) return;
@@ -234,18 +226,19 @@ class _VlmSettingsDialogState extends State<VlmSettingsDialog> {
       setState(() => _testImagePathController.text = file.path);
     } on Object catch (error) {
       if (!mounted) return;
-      setState(() => _testOutput = '无法生成内置示例图：$error');
+      final s = DesktopStrings.of(context);
+      setState(() => _testOutput = s.vlmSampleCreationError(error));
     }
   }
 
-  Widget _buildApiKeyStatus() {
+  Widget _buildApiKeyStatus(DesktopStrings s) {
     final present = _apiKeyEnvPresent;
     if (present == null) {
-      return const Padding(
-        padding: EdgeInsets.only(bottom: 8),
+      return Padding(
+        padding: const EdgeInsets.only(bottom: ScribeSpacing.x2),
         child: Text(
-          '未设置变量名；如果服务需要密钥，请填写环境变量名（例如 SCRIBE_VLM_TOKEN）。',
-          style: TextStyle(
+          s.vlmApiKeyUnsetHint,
+          style: const TextStyle(
             fontSize: ScribeType.caption,
             color: ScribePalette.neutralInk,
           ),
@@ -255,15 +248,19 @@ class _VlmSettingsDialogState extends State<VlmSettingsDialog> {
     final name = _apiKeyEnvironmentController.text.trim();
     if (present) {
       return Padding(
-        padding: const EdgeInsets.only(bottom: 8),
+        padding: const EdgeInsets.only(bottom: ScribeSpacing.x2),
         child: Row(
           children: <Widget>[
-            Icon(Icons.check_circle, color: ScribePalette.success, size: 16),
-            const SizedBox(width: 6),
+            const Icon(
+              Icons.check_circle,
+              color: ScribePalette.success,
+              size: 16,
+            ),
+            const SizedBox(width: ScribeSpacing.x15),
             Expanded(
               child: Text(
-                '已检测到环境变量 $name（值不会显示也不会保存）。',
-                style: TextStyle(
+                s.vlmApiKeyPresentHint(name),
+                style: const TextStyle(
                   fontSize: ScribeType.caption,
                   color: ScribePalette.success,
                 ),
@@ -274,20 +271,23 @@ class _VlmSettingsDialogState extends State<VlmSettingsDialog> {
       );
     }
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.only(bottom: ScribeSpacing.x2),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Icon(
+          const Icon(
             Icons.warning_amber_rounded,
             color: ScribePalette.amber,
             size: 16,
           ),
-          const SizedBox(width: 6),
+          const SizedBox(width: ScribeSpacing.x15),
           Expanded(
             child: Text(
-              _apiKeyGuidance(name),
-              style: TextStyle(
+              s.vlmApiKeyMissingGuidance(
+                name,
+                isWindows: widget.operatingSystem == 'windows',
+              ),
+              style: const TextStyle(
                 fontSize: ScribeType.caption,
                 color: ScribePalette.amber,
               ),
@@ -300,14 +300,17 @@ class _VlmSettingsDialogState extends State<VlmSettingsDialog> {
 
   /// What exactly will be sent by the probe: file, endpoint host and model.
   /// A remote host adds an explicit confirmation checkbox (issue #217).
-  Widget _buildSendSummary() {
+  Widget _buildSendSummary(DesktopStrings s) {
     final host = _endpointHost;
     final image = _testImagePathController.text.trim();
     final model = _modelController.text.trim();
     final children = <Widget>[
       Text(
-        '测试将发送：${image.isEmpty ? '（未选择图片）' : image} → '
-        '${host == null ? '（未填写接口地址）' : host}，模型 ${model.isEmpty ? '（未填写）' : model}。',
+        s.vlmSendSummary(
+          imageDisplay: image.isEmpty ? s.vlmNotSelectedImage : image,
+          hostDisplay: host ?? s.vlmNotFilledEndpoint,
+          modelDisplay: model.isEmpty ? s.commonNotFilled : model,
+        ),
         style: const TextStyle(
           fontSize: ScribeType.caption,
           color: ScribePalette.neutralInk,
@@ -316,7 +319,7 @@ class _VlmSettingsDialogState extends State<VlmSettingsDialog> {
     ];
     if (host != null && _isRemoteHost(host)) {
       children.addAll(<Widget>[
-        const SizedBox(height: 4),
+        const SizedBox(height: ScribeSpacing.x1),
         CheckboxListTile(
           key: const ValueKey('confirm-remote-vlm-send-checkbox'),
           contentPadding: EdgeInsets.zero,
@@ -324,7 +327,7 @@ class _VlmSettingsDialogState extends State<VlmSettingsDialog> {
           onChanged: _testing
               ? null
               : (value) => setState(() => _confirmRemoteSend = value ?? false),
-          title: Text('我确认将测试图片发送到远程端点 $host'),
+          title: Text(s.vlmConfirmRemoteCheckbox(host)),
           controlAffinity: ListTileControlAffinity.leading,
         ),
       ]);
@@ -336,202 +339,210 @@ class _VlmSettingsDialogState extends State<VlmSettingsDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Row(
-      children: [
-        Icon(Icons.visibility_outlined),
-        SizedBox(width: 10),
-        Text('视觉模型（VLM）复核设置'),
-      ],
-    ),
-    content: SizedBox(
-      width: 640,
-      child: SingleChildScrollView(
-        child: Form(
-          key: _formKey,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                value: _enabled,
-                onChanged: _testing
-                    ? null
-                    : (value) => setState(() => _enabled = value),
-                title: const Text('在 OCR 时启用 VLM 复核'),
-                subtitle: const Text('启用后，OCR 冲突可交由所配置的视觉模型检查。'),
-              ),
-              const SizedBox(height: 8),
-              TextFormField(
-                controller: _endpointController,
-                decoration: const InputDecoration(
-                  labelText: 'OpenAI 兼容接口地址',
-                  hintText: 'http://127.0.0.1:1234/v1',
-                  helperText: '默认允许本机回环地址（127.0.0.1 / localhost）。',
+  Widget build(BuildContext context) {
+    final s = DesktopStrings.of(context);
+    return AlertDialog(
+      title: Row(
+        children: [
+          const Icon(Icons.visibility_outlined),
+          const SizedBox(width: ScribeSpacing.x25),
+          Expanded(
+            child: Text(
+              s.vlmTitle,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        ],
+      ),
+      content: ResponsiveDialogBody(
+        maxWidth: 640,
+        scrollable: false,
+        child: SingleChildScrollView(
+          child: Form(
+            key: _formKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: _enabled,
+                  onChanged: _testing
+                      ? null
+                      : (value) => setState(() => _enabled = value),
+                  title: Text(s.vlmEnableTitle),
+                  subtitle: Text(s.vlmEnableSubtitle),
                 ),
-                validator: (value) =>
-                    _enabled && (value == null || value.trim().isEmpty)
-                    ? '启用 VLM 复核时必须填写接口地址。'
-                    : null,
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _modelController,
-                decoration: const InputDecoration(
-                  labelText: '视觉模型名称',
-                  hintText: 'local-vision-model',
+                const SizedBox(height: ScribeSpacing.x2),
+                TextFormField(
+                  controller: _endpointController,
+                  decoration: InputDecoration(
+                    labelText: s.vlmEndpointLabel,
+                    hintText: 'http://127.0.0.1:1234/v1',
+                    helperText: s.vlmEndpointHelper,
+                  ),
+                  validator: (value) =>
+                      _enabled && (value == null || value.trim().isEmpty)
+                      ? s.vlmEndpointRequiredError
+                      : null,
                 ),
-                validator: (value) =>
-                    _enabled && (value == null || value.trim().isEmpty)
-                    ? '启用 VLM 复核时必须填写模型名称。'
-                    : null,
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _apiKeyEnvironmentController,
-                decoration: const InputDecoration(
-                  labelText: 'API 密钥环境变量名（可选）',
-                  hintText: 'SCRIBE_VLM_TOKEN',
-                  helperText: '只保存变量名，不会保存密钥本身。',
+                const SizedBox(height: ScribeSpacing.x3),
+                TextFormField(
+                  controller: _modelController,
+                  decoration: InputDecoration(
+                    labelText: s.vlmModelLabel,
+                    hintText: 'local-vision-model',
+                  ),
+                  validator: (value) =>
+                      _enabled && (value == null || value.trim().isEmpty)
+                      ? s.vlmModelRequiredError
+                      : null,
                 ),
-                onChanged: (_) => setState(() {}),
-              ),
-              _buildApiKeyStatus(),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _timeoutController,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
+                const SizedBox(height: ScribeSpacing.x3),
+                TextFormField(
+                  controller: _apiKeyEnvironmentController,
+                  decoration: InputDecoration(
+                    labelText: s.vlmApiKeyEnvLabel,
+                    hintText: 'SCRIBE_VLM_TOKEN',
+                    helperText: s.vlmApiKeyEnvHelper,
+                  ),
+                  onChanged: (_) => setState(() {}),
                 ),
-                decoration: const InputDecoration(labelText: '请求超时（秒）'),
-                validator: (value) {
-                  final timeout = double.tryParse(value?.trim() ?? '');
-                  if (timeout == null || !timeout.isFinite || timeout <= 0) {
-                    return '请输入大于 0 的超时秒数。';
-                  }
-                  return null;
-                },
-              ),
-              const SizedBox(height: 8),
-              CheckboxListTile(
-                contentPadding: EdgeInsets.zero,
-                value: _allowRemote,
-                onChanged: _testing
-                    ? null
-                    : (value) => setState(() => _allowRemote = value ?? false),
-                title: const Text('允许远程 HTTPS 接口'),
-                subtitle: const Text(
-                  '仅当你确实要把复核裁切图发送到该服务时才启用。纯 HTTP 的远程地址会被拒绝。',
+                _buildApiKeyStatus(s),
+                const SizedBox(height: ScribeSpacing.x3),
+                TextFormField(
+                  controller: _timeoutController,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: InputDecoration(labelText: s.vlmTimeoutLabel),
+                  validator: (value) {
+                    final timeout = double.tryParse(value?.trim() ?? '');
+                    if (timeout == null || !timeout.isFinite || timeout <= 0) {
+                      return s.vlmTimeoutValidatorError;
+                    }
+                    return null;
+                  },
                 ),
-                controlAffinity: ListTileControlAffinity.leading,
-              ),
-              const SizedBox(height: 4),
-              const Text(
-                '预检只发送你明确选择的那张图片，不会打开项目数据库，也不会把结果保存为已采纳文本。',
-                style: TextStyle(
-                  fontSize: ScribeType.caption,
-                  color: ScribePalette.neutralInk,
+                const SizedBox(height: ScribeSpacing.x2),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: _allowRemote,
+                  onChanged: _testing
+                      ? null
+                      : (value) =>
+                            setState(() => _allowRemote = value ?? false),
+                  title: Text(s.vlmAllowRemoteTitle),
+                  subtitle: Text(s.vlmAllowRemoteSubtitle),
+                  controlAffinity: ListTileControlAffinity.leading,
                 ),
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: TextField(
-                      controller: _testImagePathController,
-                      decoration: const InputDecoration(
-                        labelText: '测试图片路径',
-                        hintText: '选择图片，或使用内置示例裁切图',
-                        prefixIcon: Icon(Icons.image),
-                      ),
+                const SizedBox(height: ScribeSpacing.x1),
+                Text(
+                  s.vlmPrecheckPrivacyNote,
+                  style: const TextStyle(
+                    fontSize: ScribeType.caption,
+                    color: ScribePalette.neutralInk,
+                  ),
+                ),
+                const SizedBox(height: ScribeSpacing.x3),
+                TextField(
+                  controller: _testImagePathController,
+                  decoration: InputDecoration(
+                    labelText: s.vlmTestImageLabel,
+                    hintText: s.vlmTestImageHint,
+                    prefixIcon: const Icon(Icons.image),
+                  ),
+                ),
+                const SizedBox(height: ScribeSpacing.x2),
+                Wrap(
+                  spacing: ScribeSpacing.x2,
+                  runSpacing: ScribeSpacing.x2,
+                  children: <Widget>[
+                    OutlinedButton.icon(
+                      key: const ValueKey('pick-vlm-test-image-button'),
+                      onPressed: _testing ? null : _pickTestImage,
+                      icon: const Icon(Icons.folder_open, size: 16),
+                      label: Text(s.commonBrowseFile),
+                    ),
+                    OutlinedButton.icon(
+                      key: const ValueKey('use-builtin-vlm-sample-button'),
+                      onPressed: _testing ? null : _useBuiltInSample,
+                      icon: const Icon(Icons.photo_library_outlined, size: 16),
+                      label: Text(s.vlmBuiltInSampleButton),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: ScribeSpacing.x2),
+                _buildSendSummary(s),
+                const SizedBox(height: ScribeSpacing.x3),
+                OutlinedButton.icon(
+                  onPressed: _testing ? null : _testEndpoint,
+                  icon: _testing
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.fact_check_outlined),
+                  label: Text(_testing ? s.vlmTestingButton : s.vlmTestButton),
+                ),
+                if (_testOutput != null) ...[
+                  const SizedBox(height: ScribeSpacing.x2),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton.icon(
+                      key: const ValueKey('copy-vlm-test-output-button'),
+                      onPressed: () =>
+                          Clipboard.setData(ClipboardData(text: _testOutput!)),
+                      icon: const Icon(Icons.copy, size: 16),
+                      label: Text(s.commonCopyResult),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  OutlinedButton.icon(
-                    key: const ValueKey('pick-vlm-test-image-button'),
-                    onPressed: _testing ? null : _pickTestImage,
-                    icon: const Icon(Icons.folder_open, size: 16),
-                    label: const Text('选择文件'),
-                  ),
-                  const SizedBox(width: 8),
-                  OutlinedButton.icon(
-                    key: const ValueKey('use-builtin-vlm-sample-button'),
-                    onPressed: _testing ? null : _useBuiltInSample,
-                    icon: const Icon(Icons.photo_library_outlined, size: 16),
-                    label: const Text('内置示例'),
+                  const SizedBox(height: ScribeSpacing.x1),
+                  Container(
+                    constraints: const BoxConstraints(maxHeight: 150),
+                    padding: const EdgeInsets.all(ScribeSpacing.x2),
+                    decoration: BoxDecoration(
+                      color: ScribePalette.surfaceRaised,
+                      border: Border.all(color: ScribePalette.border),
+                      borderRadius: BorderRadius.circular(ScribeRadii.chip),
+                    ),
+                    child: SingleChildScrollView(
+                      child: SelectableText(
+                        _testOutput!,
+                        style: const TextStyle(
+                          fontSize: ScribeType.micro,
+                          fontFamily: 'monospace',
+                        ),
+                      ),
+                    ),
                   ),
                 ],
-              ),
-              const SizedBox(height: 8),
-              _buildSendSummary(),
-              const SizedBox(height: 12),
-              OutlinedButton.icon(
-                onPressed: _testing ? null : _testEndpoint,
-                icon: _testing
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.fact_check_outlined),
-                label: Text(_testing ? '正在测试接口…' : '用图片测试…'),
-              ),
-              if (_testOutput != null) ...[
-                const SizedBox(height: 8),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: TextButton.icon(
-                    key: const ValueKey('copy-vlm-test-output-button'),
-                    onPressed: () =>
-                        Clipboard.setData(ClipboardData(text: _testOutput!)),
-                    icon: const Icon(Icons.copy, size: 16),
-                    label: const Text('复制结果'),
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Container(
-                  constraints: const BoxConstraints(maxHeight: 150),
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: ScribePalette.surfaceRaised,
-                    border: Border.all(color: ScribePalette.border),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: SingleChildScrollView(
-                    child: SelectableText(
-                      _testOutput!,
-                      style: const TextStyle(
-                        fontSize: 11,
-                        fontFamily: 'monospace',
-                      ),
-                    ),
-                  ),
-                ),
               ],
-            ],
+            ),
           ),
         ),
       ),
-    ),
-    actions: [
-      TextButton(
-        onPressed: _testing ? null : () => Navigator.of(context).pop(),
-        child: const Text('取消'),
-      ),
-      FilledButton(
-        onPressed: _testing
-            ? null
-            : () {
-                if (!_formKey.currentState!.validate()) return;
-                try {
-                  Navigator.of(context).pop(_settingsFromFields());
-                } on FormatException catch (error) {
-                  setState(() => _testOutput = error.message);
-                }
-              },
-        child: const Text('保存'),
-      ),
-    ],
-  );
+      actions: [
+        TextButton(
+          onPressed: _testing ? null : () => Navigator.of(context).pop(),
+          child: Text(s.commonCancel),
+        ),
+        FilledButton(
+          onPressed: _testing
+              ? null
+              : () {
+                  if (!_formKey.currentState!.validate()) return;
+                  try {
+                    Navigator.of(context).pop(_settingsFromFields(s));
+                  } on FormatException catch (error) {
+                    setState(() => _testOutput = error.message);
+                  }
+                },
+          child: Text(s.commonSave),
+        ),
+      ],
+    );
+  }
 }

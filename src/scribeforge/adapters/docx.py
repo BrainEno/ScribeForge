@@ -136,12 +136,6 @@ def _core_properties_xml(
     )
 
 
-def _paragraph_xml(text: str) -> str:
-    if text == "":
-        return "<w:p/>"
-    return f'<w:p><w:r><w:t xml:space="preserve">{escape(text)}</w:t></w:r></w:p>'
-
-
 def _block_xml(block: Paragraph | FlowParagraph) -> str:
     """Render a paragraph with the structure its role implies.
 

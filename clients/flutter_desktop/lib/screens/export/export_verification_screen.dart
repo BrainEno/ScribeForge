@@ -7,6 +7,7 @@ import '../../models/export_verification.dart';
 import '../../services/desktop_file_picker.dart';
 import '../../services/export_verification_service.dart';
 import '../evidence/ocr_evidence_list.dart';
+import '../../theme/scribe_theme.dart';
 
 class ExportVerificationScreen extends StatefulWidget {
   const ExportVerificationScreen({
@@ -110,9 +111,9 @@ class _ExportVerificationScreenState extends State<ExportVerificationScreen> {
         const Text(
           '读取成品和同目录下的 .receipt.json、.normalization.json。不会解包、打开或修改图书。',
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: ScribeSpacing.x15),
         const Text('本地凭据不是签名，也不代表项目目前仍可导出。只要成品和凭据被一起替换，本检查就不能证明出处。'),
-        const SizedBox(height: 10),
+        const SizedBox(height: ScribeSpacing.x25),
         Wrap(
           spacing: 8,
           runSpacing: 4,
@@ -165,10 +166,10 @@ class _ExportVerificationScreenState extends State<ExportVerificationScreen> {
         ],
       ),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(ScribeSpacing.x4),
         children: <Widget>[
           _fileActions(),
-          const SizedBox(height: 10),
+          const SizedBox(height: ScribeSpacing.x25),
           if (_reading) const LinearProgressIndicator(),
           if (_error case final error?)
             OcrEvidenceError(
@@ -188,7 +189,7 @@ class _ExportVerificationScreenState extends State<ExportVerificationScreen> {
             if (report.receipt case final receipt?)
               _ReceiptPanel(receipt: receipt, actual: report.actual),
             if (report.findings.isNotEmpty) ...<Widget>[
-              const SizedBox(height: 12),
+              const SizedBox(height: ScribeSpacing.x3),
               Text('检查明细', style: Theme.of(context).textTheme.titleMedium),
               for (final finding in report.findings)
                 _FindingTile(finding: finding),
@@ -222,12 +223,12 @@ class _VerificationVerdict extends StatelessWidget {
     return Card(
       color: color,
       child: Padding(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(ScribeSpacing.x3),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             Icon(icon),
-            const SizedBox(width: 12),
+            const SizedBox(width: ScribeSpacing.x3),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -255,7 +256,7 @@ class _FingerprintPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Card(
     child: Padding(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(ScribeSpacing.x3),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -281,7 +282,12 @@ class _ReceiptPanel extends StatelessWidget {
       title: const Text('导出时写入的凭据信息'),
       subtitle: Text('${receipt.title} · ${receipt.format.toUpperCase()}'),
       expandedCrossAxisAlignment: CrossAxisAlignment.start,
-      childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      childrenPadding: const EdgeInsets.fromLTRB(
+        ScribeSpacing.x4,
+        0,
+        ScribeSpacing.x4,
+        ScribeSpacing.x3,
+      ),
       children: <Widget>[
         Text('原文件名：${receipt.file}'),
         Text('导出时间元数据：${receipt.modified}'),

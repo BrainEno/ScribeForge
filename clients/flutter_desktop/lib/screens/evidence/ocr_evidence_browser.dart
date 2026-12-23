@@ -9,6 +9,7 @@ import '../../services/ocr_evidence_service.dart';
 import 'evidence_search_screen.dart';
 import 'layout_preview_dialog.dart';
 import 'ocr_evidence_list.dart';
+import '../../theme/scribe_theme.dart';
 
 Future<void> showOcrEvidencePage(
   BuildContext context, {
@@ -207,7 +208,7 @@ class _PageOverviewState extends State<_PageOverview> {
   ) sync* {
     final style = Theme.of(context).textTheme.titleMedium;
     yield Text('原页尺寸：${result.width} × ${result.height} 像素');
-    yield const SizedBox(height: 12);
+    yield const SizedBox(height: ScribeSpacing.x3);
     yield Text('核验批次', style: style);
     if (result.verifications.isEmpty) yield const Text('这一页没有已保存的核验。');
     for (final (index, verification) in result.verifications.indexed) {
@@ -226,7 +227,7 @@ class _PageOverviewState extends State<_PageOverview> {
       );
     }
     if (result.olderVerificationsOmitted) yield const Text('只显示最近 100 个核验批次。');
-    yield const SizedBox(height: 14);
+    yield const SizedBox(height: ScribeSpacing.x35);
     yield Text('原始 OCR 批次', style: style);
     if (result.runs.isEmpty) yield const Text('这一页没有保存过 OCR。');
     for (final run in result.runs) {
@@ -264,7 +265,7 @@ class _PageOverviewState extends State<_PageOverview> {
         ],
       ),
       body: ListView(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(ScribeSpacing.x3),
         children: <Widget>[
           if (_loading) const LinearProgressIndicator(),
           if (_error case final error?)
@@ -415,7 +416,7 @@ class _AlignedPairs extends StatelessWidget {
           ),
           if (pair.verticalDistance case final distance?)
             Text('纵向距离：${distance.toStringAsFixed(4)}'),
-          const SizedBox(height: 8),
+          const SizedBox(height: ScribeSpacing.x2),
           LayoutBuilder(
             builder: (context, constraints) {
               if (constraints.maxWidth < 520) {
@@ -428,7 +429,7 @@ class _AlignedPairs extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   Expanded(child: primary),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: ScribeSpacing.x2),
                   Expanded(child: secondary),
                 ],
               );
@@ -448,10 +449,10 @@ class _PairReading extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.all(8),
+    padding: const EdgeInsets.all(ScribeSpacing.x2),
     decoration: BoxDecoration(
       border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BorderRadius.circular(ScribeRadii.control),
     ),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -497,12 +498,12 @@ class _EvidenceCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Card(
     child: Padding(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(ScribeSpacing.x3),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           Text(title, style: Theme.of(context).textTheme.titleSmall),
-          const SizedBox(height: 6),
+          const SizedBox(height: ScribeSpacing.x15),
           ...children,
         ],
       ),

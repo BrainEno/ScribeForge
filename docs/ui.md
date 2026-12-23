@@ -8,7 +8,15 @@ automation entry point; it never opens a desktop window. Python still keeps
 `scribeforge.ui.viewmodel` for tested, framework-free review decisions.
 
 Screens, tokens and onboarding rules are specified in
-[`design-pattern.md`](../design-pattern.md). This page covers how the desktop
+[`design-pattern.md`](../design-pattern.md). All screens and widgets under
+`clients/flutter_desktop/lib/` converge on `ScribeTheme` tokens
+(`ScribePalette`, `ScribeType`, `ScribeSpacing`, `ScribeRadii`,
+`ScribeBreakpoints`), enforced by `test/design_token_compliance_test.dart`.
+Bilingual localization (`zh`/`en`) lives in domain-layered catalogs under
+`lib/l10n/` (`desktop_strings.dart` + `strings_*.dart`), and dialogs use
+`ResponsiveDialogBody` to stay overflow-free down to `800×600` at `1.5×` text
+scale (guarded by `test/l10n_coverage_test.dart` and
+`test/responsive_narrow_window_test.dart`). This page covers how the desktop
 app talks to the backend.
 
 ## Entry points and first-run

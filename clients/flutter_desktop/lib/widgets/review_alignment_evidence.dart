@@ -39,7 +39,7 @@ class ReviewAlignmentEvidence extends StatelessWidget {
     return Container(
       key: const ValueKey('review-alignment-evidence'),
       width: double.infinity,
-      padding: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.only(bottom: ScribeSpacing.x25),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -50,7 +50,7 @@ class ReviewAlignmentEvidence extends StatelessWidget {
               color: ambiguity == null ? null : ScribePalette.amber,
             ),
           ),
-          const SizedBox(height: 3),
+          const SizedBox(height: ScribeSpacing.x1),
           if (hasIndexes) ...<Widget>[
             Text(
               '原始行索引（0-based）：OCR 1 ${_indexes(item.primaryLineIndexes)} '
@@ -60,7 +60,7 @@ class ReviewAlignmentEvidence extends StatelessWidget {
           ] else
             const Text('原始行索引未提供'),
           if (ambiguity != null) ...<Widget>[
-            const SizedBox(height: 6),
+            const SizedBox(height: ScribeSpacing.x15),
             Text(
               '结构映射不确定：请人工选择候选映射；VLM 或机器共识不能绕过此复核。',
               style: TextStyle(
