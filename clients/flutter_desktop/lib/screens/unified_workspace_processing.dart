@@ -512,202 +512,199 @@ extension _WorkspaceProcessing on _UnifiedWorkspaceState {
       icon: Icons.description_outlined,
       title: '源文件与识别',
       child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              Text(
-                this._engineComboSummary(),
-                key: const ValueKey('engine-combo-summary'),
-                style: TextStyle(
-                  color: ScribePalette.neutralInk,
-                  fontSize: ScribeType.caption,
-                ),
-              ),
-              const SizedBox(height: ScribeSpacing.x5),
-              WorkspaceFileField(
-                field: InputDecorator(
-                  decoration: const InputDecoration(
-                    labelText: '源文件',
-                    prefixIcon: Icon(Icons.description),
-                  ),
-                  child: Text(
-                    _pdfPath ?? '尚未选择源文件',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                action: OutlinedButton.icon(
-                  icon: const Icon(Icons.folder_open),
-                  label: const Text('选择文件'),
-                  onPressed: _busy ? null : _pickPdf,
-                ),
-              ),
-              const SizedBox(height: ScribeSpacing.x4),
-              const Text(
-                '中断后重新点击开始处理，将继续未完成的导入和页级任务；已完成阶段与人工决定不会主动重跑。',
-                style: TextStyle(fontSize: ScribeType.caption),
-              ),
-              const SizedBox(height: ScribeSpacing.x3),
-              DropdownButtonFormField<int>(
-                key: const ValueKey('page-worker-count'),
-                initialValue: _pageWorkers,
-                decoration: const InputDecoration(labelText: '同时处理的页数'),
-                items: const <DropdownMenuItem<int>>[
-                  DropdownMenuItem(value: 1, child: Text('1 页（默认，最省资源）')),
-                  DropdownMenuItem(value: 2, child: Text('2 页')),
-                  DropdownMenuItem(value: 3, child: Text('3 页')),
-                  DropdownMenuItem(value: 4, child: Text('4 页')),
-                ],
-                onChanged: _busy
-                    ? null
-                    : (value) => _updateWorkspace(() {
-                        if (value != null) _pageWorkers = value;
-                      }),
-              ),
-              const SizedBox(height: ScribeSpacing.x15),
-              const Text(
-                '并行可利用更多 CPU，但会同时启动多个 OCR 模型，占用更多内存和显存；不一定更快。资源不足时改回 1 页后继续。',
-                style: TextStyle(fontSize: ScribeType.caption),
-              ),
-              const SizedBox(height: ScribeSpacing.x4),
-              SizedBox(
-                width: double.infinity,
-                child: FilledButton.icon(
-                  icon: Icon(
-                    _processing
-                        ? (_cancelRequested
-                              ? Icons.hourglass_empty
-                              : Icons.cancel_outlined)
-                        : (_busy ? Icons.hourglass_empty : Icons.play_arrow),
-                  ),
-                  label: Text(
-                    _processing
-                        ? (_cancelRequested ? '正在取消…' : '取消处理')
-                        : (_busy
-                              ? '处理中…'
-                              : (hasFailedJobs ? '重试失败页面' : '开始处理')),
-                  ),
-                  onPressed: _processing
-                      ? (_cancelRequested ? null : _cancelProcessing)
-                      : (_busy ||
-                                _statusLoading ||
-                                _runtimeLoading ||
-                                _pdfPath == null ||
-                                !_projectSourceMatches
-                            ? null
-                            : _runProcess),
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size.fromHeight(48),
-                    backgroundColor: _processing ? ScribePalette.amber : null,
-                    foregroundColor: _processing ? ScribePalette.onImage : null,
-                  ),
-                ),
-              ),
-              const SizedBox(height: ScribeSpacing.x25),
-              Text(
-                blockedReason ??
-                    (_ocrRuntimeReady
-                        ? '可以开始处理；首次运行会导入页面并保存项目。'
-                        : '处理前需要准备运行环境；点击开始可查看配置和下载信息。'),
-                key: const ValueKey('process-readiness-message'),
-                style: TextStyle(
-                  color: blockedReason == null
-                      ? ScribePalette.neutralInk
-                      : ScribePalette.amber,
-                ),
-              ),
-              if (!_projectSourceMatches && !_statusLoading && !_busy) ...[
-                const SizedBox(height: ScribeSpacing.x1),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    TextButton.icon(
-                      onPressed: () => unawaited(_refreshStatus()),
-                      icon: const Icon(Icons.refresh),
-                      label: const Text('重试项目检查'),
-                    ),
-                    TextButton.icon(
-                      onPressed: _relinkSource,
-                      icon: const Icon(Icons.link),
-                      label: const Text('重新关联原文件'),
-                    ),
-                  ],
-                ),
-              ],
-              if (_projectStatus != null) ...[
-                const SizedBox(height: ScribeSpacing.x2),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
-                  children: [
-                    OutlinedButton.icon(
-                      key: const ValueKey('open-job-history'),
-                      onPressed: _busy ? null : _openJobHistory,
-                      icon: const Icon(Icons.history),
-                      label: const Text('查看失败与中断历史'),
-                    ),
-                    OutlinedButton.icon(
-                      key: const ValueKey('scoped-retry-button'),
-                      onPressed:
-                          _busy ||
-                              _statusLoading ||
-                              _runtimeLoading ||
-                              !_projectSourceMatches ||
-                              _projectStatus?.importState != 'succeeded'
-                          ? null
-                          : () => _showScopedRetry(),
-                      icon: const Icon(Icons.filter_1_outlined),
-                      label: const Text('按物理页续跑'),
-                    ),
-                  ],
-                ),
-                if (_projectStatus!.importState != 'succeeded')
-                  const Text('按页续跑要求原书已完整导入；请先继续整书导入。'),
-              ],
-              if (_busy) ...[
-                const SizedBox(height: ScribeSpacing.x3),
-                const LinearProgressIndicator(),
-                const SizedBox(height: ScribeSpacing.x15),
-                Text(
-                  _currentTaskLine(),
-                  style: const TextStyle(color: ScribePalette.neutralInk),
-                ),
-              ],
-              if (_pdfPath != null) ...[
-                const SizedBox(height: ScribeSpacing.x4),
-                const Text(
-                  '项目存储目录：',
-                  style: TextStyle(
-                    fontSize: ScribeType.caption,
-                    color: ScribePalette.neutralInk,
-                  ),
-                ),
-                const SizedBox(height: ScribeSpacing.x1),
-                SelectableText(
-                  _projectStorePath ??
-                      ScribeForgeCli.defaultStorePath(_pdfPath!),
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton.icon(
-                    onPressed: _busy ? null : _chooseProjectStoreDirectory,
-                    icon: const Icon(Icons.drive_file_move_outline, size: 16),
-                    label: const Text('更改项目存储目录'),
-                  ),
-                ),
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton.icon(
-                    key: const ValueKey('open-report-button'),
-                    onPressed: _showProcessingReport,
-                    icon: const Icon(Icons.assessment_outlined, size: 16),
-                    label: const Text('查看处理报告'),
-                  ),
-                ),
-              ],
-            ],
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Text(
+            this._engineComboSummary(),
+            key: const ValueKey('engine-combo-summary'),
+            style: TextStyle(
+              color: ScribePalette.neutralInk,
+              fontSize: ScribeType.caption,
+            ),
           ),
-        );
+          const SizedBox(height: ScribeSpacing.x5),
+          WorkspaceFileField(
+            field: InputDecorator(
+              decoration: const InputDecoration(
+                labelText: '源文件',
+                prefixIcon: Icon(Icons.description),
+              ),
+              child: Text(
+                _pdfPath ?? '尚未选择源文件',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            action: OutlinedButton.icon(
+              icon: const Icon(Icons.folder_open),
+              label: const Text('选择文件'),
+              onPressed: _busy ? null : _pickPdf,
+            ),
+          ),
+          const SizedBox(height: ScribeSpacing.x4),
+          const Text(
+            '中断后重新点击开始处理，将继续未完成的导入和页级任务；已完成阶段与人工决定不会主动重跑。',
+            style: TextStyle(fontSize: ScribeType.caption),
+          ),
+          const SizedBox(height: ScribeSpacing.x3),
+          DropdownButtonFormField<int>(
+            key: const ValueKey('page-worker-count'),
+            initialValue: _pageWorkers,
+            decoration: const InputDecoration(labelText: '同时处理的页数'),
+            items: const <DropdownMenuItem<int>>[
+              DropdownMenuItem(value: 1, child: Text('1 页（默认，最省资源）')),
+              DropdownMenuItem(value: 2, child: Text('2 页')),
+              DropdownMenuItem(value: 3, child: Text('3 页')),
+              DropdownMenuItem(value: 4, child: Text('4 页')),
+            ],
+            onChanged: _busy
+                ? null
+                : (value) => _updateWorkspace(() {
+                    if (value != null) _pageWorkers = value;
+                  }),
+          ),
+          const SizedBox(height: ScribeSpacing.x15),
+          const Text(
+            '并行可利用更多 CPU，但会同时启动多个 OCR 模型，占用更多内存和显存；不一定更快。资源不足时改回 1 页后继续。',
+            style: TextStyle(fontSize: ScribeType.caption),
+          ),
+          const SizedBox(height: ScribeSpacing.x4),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              icon: Icon(
+                _processing
+                    ? (_cancelRequested
+                          ? Icons.hourglass_empty
+                          : Icons.cancel_outlined)
+                    : (_busy ? Icons.hourglass_empty : Icons.play_arrow),
+              ),
+              label: Text(
+                _processing
+                    ? (_cancelRequested ? '正在取消…' : '取消处理')
+                    : (_busy ? '处理中…' : (hasFailedJobs ? '重试失败页面' : '开始处理')),
+              ),
+              onPressed: _processing
+                  ? (_cancelRequested ? null : _cancelProcessing)
+                  : (_busy ||
+                            _statusLoading ||
+                            _runtimeLoading ||
+                            _pdfPath == null ||
+                            !_projectSourceMatches
+                        ? null
+                        : _runProcess),
+              style: FilledButton.styleFrom(
+                minimumSize: const Size.fromHeight(48),
+                backgroundColor: _processing ? ScribePalette.amber : null,
+                foregroundColor: _processing ? ScribePalette.onImage : null,
+              ),
+            ),
+          ),
+          const SizedBox(height: ScribeSpacing.x25),
+          Text(
+            blockedReason ??
+                (_ocrRuntimeReady
+                    ? '可以开始处理；首次运行会导入页面并保存项目。'
+                    : '处理前需要准备运行环境；点击开始可查看配置和下载信息。'),
+            key: const ValueKey('process-readiness-message'),
+            style: TextStyle(
+              color: blockedReason == null
+                  ? ScribePalette.neutralInk
+                  : ScribePalette.amber,
+            ),
+          ),
+          if (!_projectSourceMatches && !_statusLoading && !_busy) ...[
+            const SizedBox(height: ScribeSpacing.x1),
+            Wrap(
+              spacing: 8,
+              children: [
+                TextButton.icon(
+                  onPressed: () => unawaited(_refreshStatus()),
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('重试项目检查'),
+                ),
+                TextButton.icon(
+                  onPressed: _relinkSource,
+                  icon: const Icon(Icons.link),
+                  label: const Text('重新关联原文件'),
+                ),
+              ],
+            ),
+          ],
+          if (_projectStatus != null) ...[
+            const SizedBox(height: ScribeSpacing.x2),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                OutlinedButton.icon(
+                  key: const ValueKey('open-job-history'),
+                  onPressed: _busy ? null : _openJobHistory,
+                  icon: const Icon(Icons.history),
+                  label: const Text('查看失败与中断历史'),
+                ),
+                OutlinedButton.icon(
+                  key: const ValueKey('scoped-retry-button'),
+                  onPressed:
+                      _busy ||
+                          _statusLoading ||
+                          _runtimeLoading ||
+                          !_projectSourceMatches ||
+                          _projectStatus?.importState != 'succeeded'
+                      ? null
+                      : () => _showScopedRetry(),
+                  icon: const Icon(Icons.filter_1_outlined),
+                  label: const Text('按物理页续跑'),
+                ),
+              ],
+            ),
+            if (_projectStatus!.importState != 'succeeded')
+              const Text('按页续跑要求原书已完整导入；请先继续整书导入。'),
+          ],
+          if (_busy) ...[
+            const SizedBox(height: ScribeSpacing.x3),
+            const LinearProgressIndicator(),
+            const SizedBox(height: ScribeSpacing.x15),
+            Text(
+              _currentTaskLine(),
+              style: const TextStyle(color: ScribePalette.neutralInk),
+            ),
+          ],
+          if (_pdfPath != null) ...[
+            const SizedBox(height: ScribeSpacing.x4),
+            const Text(
+              '项目存储目录：',
+              style: TextStyle(
+                fontSize: ScribeType.caption,
+                color: ScribePalette.neutralInk,
+              ),
+            ),
+            const SizedBox(height: ScribeSpacing.x1),
+            SelectableText(
+              _projectStorePath ?? ScribeForgeCli.defaultStorePath(_pdfPath!),
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: _busy ? null : _chooseProjectStoreDirectory,
+                icon: const Icon(Icons.drive_file_move_outline, size: 16),
+                label: const Text('更改项目存储目录'),
+              ),
+            ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                key: const ValueKey('open-report-button'),
+                onPressed: _showProcessingReport,
+                icon: const Icon(Icons.assessment_outlined, size: 16),
+                label: const Text('查看处理报告'),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
     return ScribePageBody(
       children: <Widget>[
         const ScribePageHeader(

@@ -33,6 +33,10 @@ EXPECTED_CLI_MODULES = {
 }
 
 EXPECTED_SUBCOMMANDS = {
+    "themes-list",
+    "preflight-book",
+    "layout-analyze",
+    "scan-audit",
     "runtime-location-check",
     "process",
     "setup",

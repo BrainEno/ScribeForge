@@ -119,78 +119,76 @@ class _ProjectSafetyScreenState extends State<ProjectSafetyScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               ScribePageHeader(
-                  icon: Icons.shield_outlined,
-                  title: '项目安全中心',
-                  subtitle: '检查项目完整性、创建可验证备份，并安全恢复到新目录。',
-                  trailing: _storePath == null
-                      ? const Chip(
-                          avatar: Icon(Icons.archive_outlined, size: 18),
-                          label: Text('恢复工具可用'),
-                        )
-                      : Chip(
-                          avatar: const Icon(
-                            Icons.folder_open_outlined,
-                            size: 18,
-                          ),
-                          label: Text(
-                            title.isEmpty
-                                ? _lastPathSegment(_storePath!)
-                                : title,
-                          ),
+                icon: Icons.shield_outlined,
+                title: '项目安全中心',
+                subtitle: '检查项目完整性、创建可验证备份，并安全恢复到新目录。',
+                trailing: _storePath == null
+                    ? const Chip(
+                        avatar: Icon(Icons.archive_outlined, size: 18),
+                        label: Text('恢复工具可用'),
+                      )
+                    : Chip(
+                        avatar: const Icon(
+                          Icons.folder_open_outlined,
+                          size: 18,
                         ),
+                        label: Text(
+                          title.isEmpty ? _lastPathSegment(_storePath!) : title,
+                        ),
+                      ),
+              ),
+              const SizedBox(height: ScribeSpacing.x6),
+              if (_storePath != null) ...<Widget>[
+                ScribeSectionCard(
+                  icon: Icons.fact_check_outlined,
+                  title: '项目完整性审计',
+                  description: '以只读方式检查数据库、来源文件与页面证据；不会修复或改写项目。',
+                  child: _buildAuditContent(),
                 ),
-                const SizedBox(height: ScribeSpacing.x6),
-                if (_storePath != null) ...<Widget>[
-                  ScribeSectionCard(
-                    icon: Icons.fact_check_outlined,
-                    title: '项目完整性审计',
-                    description: '以只读方式检查数据库、来源文件与页面证据；不会修复或改写项目。',
-                    child: _buildAuditContent(),
-                  ),
-                  const SizedBox(height: ScribeSpacing.x5),
-                  ScribeSectionCard(
-                    icon: Icons.archive_outlined,
-                    title: '创建项目备份',
-                    description: '将项目存储为带校验信息的 ZIP 归档。默认不覆盖已有备份。',
-                    child: _buildBackupContent(),
-                  ),
-                ] else ...<Widget>[
-                  ScribeSectionCard(
-                    icon: Icons.folder_off,
-                    title: '项目完整性审计',
-                    description: '打开项目后，可在此运行只读审计并创建项目备份。',
-                    child: const ScribeEmptyState(
-                      icon: Icons.folder_open_outlined,
-                      title: '请先打开项目',
-                      message: '恢复备份不需要先打开项目；审计和创建备份需要一个当前项目。',
-                    ),
-                  ),
-                  const SizedBox(height: ScribeSpacing.x5),
-                  ScribeSectionCard(
-                    icon: Icons.archive_outlined,
-                    title: '创建项目备份',
-                    description: '打开项目后，可创建不会默认覆盖现有文件的备份。',
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        const Text('请先打开项目，再选择备份保存目录。'),
-                        const SizedBox(height: ScribeSpacing.x3),
-                        FilledButton.icon(
-                          onPressed: null,
-                          icon: const Icon(Icons.archive_outlined),
-                          label: const Text('创建项目备份'),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
                 const SizedBox(height: ScribeSpacing.x5),
                 ScribeSectionCard(
-                  icon: Icons.restore,
-                  title: '验证与恢复',
-                  description: '先验证归档，再确认恢复目标；现有项目目录绝不会被覆盖。',
-                  child: _buildRestoreContent(),
+                  icon: Icons.archive_outlined,
+                  title: '创建项目备份',
+                  description: '将项目存储为带校验信息的 ZIP 归档。默认不覆盖已有备份。',
+                  child: _buildBackupContent(),
                 ),
+              ] else ...<Widget>[
+                ScribeSectionCard(
+                  icon: Icons.folder_off,
+                  title: '项目完整性审计',
+                  description: '打开项目后，可在此运行只读审计并创建项目备份。',
+                  child: const ScribeEmptyState(
+                    icon: Icons.folder_open_outlined,
+                    title: '请先打开项目',
+                    message: '恢复备份不需要先打开项目；审计和创建备份需要一个当前项目。',
+                  ),
+                ),
+                const SizedBox(height: ScribeSpacing.x5),
+                ScribeSectionCard(
+                  icon: Icons.archive_outlined,
+                  title: '创建项目备份',
+                  description: '打开项目后，可创建不会默认覆盖现有文件的备份。',
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      const Text('请先打开项目，再选择备份保存目录。'),
+                      const SizedBox(height: ScribeSpacing.x3),
+                      FilledButton.icon(
+                        onPressed: null,
+                        icon: const Icon(Icons.archive_outlined),
+                        label: const Text('创建项目备份'),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: ScribeSpacing.x5),
+              ScribeSectionCard(
+                icon: Icons.restore,
+                title: '验证与恢复',
+                description: '先验证归档，再确认恢复目标；现有项目目录绝不会被覆盖。',
+                child: _buildRestoreContent(),
+              ),
             ],
           ),
         ),

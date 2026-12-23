@@ -737,10 +737,7 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
             children: <Widget>[
               const Icon(Icons.search, size: 16),
               const SizedBox(width: ScribeSpacing.x2),
-              const Text(
-                '命令面板',
-                style: TextStyle(fontSize: ScribeType.label),
-              ),
+              const Text('命令面板', style: TextStyle(fontSize: ScribeType.label)),
               const SizedBox(width: ScribeSpacing.x3),
               Container(
                 padding: const EdgeInsets.symmetric(

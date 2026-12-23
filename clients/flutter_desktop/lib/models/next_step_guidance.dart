@@ -189,7 +189,8 @@ ProjectResumePlan planProjectResume({
     return ProjectResumePlan(
       targetTabIndex: 2,
       autoRunProcess: false,
-      notice: '已恢复上次项目「${status.title}」，已切换到复核队列（剩余 ${status.reviewQueued} 项待处理）。',
+      notice:
+          '已恢复上次项目「${status.title}」，已切换到复核队列（剩余 ${status.reviewQueued} 项待处理）。',
     );
   }
   return ProjectResumePlan(

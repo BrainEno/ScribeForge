@@ -64,7 +64,10 @@ class ScribePageHeader extends StatelessWidget {
               children: <Widget>[
                 heading,
                 const SizedBox(height: ScribeSpacing.x3),
-                Align(alignment: AlignmentDirectional.centerEnd, child: trailing),
+                Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: trailing,
+                ),
               ],
             );
       return Column(
