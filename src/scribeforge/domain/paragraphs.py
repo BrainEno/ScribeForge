@@ -53,12 +53,15 @@ class LineRole(str, Enum):
     BODY = "body"
     HEADING = "heading"
     FOOTNOTE = "footnote"
+    VERSE = "verse"
+    BLOCKQUOTE = "blockquote"
+    MARGINALIA = "marginalia"
 
     @property
     def is_standalone(self) -> bool:
-        """A heading or footnote is its own unit: it never joins a neighbour."""
+        """A heading, footnote, or marginal note is its own unit."""
 
-        return self is not LineRole.BODY
+        return self in (LineRole.HEADING, LineRole.FOOTNOTE, LineRole.MARGINALIA)
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,6 +216,146 @@ def join_lines(left: str, right: str) -> str:
     return left + right
 
 
+#: Maximum width ratio (of body measure) for short poetic/verse lines.
+VERSE_MAX_WIDTH_RATIO = 0.72
+#: Minimum consecutive lines required to recognise a verse or blockquote block.
+MIN_SPECIAL_BLOCK_LINES = 2
+#: Minimum left indent (in character widths) for verse/blockquote blocks so
+#: consecutive 2-character-indented short prose paragraphs (e.g. dialogue or
+#: chapter title lines) are never misclassified as poetry.
+BLOCK_INDENT_CHARACTERS = 2.5
+
+
+def _is_block_indented(line: TextLine, geometry: PageMetrics) -> bool:
+    if line.box is None:
+        return False
+    return (line.box.x - geometry.left_margin) > geometry.character_width * BLOCK_INDENT_CHARACTERS
+
+
+def classify_layout_roles(
+    lines: Sequence[TextLine],
+    geometry: PageMetrics | None,
+    *,
+    vertical: bool,
+) -> list[TextLine]:
+    """Infer verse (poetry/ballads) and blockquote roles from page geometry.
+
+    Only reclassifies ``LineRole.BODY`` lines that carry bounding boxes on
+    horizontal pages when a clear multi-line indented block is observed:
+
+    - **Verse (`LineRole.VERSE`)**: >= 2 consecutive indented short lines
+      (stopping well before ``measure_right``, width <= 72% of body measure)
+      with consistent left alignment or centering. Line breaks are preserved.
+    - **Blockquote (`LineRole.BLOCKQUOTE`)**: >= 2 consecutive lines where
+      *every* line is indented past the body left margin (unlike a normal
+      paragraph where only line 1 is indented) and at least one line reaches
+      prose measure (> 72% of body measure).
+    """
+
+    result = list(lines)
+    if vertical or geometry is None:
+        return result
+    measure_width = geometry.measure_right - geometry.left_margin
+    if measure_width <= 0.0:
+        return result
+
+    n = len(result)
+    i = 0
+    while i < n:
+        line = result[i]
+        if (
+            line.role is not LineRole.BODY
+            or not line.text.strip()
+            or line.box is None
+            or not _is_block_indented(line, geometry)
+        ):
+            i += 1
+            continue
+
+        # Gather maximal contiguous run of block-indented BODY lines (breaking on
+        # vertical gaps so adjacent verse and blockquote blocks stay distinct).
+        run_end = i
+        while run_end < n:
+            cand = result[run_end]
+            if (
+                cand.role is not LineRole.BODY
+                or not cand.text.strip()
+                or cand.box is None
+                or not _is_block_indented(cand, geometry)
+            ):
+                break
+            if run_end > i:
+                prev_box = result[run_end - 1].box
+                if (
+                    prev_box is not None
+                    and geometry.line_gap > 0.0
+                    and (cand.box.y - (prev_box.y + prev_box.height)) > geometry.line_gap * 1.6
+                ):
+                    break
+            run_end += 1
+
+        run = result[i:run_end]
+        if len(run) >= MIN_SPECIAL_BLOCK_LINES:
+            short_flags = [
+                item.box is not None
+                and geometry.is_short(item)
+                and item.box.width <= measure_width * VERSE_MAX_WIDTH_RATIO
+                for item in run
+            ]
+
+            # Step 1: Identify maximal contiguous sub-runs of >= 2 short indented
+            # lines with consistent alignment (left, alternating, or centered) as
+            # VERSE so adjacent prose first-lines or blockquotes never absorb them.
+            verse_ranges: list[tuple[int, int]] = []
+            k = 0
+            while k < len(run):
+                if not short_flags[k]:
+                    k += 1
+                    continue
+                v_end = k
+                while v_end < len(run) and short_flags[v_end]:
+                    v_end += 1
+                if v_end - k >= MIN_SPECIAL_BLOCK_LINES:
+                    sub = run[k:v_end]
+                    xs = [item.box.x for item in sub if item.box is not None]
+                    centers = [
+                        item.box.x + item.box.width / 2.0 for item in sub if item.box is not None
+                    ]
+                    left_spread = max(xs) - min(xs)
+                    center_spread = max(centers) - min(centers)
+                    consistent_verse = (
+                        left_spread <= max(geometry.character_width * 4.5, 0.10)
+                        or center_spread <= 0.08
+                    )
+                    if consistent_verse:
+                        verse_ranges.append((k, v_end))
+                k = v_end
+
+            for v_start, v_end in verse_ranges:
+                for offset in range(v_start, v_end):
+                    item = result[i + offset]
+                    result[i + offset] = TextLine(item.text, item.box, LineRole.VERSE)
+
+            # Step 2: Classify any remaining contiguous non-verse sub-runs of >= 2
+            # lines that include at least one full-measure line and share a left
+            # margin as BLOCKQUOTE; single indented prose lines stay BODY.
+            gap_start = 0
+            for v_start, v_end in [*verse_ranges, (len(run), len(run))]:
+                if v_start - gap_start >= MIN_SPECIAL_BLOCK_LINES:
+                    sub = run[gap_start:v_start]
+                    has_full = any(not flag for flag in short_flags[gap_start:v_start])
+                    xs = [item.box.x for item in sub if item.box is not None]
+                    left_spread = max(xs) - min(xs)
+                    if has_full and left_spread <= max(geometry.character_width * 2.5, 0.05):
+                        for offset in range(gap_start, v_start):
+                            item = result[i + offset]
+                            result[i + offset] = TextLine(item.text, item.box, LineRole.BLOCKQUOTE)
+                gap_start = v_end
+
+        i = max(i + 1, run_end)
+    return result
+
+
 def _starts_new_paragraph(
     previous: TextLine,
     current: TextLine,
@@ -229,6 +372,14 @@ def _starts_new_paragraph(
         return True
     if not previous.text.strip():
         return True
+
+    if current.role is LineRole.VERSE:
+        # Consecutive verse lines belong to the same stanza unless separated by
+        # a deliberate vertical stanza gap.
+        if geometry is not None and previous.box is not None and current.box is not None:
+            gap = current.box.y - previous.bottom
+            return gap > geometry.gap_threshold and geometry.line_gap > 0
+        return False
 
     if vertical:
         # A vertical column is a paragraph fragment: it ends a paragraph only when
@@ -249,6 +400,10 @@ def _starts_new_paragraph(
 
     if separated:
         return True
+    if current.role is LineRole.BLOCKQUOTE:
+        # Inside a blockquote, every line is indented past the body margin, so
+        # only a short sentence-ending line (or gap above) starts a new paragraph.
+        return ends_sentence(previous.text) and previous_short
     if indented and previous_short:
         # Both signals agree, which is the common case: a paragraph ended short and
         # the next one was indented.
@@ -281,6 +436,7 @@ def assemble_paragraphs(
 
     geometry = measure_page([line for line in kept if line.text.strip()])
     vertical = direction.is_vertical
+    kept = classify_layout_roles(kept, geometry, vertical=vertical)
     paragraphs: list[Paragraph] = []
     role = LineRole.BODY
     text = ""
@@ -307,6 +463,8 @@ def assemble_paragraphs(
         if _starts_new_paragraph(previous, current, geometry, vertical=vertical):
             paragraphs.append(Paragraph(role, text))
             role, text = current.role, current.text.strip()
+        elif role is LineRole.VERSE:
+            text = f"{text}\n{current.text.strip()}"
         else:
             text = join_lines(text, current.text.strip())
         previous = current

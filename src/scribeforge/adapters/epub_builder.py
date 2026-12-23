@@ -115,6 +115,9 @@ def _nav_xhtml(nav_title: str, language: str, documents: Sequence[EpubDocument])
     )
 
 
+STYLESHEET_HREF = "styles/book.css"
+
+
 def _package_xml(
     *,
     title: str,
@@ -126,10 +129,13 @@ def _package_xml(
     normalization: str | None,
     documents: Sequence[EpubDocument],
     images: Sequence[EpubImage],
+    has_stylesheet: bool = False,
 ) -> str:
     items = [
         '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
     ]
+    if has_stylesheet:
+        items.append(f'<item id="book-style" href="{STYLESHEET_HREF}" media-type="text/css"/>')
     spine: list[str] = []
     for document in documents:
         items.append(
@@ -242,6 +248,7 @@ def build_epub_package(
     description: str | None = None,
     normalization: str | None = None,
     nav_title: str = "Contents",
+    stylesheet: str | None = None,
     unverified: bool = False,
 ) -> bytes:
     """Render one deterministic EPUB 3 archive from content-agnostic parts.
@@ -297,9 +304,17 @@ def build_epub_package(
                 normalization=normalization,
                 documents=documents,
                 images=images,
+                has_stylesheet=stylesheet is not None,
             ),
             zipfile.ZIP_DEFLATED,
         )
+        if stylesheet is not None:
+            write_zip_entry(
+                archive,
+                f"OEBPS/{STYLESHEET_HREF}",
+                stylesheet,
+                zipfile.ZIP_DEFLATED,
+            )
         write_zip_entry(
             archive,
             "OEBPS/nav.xhtml",

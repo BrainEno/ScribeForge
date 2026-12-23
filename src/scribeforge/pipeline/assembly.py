@@ -611,6 +611,8 @@ def _pair_role(primary: PageOCRResult, secondary: PageOCRResult, pair: LineAlign
                 return LineRole.HEADING
             if block.block_type is BlockType.FOOTNOTE:
                 return LineRole.FOOTNOTE
+            if block.block_type is BlockType.MARGINALIA:
+                return LineRole.MARGINALIA
     return LineRole.BODY
 
 

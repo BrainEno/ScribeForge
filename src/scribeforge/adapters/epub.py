@@ -15,12 +15,13 @@ from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
 from scribeforge.adapters import epub_builder
-from scribeforge.adapters.epub_builder import EpubDocument, EpubImage
+from scribeforge.adapters.epub_builder import STYLESHEET_HREF, EpubDocument, EpubImage
 from scribeforge.adapters.export_check import check_epub
 from scribeforge.adapters.export_common import (
     IMAGES_DIR,
     XML_DECL,
     format_modified,
+    render_inline_markup,
     validate_book_text,
     validate_identifier,
     validate_language,
@@ -42,6 +43,89 @@ from scribeforge.domain.paragraphs import LineRole
 
 _EPUB_NS = "http://www.idpf.org/2007/ops"
 _XHTML_NS = "http://www.w3.org/1999/xhtml"
+
+BOOK_STYLESHEET = """\
+body {
+  font-family: "Noto Serif CJK SC", "Songti SC", "Georgia", serif;
+  line-height: 1.75;
+  margin: 1.2em 1.4em;
+  text-align: justify;
+}
+h1, h2 {
+  font-weight: 600;
+  line-height: 1.35;
+  margin: 1.6em 0 0.8em 0;
+  text-align: left;
+  page-break-after: avoid;
+}
+p {
+  margin: 0.45em 0;
+  text-indent: 2em;
+}
+em {
+  font-style: italic;
+}
+div.verse {
+  margin: 1.1em 1.8em;
+  padding-left: 0.9em;
+  border-left: 2px solid #b5b0a6;
+  page-break-inside: avoid;
+}
+div.verse p {
+  text-indent: 0;
+  text-align: left;
+  line-height: 1.85;
+  margin: 0.3em 0;
+}
+blockquote {
+  margin: 1em 1.6em;
+  padding: 0.2em 0 0.2em 1em;
+  border-left: 3px solid #9e9a92;
+  color: #333333;
+}
+blockquote p {
+  text-indent: 0;
+  margin: 0.35em 0;
+}
+aside.footnote {
+  margin: 0.8em 0 0.8em 1em;
+  padding-top: 0.35em;
+  border-top: 1px solid #d2cec6;
+  font-size: 0.88em;
+  line-height: 1.55;
+  color: #444444;
+}
+aside.footnote p {
+  text-indent: 0;
+  margin: 0.2em 0;
+}
+aside.marginalia {
+  margin: 0.7em 0;
+  padding: 0.35em 0.75em;
+  background-color: #f6f4ef;
+  font-size: 0.88em;
+  line-height: 1.55;
+  color: #4a4640;
+}
+aside.marginalia p {
+  text-indent: 0;
+  margin: 0.2em 0;
+}
+figure.page-image, figure.inline-figure {
+  margin: 1.1em auto;
+  text-align: center;
+  page-break-inside: avoid;
+}
+figure img {
+  max-width: 100%;
+  height: auto;
+}
+figcaption {
+  font-size: 0.86em;
+  color: #555555;
+  margin-top: 0.4em;
+}
+"""
 
 
 def _image_item_id(image: VerifiedImage) -> str:
@@ -89,21 +173,21 @@ def _inline_figure_xhtml(figure: VerifiedInlineFigure) -> str:
 
 
 def _block_xhtml(block: FlowParagraph) -> str:
-    """Render one paragraph according to what it is.
+    """Render one paragraph according to its semantic role and inline markup."""
 
-    A scanned book's chapter title and its footnotes were previously just more
-    body paragraphs, so a reader saw "Page 12" style prose with the chapter
-    heading indistinguishable from text and every note dropped into the middle of
-    the page. Headings and notes now carry their own markup, which is what makes
-    a reading system able to style them and navigate them.
-    """
-
-    text = escape(block.text)
+    if block.role is LineRole.VERSE:
+        lines_html = "<br/>".join(render_inline_markup(line) for line in block.text.split("\n"))
+        return f'<div class="verse"><p>{lines_html}</p></div>'
+    inline = render_inline_markup(block.text)
     if block.role is LineRole.HEADING:
-        return f"<h2>{text}</h2>"
+        return f"<h2>{inline}</h2>"
     if block.role is LineRole.FOOTNOTE:
-        return f'<aside epub:type="footnote"><p>{text}</p></aside>'
-    return f"<p>{text}</p>"
+        return f'<aside epub:type="footnote" class="footnote"><p>{inline}</p></aside>'
+    if block.role is LineRole.MARGINALIA:
+        return f'<aside class="marginalia"><p>{inline}</p></aside>'
+    if block.role is LineRole.BLOCKQUOTE:
+        return f"<blockquote><p>{inline}</p></blockquote>"
+    return f"<p>{inline}</p>"
 
 
 def _pagebreak_xhtml(page_index: int, printed_label: str) -> str:
@@ -183,7 +267,8 @@ def _document_xhtml(document: FlowDocument, language: str) -> str:
         XML_DECL
         + "\n<!DOCTYPE html>\n"
         + f'<html xmlns="{_XHTML_NS}" xmlns:epub="{_EPUB_NS}" lang={lang} xml:lang={lang}>'
-        + f"<head><title>{escape(document.title)}</title></head>"
+        + f"<head><title>{escape(document.title)}</title>"
+        + f'<link rel="stylesheet" type="text/css" href="{STYLESHEET_HREF}"/></head>'
         + f"<body><section>{''.join(parts)}</section></body>"
         + "</html>\n"
     )
@@ -253,6 +338,7 @@ def build_epub(
         normalization=normalization,
         documents=documents,
         images=images,
+        stylesheet=BOOK_STYLESHEET,
         unverified=False,
     )
     check_epub(data, book, layout=layout)

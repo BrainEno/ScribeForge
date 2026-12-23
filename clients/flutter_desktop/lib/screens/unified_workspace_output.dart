@@ -190,7 +190,7 @@ extension _WorkspaceOutput on _UnifiedWorkspaceState {
     if (stem.isEmpty) stem = 'book';
     stem = stem.replaceAll(RegExp(r'[<>:"/\\|?*]'), '_');
     if (stem.isEmpty) stem = 'book';
-    final extension = _exportFormatEpub ? 'epub' : 'docx';
+    final extension = _exportFormat;
     _exportOutputController.text = ScribeForgeCli.joinPath(
       directory,
       '$stem.$extension',
@@ -311,14 +311,24 @@ extension _WorkspaceOutput on _UnifiedWorkspaceState {
             child: Column(
               children: <Widget>[
                 DropdownButtonFormField<String>(
-                  initialValue: _exportFormatEpub ? 'epub' : 'docx',
+                  initialValue: _exportFormat,
                   items: const <DropdownMenuItem<String>>[
                     DropdownMenuItem(value: 'epub', child: Text('EPUB 3')),
+                    DropdownMenuItem(
+                      value: 'mobi',
+                      child: Text('MOBI (Kindle)'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'fb2',
+                      child: Text('FB2 (FictionBook)'),
+                    ),
                     DropdownMenuItem(value: 'docx', child: Text('DOCX')),
                   ],
                   onChanged: (value) => _updateWorkspace(() {
-                    _exportFormatEpub = value == 'epub';
-                    _updateExportOutputPath();
+                    if (value != null) {
+                      _exportFormat = value;
+                      _updateExportOutputPath();
+                    }
                   }),
                   decoration: InputDecoration(labelText: s.exportFormatLabel),
                 ),

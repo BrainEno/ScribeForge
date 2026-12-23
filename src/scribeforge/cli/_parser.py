@@ -202,6 +202,16 @@ def _register_pipeline_parsers(
         ),
     )
     process.add_argument(
+        "--preprocess-preset",
+        choices=("default", "old-book", "passthrough"),
+        default="default",
+        help=(
+            "Preprocessing preset: 'default' (deskew/deshadow/contrast), "
+            "'old-book' (adds adaptive low-DPI upscaling and stroke sharpening for aged scans), "
+            "or 'passthrough' (no transforms, lossless copy only)."
+        ),
+    )
+    process.add_argument(
         "--preprocess-binarize",
         action="store_true",
         help=(
@@ -662,7 +672,12 @@ def _register_export_parsers(
     )
     export.add_argument("--store", type=Path, required=True, help="Project store directory.")
     _add_include_page_furniture_argument(export)
-    export.add_argument("--out", type=Path, required=True, help="Destination .epub or .docx file.")
+    export.add_argument(
+        "--out",
+        type=Path,
+        required=True,
+        help="Destination .epub, .mobi, .fb2, or .docx file.",
+    )
     export.add_argument("--language", default="und", help="BCP 47 language tag (default: und).")
     export.add_argument(
         "--title", default=None, help="Override the book title (default: project title)."
