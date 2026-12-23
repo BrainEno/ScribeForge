@@ -68,7 +68,7 @@ def _compute_text_energy_profile(gray: np.ndarray) -> np.ndarray:
     h = dy.shape[0]
     y0 = int(h * 0.06)
     y1 = max(y0 + 1, int(h * 0.94))
-    return np.mean(dy[y0:y1, :], axis=0, dtype=np.float64)
+    return np.asarray(np.mean(dy[y0:y1, :], axis=0, dtype=np.float64), dtype=np.float64)
 
 
 def _compute_luminance_profile(gray: np.ndarray) -> np.ndarray:
@@ -77,7 +77,7 @@ def _compute_luminance_profile(gray: np.ndarray) -> np.ndarray:
     h = gray.shape[0]
     y0 = int(h * 0.10)
     y1 = max(y0 + 1, int(h * 0.90))
-    return np.mean(gray[y0:y1, :], axis=0, dtype=np.float64)
+    return np.asarray(np.mean(gray[y0:y1, :], axis=0, dtype=np.float64), dtype=np.float64)
 
 
 def _measure_half_balance(energy: np.ndarray, split_idx: int) -> float:
