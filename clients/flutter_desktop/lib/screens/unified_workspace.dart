@@ -52,6 +52,14 @@ import '../widgets/shortcut_cheatsheet_overlay.dart';
 import '../widgets/workspace_components.dart';
 import '../widgets/workspace_help_dialog.dart';
 import '../widgets/workspace_shell.dart';
+import '../models/book_preflight_model.dart';
+import '../models/commercial_workspace_models.dart';
+import '../models/layout_structure_inspector.dart';
+import '../services/pro_analysis_service.dart';
+import 'export/distribution_readiness_panel.dart';
+import 'proofing/batch_proofing_studio_panel.dart';
+import 'studio/commercial_publishing_studio_screen.dart';
+
 import 'candidate_comparison_screen.dart';
 import 'evidence/ocr_evidence_browser.dart';
 import 'export/book_diagnosis_screen.dart';
@@ -221,6 +229,7 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
         WorkspaceDestination(strings.export, Icons.output),
         WorkspaceDestination(strings.safety, Icons.shield_outlined),
         WorkspaceDestination(strings.settings, Icons.settings),
+        const WorkspaceDestination('商业出版', Icons.auto_stories_outlined),
       ];
 
   @override
@@ -478,6 +487,46 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
                 _buildExportPage(),
                 _buildProjectSafetyPage(),
                 this._buildSettingsPage(),
+
+                CommercialPublishingStudioScreen(
+                  bookTitle: '商业出版工作室',
+                  storePath: _projectStorePath,
+                  analysisService: ProAnalysisService(),
+                  isLiveProjectMode: true,
+                  layoutSnapshot: const LayoutAnalysisSnapshot(
+                    pageNumber: 1,
+                    writingDirection: 'horizontal_lr',
+                    columnCount: 1,
+                    isMultiColumn: false,
+                    isBilingual: false,
+                    confidence: 1.0,
+                    quarantinedNoiseCount: 0,
+                    keptLineCount: 0,
+                    orderedBlockIds: <String>[],
+                    diagnostics: <String>[],
+                  ),
+                  overlayBlocks: const <LayoutOverlayBlock>[],
+                  tocNodes: const <TocNodeItem>[],
+                  footnotes: const <FootnoteLinkItem>[],
+                  proofingSuggestions: const <ProofingRuleSuggestionItem>[],
+                  driftItems: const <GlossaryDriftItem>[],
+                  preflightScorecard: const BookPreflightScorecard(
+                    overallScore: 0,
+                    grade: 'N/A',
+                    gate: PreflightGate.passWithWarnings,
+                    totalPages: 0,
+                    criticalCount: 0,
+                    warningCount: 0,
+                    dimensions: <PreflightDimensionScore>[],
+                    issues: <PreflightIssueItem>[],
+                    priorityPages: <PriorityReviewPageItem>[],
+                    passedChecks: <String>[],
+                  ),
+                  distributionChannels: const <StoreDistributionItem>[],
+                  onJumpToPage: (page) {
+                    setState(() => _selectedIndex = 2);
+                  },
+                ),
               ],
             ),
           );
@@ -737,10 +786,7 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
             children: <Widget>[
               const Icon(Icons.search, size: 16),
               const SizedBox(width: ScribeSpacing.x2),
-              const Text(
-                '命令面板',
-                style: TextStyle(fontSize: ScribeType.label),
-              ),
+              const Text('命令面板', style: TextStyle(fontSize: ScribeType.label)),
               const SizedBox(width: ScribeSpacing.x3),
               Container(
                 padding: const EdgeInsets.symmetric(

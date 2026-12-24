@@ -33,6 +33,10 @@ EXPECTED_CLI_MODULES = {
 }
 
 EXPECTED_SUBCOMMANDS = {
+    "themes-list",
+    "preflight-book",
+    "layout-analyze",
+    "scan-audit",
     "runtime-location-check",
     "process",
     "setup",
@@ -57,6 +61,10 @@ EXPECTED_SUBCOMMANDS = {
     "verify-backup",
     "restore",
     "repair",
+    "commercial-pipeline",
+    "project-studio-snapshot",
+    "apply-proofing-decision",
+    "scan-restore-preview",
     "review",
     "evidence-search",
     "ocr-evidence",

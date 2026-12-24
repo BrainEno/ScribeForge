@@ -1010,4 +1010,7 @@ def build_parser() -> argparse.ArgumentParser:
     _register_review_parsers(subparsers)
     _register_export_parsers(subparsers)
     _register_benchmark_parsers(subparsers)
+    from scribeforge.cli._analysis import register_analysis_parsers
+
+    register_analysis_parsers(subparsers)
     return parser

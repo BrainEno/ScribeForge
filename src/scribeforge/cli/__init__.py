@@ -145,6 +145,9 @@ def run(
     benchmark_engine_factory: BenchmarkEngineFactory | None = None,
     stdout: TextIO | None = None,
 ) -> int:
+    from scribeforge.utf8_stdio import configure_utf8_stdio
+
+    configure_utf8_stdio()
     """Execute a CLI invocation; injectable for deterministic tests."""
 
     args = build_parser().parse_args(list(argv))
@@ -387,6 +390,21 @@ def _dispatch(
         return _benchmark_compare(args, out)
     if args.command == "benchmark-trend":
         return _benchmark_trend(args, out)
+    if args.command in (
+        "scan-audit",
+        "layout-analyze",
+        "preflight-book",
+        "themes-list",
+        "commercial-pipeline",
+        "project-studio-snapshot",
+        "apply-proofing-decision",
+        "scan-restore-preview",
+    ):
+        handler = getattr(args, "func", None)
+        if not callable(handler):
+            print(f"error: subcommand {args.command!r} has no registered handler", file=sys.stderr)
+            return EXIT_FATAL
+        return int(handler(args))
     try:
         reviewer = _configured_vlm_reviewer(args)
     except ValueError as exc:

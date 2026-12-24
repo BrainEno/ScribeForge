@@ -386,9 +386,7 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
         final detail = buffer.toString().trim();
         _updateWorkspace(() {
           _notice = null;
-          _error = detail.isEmpty
-              ? '读取项目状态失败（退出码 $exitCode）。'
-              : detail;
+          _error = detail.isEmpty ? '读取项目状态失败（退出码 $exitCode）。' : detail;
         });
         return;
       }

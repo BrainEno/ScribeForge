@@ -216,17 +216,20 @@ void main() {
       activeJobs: const <ActiveJobSummary>[],
     );
 
-    test('auto-resumes unfinished OCR on Process tab when runtime is ready', () {
-      final plan = planProjectResume(
-        status: snapshot(pagesWithBothOcrSuccess: 4, pendingJobs: 2),
-        sourceMatches: true,
-        backendConnected: true,
-        runtimeReady: true,
-      );
-      expect(plan.targetTabIndex, 1);
-      expect(plan.autoRunProcess, isTrue);
-      expect(plan.notice, contains('正在从断点继续'));
-    });
+    test(
+      'auto-resumes unfinished OCR on Process tab when runtime is ready',
+      () {
+        final plan = planProjectResume(
+          status: snapshot(pagesWithBothOcrSuccess: 4, pendingJobs: 2),
+          sourceMatches: true,
+          backendConnected: true,
+          runtimeReady: true,
+        );
+        expect(plan.targetTabIndex, 1);
+        expect(plan.autoRunProcess, isTrue);
+        expect(plan.notice, contains('正在从断点继续'));
+      },
+    );
 
     test('routes unfinished OCR to Process without auto-run when runtime is not ready', () {
       final plan = planProjectResume(
