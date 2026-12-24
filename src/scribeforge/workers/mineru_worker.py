@@ -1,21 +1,25 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import hashlib
 import json
-import sys
+import os
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import Any, BinaryIO
 
 from scribeforge.workers.protocol import (
     block_document,
     canonical_block_label,
+    isolate_protocol_stdout,
     reported_direction,
     result_document,
     run_engine_command,
+    serve_jsonl_requests,
+    write_json_line,
 )
 
 PARSE_TIER = "basic"
@@ -1181,18 +1185,14 @@ def build_raw_evidence(
     return evidence
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--image", required=True)
-    parser.add_argument("--page-index", required=True, type=int)
-    args = parser.parse_args()
-    with TemporaryDirectory(prefix="scribeforge-mineru-") as tmp:
-        output_dir = Path(tmp)
-        # The adapter captures this worker's stderr into a bounded, disk-backed
-        # log. Inherit that stream so MinerU diagnostics stay bounded instead of
-        # accumulating unbounded ``capture_output`` bytes in worker memory.
-        run_engine_command(build_command(args.image, output_dir))
-        raw_bytes = _result_path(output_dir, args.image).read_bytes()
+def _document_from_raw_bytes(
+    raw_bytes: bytes,
+    *,
+    page_index: int,
+    image_path: str,
+) -> dict[str, Any]:
+    """Turn MinerU middle-JSON bytes into the canonical worker result document."""
+
     raw = json.loads(raw_bytes)
     engine_version = _version(raw)
     diagnostics: list[dict[str, Any]] = []
@@ -1212,8 +1212,8 @@ def main() -> None:
         raw_bytes=raw_bytes,
         sha256=hashlib.sha256(raw_bytes).hexdigest(),
         engine_version=engine_version,
-        page_index=args.page_index,
-        image_path=args.image,
+        page_index=page_index,
+        image_path=image_path,
         diagnostics=diagnostics,
         parse_error=parse_error,
     )
@@ -1221,18 +1221,206 @@ def main() -> None:
     # structured error plus the raw evidence, and the adapter turns that into a
     # typed exception. A non-zero exit would discard stdout and lose the only
     # copy of the original JSON.
-    document = result_document(
+    return result_document(
         "mineru",
         engine_version,
-        args.page_index,
+        page_index,
         lines,
         blocks=blocks,
         direction=reported_direction(raw.get("direction") if isinstance(raw, dict) else None),
         diagnostics=diagnostics,
         raw_evidence=evidence,
     )
-    sys.stdout.buffer.write((json.dumps(document, ensure_ascii=False) + "\n").encode("utf-8"))
-    sys.stdout.buffer.flush()
+
+
+def configure_mineru_device() -> str:
+    """Propagate ``SCRIBEFORGE_OCR_DEVICE`` into MinerU 4.x runtime env vars.
+
+    Honors explicit ``MINERU_MODEL_ONNX_DEVICE`` / ``MINERU_DEVICE_MODE`` if the
+    operator set them directly; otherwise translates ``SCRIBEFORGE_OCR_DEVICE``
+    (``cpu``, ``gpu``, ``gpu:0``, ``cuda``) before MinerU resolves its backend.
+    """
+
+    override = os.environ.get("SCRIBEFORGE_OCR_DEVICE", "").strip().lower()
+    if override == "cpu":
+        os.environ.setdefault("MINERU_MODEL_ONNX_DEVICE", "cpu")
+        os.environ.setdefault("MINERU_DEVICE_MODE", "cpu")
+        return "cpu"
+    if override.startswith(("gpu", "cuda")):
+        os.environ.setdefault("MINERU_MODEL_ONNX_DEVICE", "gpu")
+        os.environ.setdefault("MINERU_DEVICE_MODE", "cuda")
+        return "gpu"
+    configured_onnx = os.environ.get("MINERU_MODEL_ONNX_DEVICE", "").strip().lower()
+    if configured_onnx in {"cpu", "gpu"}:
+        return configured_onnx
+    configured_torch = os.environ.get("MINERU_DEVICE_MODE", "").strip().lower()
+    if configured_torch:
+        return configured_torch
+    return "auto"
+
+
+class _PersistentMinerURuntime:
+    """In-process MinerU 4.x parser reusing ``HybridLocalModelContextSingleton``.
+
+    Mirrors ``mineru-kit parse <image> -f middle_json --tier basic`` exactly:
+    ``MinerUParser(tier="basic", parse_mode="auto", image_analysis=True)``.
+    Each worker process handles one page sequentially, eliminating per-page
+    subprocess spawn and ONNX/Torch model re-initialization without exposing
+    MinerU's non-thread-safe model singletons to concurrent threads.
+    """
+
+    def __init__(self, *, tier: str = PARSE_TIER, prewarm: bool = True) -> None:
+        from mineru.model.runtime.hybrid import (  # type: ignore[import-not-found]
+            HybridLocalModelContextSingleton,
+        )
+        from mineru.model.runtime.memory import clean_memory  # type: ignore[import-not-found]
+        from mineru.model.runtime.ownership import (  # type: ignore[import-not-found]
+            RuntimeOwner,
+            release_runtime_owner,
+            runtime_document_scope,
+            runtime_owner,
+        )
+        from mineru.parser import MinerUParser  # type: ignore[import-not-found]
+
+        self._clean_memory = clean_memory
+        self._release_runtime_owner = release_runtime_owner
+        self._runtime_owner_var = runtime_owner
+        self._owner = RuntimeOwner()
+        self._owner_token = runtime_owner.set(self._owner)
+        self._closed = False
+        self._device_label = configure_mineru_device()
+        self._small_backend = "unknown"
+        self._torch_device = "cpu"
+        try:
+            self._parser = MinerUParser(tier=tier, parse_mode="auto", image_analysis=True)
+            if prewarm:
+                with runtime_document_scope():
+                    ctx = HybridLocalModelContextSingleton().get_model()
+                    self._small_backend = str(getattr(ctx, "small_backend", "unknown"))
+                    self._torch_device = str(getattr(ctx, "device", "cpu"))
+                    if self._small_backend == "onnx":
+                        from mineru.model.runtime.onnx_device import (  # type: ignore[import-not-found]
+                            resolve_onnx_device,
+                        )
+
+                        selection = resolve_onnx_device()
+                        backend_name = selection.backend or "cpu"
+                        self._device_label = f"onnx:{selection.device}:{backend_name}"
+                    else:
+                        self._device_label = f"{self._small_backend}:{self._torch_device}"
+        except BaseException:
+            self.close()
+            raise
+
+    @property
+    def device_label(self) -> str:
+        return self._device_label
+
+    def parse_page_bytes(self, image_path: str) -> bytes:
+        """Parse one page image into MinerU middle-JSON UTF-8 bytes."""
+
+        path = Path(image_path)
+        if not path.is_file():
+            raise FileNotFoundError(f"input page image not found: {image_path}")
+        result = self._parser.parse(path)
+        try:
+            raw_json = str(result.to_json())
+            return raw_json.encode("utf-8", errors="replace")
+        finally:
+            del result
+            if self._small_backend == "torch" and self._torch_device != "cpu":
+                self._clean_memory(self._torch_device)
+            else:
+                gc.collect()
+
+    def close(self) -> None:
+        """Deterministically release cached MinerU models and device memory."""
+
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._release_runtime_owner(self._owner)
+        except Exception:  # noqa: BLE001, S110 - best-effort teardown
+            pass
+        try:
+            self._runtime_owner_var.reset(self._owner_token)
+        except Exception:  # noqa: BLE001, S110 - token may belong to another context
+            pass
+        try:
+            if self._small_backend == "torch" and self._torch_device != "cpu":
+                self._clean_memory(self._torch_device)
+            else:
+                gc.collect()
+        except Exception:  # noqa: BLE001, S110 - never fail during teardown
+            pass
+
+
+def _build_persistent_runtime() -> _PersistentMinerURuntime:
+    """Factory hook for constructing the warm MinerU runtime (patchable in tests)."""
+
+    return _PersistentMinerURuntime(tier=PARSE_TIER, prewarm=True)
+
+
+def _run_persistent_server(
+    *,
+    stdin: BinaryIO | None = None,
+    protocol_out: BinaryIO | None = None,
+) -> None:
+    """Keep MinerU models warm in memory and serve JSONL page requests on stdio."""
+
+    out_stream = protocol_out if protocol_out is not None else isolate_protocol_stdout()
+    configure_mineru_device()
+    runtime = _build_persistent_runtime()
+
+    def handle_page(image: str, page_index: int) -> dict[str, Any]:
+        raw_bytes = runtime.parse_page_bytes(image)
+        return _document_from_raw_bytes(raw_bytes, page_index=page_index, image_path=image)
+
+    try:
+        serve_jsonl_requests(
+            handle_page,
+            ready_payload={
+                "ready": True,
+                "engine": "mineru",
+                "device": runtime.device_label,
+                "tier": PARSE_TIER,
+            },
+            stdin=stdin,
+            protocol_out=out_stream,
+            on_shutdown=runtime.close,
+        )
+    finally:
+        runtime.close()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--image")
+    parser.add_argument("--page-index", type=int)
+    parser.add_argument(
+        "--serve",
+        action="store_true",
+        help="Keep MinerU models warm in memory and process JSONL requests on stdin.",
+    )
+    args = parser.parse_args()
+    if args.serve:
+        _run_persistent_server()
+        return
+    if not args.image or args.page_index is None:
+        parser.error("--image and --page-index are required unless --serve is set")
+    configure_mineru_device()
+    with TemporaryDirectory(prefix="scribeforge-mineru-") as tmp:
+        output_dir = Path(tmp)
+        # The adapter captures this worker's stderr into a bounded, disk-backed
+        # log. Inherit that stream so MinerU diagnostics stay bounded instead of
+        # accumulating unbounded ``capture_output`` bytes in worker memory.
+        run_engine_command(build_command(args.image, output_dir))
+        raw_bytes = _result_path(output_dir, args.image).read_bytes()
+    document = _document_from_raw_bytes(
+        raw_bytes, page_index=args.page_index, image_path=args.image
+    )
+    write_json_line(document)
 
 
 if __name__ == "__main__":
