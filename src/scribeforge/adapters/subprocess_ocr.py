@@ -194,14 +194,26 @@ class _PersistentWorkerSession:
     ) -> None:
         self._engine_name = engine_name
         self._stderr_chunks: list[bytes] = []
+        self._stderr_lock = threading.Lock()
+        self._close_lock = threading.Lock()
         self._stdout_queue: queue.Queue[bytes | None] = queue.Queue()
         self._closed = False
+
+        from scribeforge.utf8_stdio import utf8_subprocess_env
+
+        process_options: dict[str, Any] = {}
+        if os.name == "nt":
+            process_options["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        else:
+            process_options["start_new_session"] = True
+
         self._process = subprocess.Popen(
             [*command, "--serve"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            env=environment,
+            env=utf8_subprocess_env(environment),
+            **process_options,
         )
         self._stdout_thread = threading.Thread(
             target=self._pump_stdout, name=f"scribeforge-warm-out-{engine_name}", daemon=True
@@ -212,32 +224,61 @@ class _PersistentWorkerSession:
         self._stdout_thread.start()
         self._stderr_thread.start()
 
-        # Wait for the worker's {"ready": true} handshake.
-        ready_msg = self._read_response(
-            timeout_seconds=startup_timeout_seconds,
-            page_index=-1,
-            cancellation_token=current_cancellation_token(),
-        )
-        if not isinstance(ready_msg, dict) or not ready_msg.get("ready"):
+        try:
+            # Wait for the worker's {"ready": true} handshake.
+            ready_msg = self._read_response(
+                timeout_seconds=startup_timeout_seconds,
+                page_index=-1,
+                cancellation_token=current_cancellation_token(),
+                expect_ready=True,
+            )
+            if not isinstance(ready_msg, dict) or not ready_msg.get("ready"):
+                raise RuntimeError(f"persistent worker {engine_name} did not report ready")
+        except BaseException:
             self.close()
-            raise RuntimeError(f"persistent worker {engine_name} did not report ready")
+            raise
+
+    @property
+    def pid(self) -> int:
+        return self._process.pid
 
     def _pump_stdout(self) -> None:
-        assert self._process.stdout is not None
+        stdout = self._process.stdout
+        assert stdout is not None
         try:
-            for line in self._process.stdout:
+            for line in stdout:
                 self._stdout_queue.put(line)
+        except OSError:
+            pass
         finally:
+            try:
+                stdout.close()
+            except OSError:
+                pass
             self._stdout_queue.put(None)
 
     def _pump_stderr(self) -> None:
         stderr = self._process.stderr
         assert stderr is not None
         total = 0
-        for chunk in iter(lambda: stderr.read(4096), b""):
-            if total < _MAX_ERROR_DETAIL_BYTES:
-                self._stderr_chunks.append(chunk[: _MAX_ERROR_DETAIL_BYTES - total])
-                total += len(chunk)
+        try:
+            for chunk in iter(lambda: stderr.read(4096), b""):
+                if total < _MAX_ERROR_DETAIL_BYTES:
+                    keep = chunk[: _MAX_ERROR_DETAIL_BYTES - total]
+                    with self._stderr_lock:
+                        self._stderr_chunks.append(keep)
+                    total += len(keep)
+        except OSError:
+            pass
+        finally:
+            try:
+                stderr.close()
+            except OSError:
+                pass
+
+    def _captured_stderr(self) -> str:
+        with self._stderr_lock:
+            return b"".join(self._stderr_chunks).decode("utf-8", errors="replace")
 
     def _read_response(
         self,
@@ -245,6 +286,7 @@ class _PersistentWorkerSession:
         timeout_seconds: float,
         page_index: int,
         cancellation_token: CancellationToken | None,
+        expect_ready: bool = False,
     ) -> dict[str, Any]:
         deadline = time.monotonic() + timeout_seconds
         while True:
@@ -265,9 +307,15 @@ class _PersistentWorkerSession:
             except queue.Empty:
                 continue
             if raw_line is None:
-                stderr = b"".join(self._stderr_chunks).decode("utf-8", errors="replace")
+                try:
+                    self._process.wait(timeout=0.5)
+                except subprocess.TimeoutExpired:
+                    pass
+                exit_code = self._process.poll()
+                stderr = self._captured_stderr()
+                self.close()
                 raise OCREngineProcessError(
-                    self._process.poll() or 1,
+                    exit_code if exit_code not in (None, 0) else 1,
                     self._engine_name,
                     page_index,
                     stderr,
@@ -278,9 +326,15 @@ class _PersistentWorkerSession:
             try:
                 parsed = json.loads(text)
             except json.JSONDecodeError:
-                # Ignore stray non-JSON library log lines emitted to stdout during startup.
+                # Ignore stray non-JSON library log lines emitted to stdout.
                 continue
-            if isinstance(parsed, dict):
+            if not isinstance(parsed, dict):
+                continue
+            if expect_ready:
+                if "ready" in parsed:
+                    return parsed
+                continue
+            if "ok" in parsed:
                 return parsed
 
     def is_alive(self) -> bool:
@@ -294,6 +348,8 @@ class _PersistentWorkerSession:
         timeout_seconds: float,
         cancellation_token: CancellationToken | None,
     ) -> dict[str, Any]:
+        if cancellation_token is not None:
+            cancellation_token.raise_if_cancelled()
         if not self.is_alive() or self._process.stdin is None:
             raise BrokenPipeError(f"persistent worker {self._engine_name} is not running")
         payload = (
@@ -305,6 +361,7 @@ class _PersistentWorkerSession:
             timeout_seconds=timeout_seconds,
             page_index=page_index,
             cancellation_token=cancellation_token,
+            expect_ready=False,
         )
         if not response.get("ok"):
             detail = str(response.get("error", "persistent worker page error"))
@@ -315,30 +372,46 @@ class _PersistentWorkerSession:
         return document
 
     def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
+        with self._close_lock:
+            if self._closed:
+                return
+            self._closed = True
         try:
-            if self._process.stdin is not None and not self._process.stdin.closed:
+            stdin = self._process.stdin
+            if stdin is not None and not stdin.closed:
                 try:
-                    self._process.stdin.write(b'{"shutdown": true}\n')
-                    self._process.stdin.flush()
+                    stdin.write(b'{"shutdown": true}\n')
+                    stdin.flush()
                 except OSError:
                     pass
                 try:
-                    self._process.stdin.close()
+                    stdin.close()
                 except OSError:
                     pass
             if self._process.poll() is None:
                 try:
                     self._process.wait(timeout=2.0)
                 except subprocess.TimeoutExpired:
-                    self._process.terminate()
+                    try:
+                        self._process.terminate()
+                    except OSError:
+                        pass
                     try:
                         self._process.wait(timeout=2.0)
                     except subprocess.TimeoutExpired:
-                        self._process.kill()
-        except OSError:
+                        _terminate_process_tree(self._process)
+            if self._process.poll() is None:
+                _terminate_process_tree(self._process)
+            for stream in (self._process.stdout, self._process.stderr):
+                if stream is not None and not stream.closed:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+            for reader in (self._stdout_thread, self._stderr_thread):
+                if reader.is_alive() and reader is not threading.current_thread():
+                    reader.join(timeout=2.0)
+        except Exception:  # noqa: BLE001, S110 - never let cleanup mask an OCR exception
             pass
 
 
@@ -413,18 +486,31 @@ class SubprocessOCREngine:
     def close(self) -> None:
         """Shut down all warm persistent worker sessions owned by this engine."""
 
+        if self._persistent:
+            atexit.unregister(self.close)
         with self._sessions_lock:
             sessions = list(self._all_sessions)
             self._all_sessions.clear()
+        self._thread_local.session = None
         for session in sessions:
-            session.close()
+            try:
+                session.close()
+            except Exception:  # noqa: BLE001, S110 - best-effort cleanup across all threads
+                pass
+
+    def _discard_session(self, session: _PersistentWorkerSession) -> None:
+        if getattr(self._thread_local, "session", None) is session:
+            self._thread_local.session = None
+        with self._sessions_lock:
+            self._all_sessions = [item for item in self._all_sessions if item is not session]
+        session.close()
 
     def _get_or_start_session(self, process_env: dict[str, str] | None) -> _PersistentWorkerSession:
         session: _PersistentWorkerSession | None = getattr(self._thread_local, "session", None)
         if session is not None and session.is_alive():
             return session
         if session is not None:
-            session.close()
+            self._discard_session(session)
         session = _PersistentWorkerSession(
             self._command,
             environment=process_env,
@@ -479,13 +565,17 @@ class SubprocessOCREngine:
                     timeout_seconds=self._timeout_seconds,
                     cancellation_token=current_cancellation_token(),
                 )
-                return self.parse_document(document, page_index)
-            except (ProcessingCancelled, OCREngineTimeoutError, OCREngineProcessError):
+            except (ProcessingCancelled, OCREngineTimeoutError):
+                self._discard_session(session)
+                raise
+            except OCREngineProcessError:
+                if not session.is_alive():
+                    self._discard_session(session)
                 raise
             except Exception:  # noqa: BLE001 - crash/pipe break falls back cleanly
-                session.close()
-                self._thread_local.session = None
+                self._discard_session(session)
                 return self._analyze_page_oneshot(image_path, page_index, process_env)
+            return self.parse_document(document, page_index)
         return self._analyze_page_oneshot(image_path, page_index, process_env)
 
     def parse_document(self, raw: Any, page_index: int) -> PageOCRResult:

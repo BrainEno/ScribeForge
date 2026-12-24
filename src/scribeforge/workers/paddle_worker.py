@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import os
 import sys
+import threading
 from collections.abc import Mapping
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -35,9 +37,35 @@ def locked_model_directories() -> dict[str, Path]:
     return paths
 
 
-def _register_windows_nvidia_dll_dirs() -> None:
-    """Expose bundled PyPI NVIDIA CUDA/cuDNN DLLs to PaddlePaddle on Windows."""
+_WINDOWS_DLL_DIR_LOCK = threading.Lock()
+_WINDOWS_DLL_DIR_HANDLES: dict[str, Any] = {}
+_WINDOWS_DLL_ATEXIT_REGISTERED = False
 
+
+def release_windows_nvidia_dll_dirs() -> None:
+    """Release any retained ``os.add_dll_directory`` handles cleanly."""
+
+    with _WINDOWS_DLL_DIR_LOCK:
+        handles = list(_WINDOWS_DLL_DIR_HANDLES.values())
+        _WINDOWS_DLL_DIR_HANDLES.clear()
+    for handle in handles:
+        close_fn = getattr(handle, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+            except Exception:  # noqa: BLE001, S110 - safe idempotent teardown
+                pass
+
+
+def _register_windows_nvidia_dll_dirs() -> None:
+    """Expose bundled PyPI NVIDIA CUDA/cuDNN DLLs to PaddlePaddle on Windows.
+
+    ``os.add_dll_directory`` unregisters the directory as soon as its returned
+    handle is garbage-collected, so handles are retained in a module-level
+    registry for the lifetime of the worker process and released at teardown.
+    """
+
+    global _WINDOWS_DLL_ATEXIT_REGISTERED
     if sys.platform != "win32":
         return
     nvidia_root = Path(sys.prefix) / "Lib" / "site-packages" / "nvidia"
@@ -46,19 +74,40 @@ def _register_windows_nvidia_dll_dirs() -> None:
     dll_dirs = [str(p) for p in sorted(nvidia_root.glob("*/bin")) if p.is_dir()]
     if not dll_dirs:
         return
-    current_path = os.environ.get("PATH", "")
-    missing = [d for d in dll_dirs if d not in current_path]
-    if missing:
-        os.environ["PATH"] = (
-            os.pathsep.join((*missing, current_path)) if current_path else os.pathsep.join(missing)
-        )
-    add_dll = getattr(os, "add_dll_directory", None)
-    if callable(add_dll):
+    with _WINDOWS_DLL_DIR_LOCK:
+        current_path = os.environ.get("PATH", "")
+        existing_entries = {
+            os.path.normcase(os.path.normpath(entry))
+            for entry in current_path.split(os.pathsep)
+            if entry.strip()
+        }
+        missing: list[str] = []
         for dll_dir in dll_dirs:
-            try:
-                add_dll(dll_dir)
-            except OSError:
-                continue
+            norm = os.path.normcase(os.path.normpath(dll_dir))
+            if norm not in existing_entries:
+                missing.append(dll_dir)
+                existing_entries.add(norm)
+        if missing:
+            os.environ["PATH"] = (
+                os.pathsep.join((*missing, current_path))
+                if current_path
+                else os.pathsep.join(missing)
+            )
+        add_dll = getattr(os, "add_dll_directory", None)
+        if callable(add_dll):
+            for dll_dir in dll_dirs:
+                norm = os.path.normcase(os.path.normpath(dll_dir))
+                if norm in _WINDOWS_DLL_DIR_HANDLES:
+                    continue
+                try:
+                    handle = add_dll(dll_dir)
+                except OSError:
+                    continue
+                if handle is not None:
+                    _WINDOWS_DLL_DIR_HANDLES[norm] = handle
+            if _WINDOWS_DLL_DIR_HANDLES and not _WINDOWS_DLL_ATEXIT_REGISTERED:
+                atexit.register(release_windows_nvidia_dll_dirs)
+                _WINDOWS_DLL_ATEXIT_REGISTERED = True
 
 
 def detect_paddle_device() -> str:
@@ -495,29 +544,32 @@ def main() -> None:
         help="Keep the PaddleOCR model warm in memory and process JSONL requests on stdin.",
     )
     args = parser.parse_args()
-    model_directories = locked_model_directories()
-    device = detect_paddle_device()
-    if args.serve:
-        _run_persistent_server(model_directories, device)
-        return
-    if not args.image or args.page_index is None:
-        parser.error("--image and --page-index are required unless --serve is set")
-    with TemporaryDirectory(prefix="scribeforge-paddle-") as tmp:
-        output_dir = Path(tmp)
-        run_engine_command(
-            (
-                *build_command(
-                    args.image,
-                    model_directories=model_directories,
-                    device=device if device != "cpu" else None,
-                ),
-                "--save_path",
-                str(output_dir),
+    try:
+        model_directories = locked_model_directories()
+        device = detect_paddle_device()
+        if args.serve:
+            _run_persistent_server(model_directories, device)
+            return
+        if not args.image or args.page_index is None:
+            parser.error("--image and --page-index are required unless --serve is set")
+        with TemporaryDirectory(prefix="scribeforge-paddle-") as tmp:
+            output_dir = Path(tmp)
+            run_engine_command(
+                (
+                    *build_command(
+                        args.image,
+                        model_directories=model_directories,
+                        device=device if device != "cpu" else None,
+                    ),
+                    "--save_path",
+                    str(output_dir),
+                )
             )
-        )
-        result_path = output_dir / f"{Path(args.image).stem}_res.json"
-        raw = json.loads(result_path.read_text(encoding="utf-8"))
-    _write_json_line(_document_from_raw(raw, args.image, args.page_index))
+            result_path = output_dir / f"{Path(args.image).stem}_res.json"
+            raw = json.loads(result_path.read_text(encoding="utf-8"))
+        _write_json_line(_document_from_raw(raw, args.image, args.page_index))
+    finally:
+        release_windows_nvidia_dll_dirs()
 
 
 if __name__ == "__main__":

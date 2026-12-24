@@ -572,17 +572,25 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
                     onNavigateTab: (index) =>
                         setState(() => _selectedIndex = index),
                     onImportPdf: () async {
+                      final previousPdf = _pdfPath;
                       await _pickPdf();
-                      return _pdfPath != null;
+                      return _pdfPath != null && _pdfPath != previousPdf;
                     },
                     onStartProcessing: _runProcess,
                     onExportEpub: () async {
                       setState(() => _exportFormat = 'epub');
+                      if (_projectStorePath == null ||
+                          _projectStatus == null ||
+                          !_projectCanExport) {
+                        return BeginnerActionOutcome.failed;
+                      }
                       if (_exportOutputController.text.trim().isEmpty) {
                         await _pickExportOutput();
                       }
                       final outputPath = _exportOutputController.text.trim();
-                      if (outputPath.isEmpty) return;
+                      if (outputPath.isEmpty) {
+                        return BeginnerActionOutcome.cancelled;
+                      }
                       final title = _exportTitleController.text.trim().isEmpty
                           ? (_projectStatus?.title ?? 'ScribeForge Book')
                           : _exportTitleController.text.trim();
@@ -590,11 +598,14 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
                           _exportLanguageController.text.trim().isEmpty
                           ? 'zh'
                           : _exportLanguageController.text.trim();
-                      await _runExport(
+                      final exported = await _runExport(
                         outputPath: outputPath,
                         title: title,
                         language: language,
                       );
+                      return exported
+                          ? BeginnerActionOutcome.succeeded
+                          : BeginnerActionOutcome.failed;
                     },
                     onFinish: _completeBeginnerTour,
                     onSkip: _completeBeginnerTour,
@@ -659,7 +670,16 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
 
   void _completeBeginnerTour() {
     setState(() => _beginnerTourVisible = false);
-    unawaited(_settingsStore.saveBeginnerTourCompleted(true));
+    unawaited(_persistBeginnerTourCompleted());
+  }
+
+  Future<void> _persistBeginnerTourCompleted() async {
+    final result = await _settingsStore.saveBeginnerTourCompleted(true);
+    if (!result.ok && mounted) {
+      setState(() {
+        _notice = '未能保存新手引导完成状态：${result.error ?? "未知写入错误"}';
+      });
+    }
   }
 
   void _reopenBeginnerTour() {

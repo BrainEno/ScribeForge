@@ -187,7 +187,10 @@ def _process(
             for engine in (engines.primary, engines.secondary):
                 close_fn = getattr(engine, "close", None)
                 if callable(close_fn):
-                    close_fn()
+                    try:
+                        close_fn()
+                    except Exception:  # noqa: BLE001, S110 - never mask OCR exception during cleanup
+                        pass
     except ProcessingCancelled as exc:
         print(f"processing cancelled: {exc}", file=out)
         return EXIT_CANCELLED

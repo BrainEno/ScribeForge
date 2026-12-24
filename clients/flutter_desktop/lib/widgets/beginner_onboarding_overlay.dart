@@ -108,6 +108,10 @@ const List<_TourStepSpec> _kBeginnerTourSteps = <_TourStepSpec>[
   ),
 ];
 
+/// Explicit outcome returned by interactive onboarding actions so the tour
+/// never falsely marks a step or the entire onboarding complete on cancel/error.
+enum BeginnerActionOutcome { succeeded, cancelled, failed }
+
 /// Interactive novice onboarding overlay guiding first-time users through
 /// Import PDF -> Run OCR -> Review -> Export EPUB with live step actions.
 class BeginnerOnboardingOverlay extends StatefulWidget {
@@ -127,7 +131,7 @@ class BeginnerOnboardingOverlay extends StatefulWidget {
   final ValueChanged<int> onNavigateTab;
   final Future<bool> Function() onImportPdf;
   final Future<void> Function() onStartProcessing;
-  final Future<void> Function() onExportEpub;
+  final Future<BeginnerActionOutcome> Function() onExportEpub;
   final VoidCallback onFinish;
   final VoidCallback onSkip;
   final int initialStep;
@@ -140,6 +144,9 @@ class BeginnerOnboardingOverlay extends StatefulWidget {
 class _BeginnerOnboardingOverlayState extends State<BeginnerOnboardingOverlay> {
   late int _stepIndex;
   bool _minimized = false;
+  bool _actionInFlight = false;
+  String? _actionFeedback;
+  bool _actionFeedbackIsError = false;
 
   @override
   void initState() {
@@ -152,37 +159,90 @@ class _BeginnerOnboardingOverlayState extends State<BeginnerOnboardingOverlay> {
     setState(() {
       _stepIndex = clamped;
       _minimized = false;
+      _actionFeedback = null;
+      _actionFeedbackIsError = false;
     });
     widget.onNavigateTab(_kBeginnerTourSteps[clamped].targetTabIndex);
   }
 
+  void _setFeedback(String message, {bool isError = false}) {
+    if (!mounted) return;
+    setState(() {
+      _actionFeedback = message;
+      _actionFeedbackIsError = isError;
+    });
+  }
+
   Future<void> _handlePrimaryAction() async {
-    switch (_stepIndex) {
-      case 0:
-        _goToStep(1);
-      case 1:
-        widget.onNavigateTab(0);
-        final imported = await widget.onImportPdf();
-        if (mounted && (imported || widget.progress.hasPdf)) {
-          _goToStep(2);
-        }
-      case 2:
-        widget.onNavigateTab(1);
-        setState(() => _minimized = true);
-        await widget.onStartProcessing();
-      case 3:
-        widget.onNavigateTab(2);
-        _goToStep(4);
-      case 4:
-        widget.onNavigateTab(4);
-        await widget.onExportEpub();
-        if (mounted) {
-          widget.onFinish();
-        }
+    if (_actionInFlight) return;
+    setState(() {
+      _actionInFlight = true;
+      _actionFeedback = null;
+      _actionFeedbackIsError = false;
+    });
+    try {
+      switch (_stepIndex) {
+        case 0:
+          _goToStep(1);
+        case 1:
+          widget.onNavigateTab(0);
+          try {
+            final imported = await widget.onImportPdf();
+            if (!mounted) return;
+            if (imported) {
+              _goToStep(2);
+            } else {
+              _setFeedback('未导入 PDF 文件，可重新选择一本扫描书后再继续。');
+            }
+          } catch (_) {
+            _setFeedback('导入 PDF 失败，请检查文件是否有效后重试。', isError: true);
+          }
+        case 2:
+          if (!widget.progress.hasPdf) {
+            _setFeedback('请先返回第 1 步导入一本 PDF 扫描书，再启动识别。', isError: true);
+            return;
+          }
+          widget.onNavigateTab(1);
+          setState(() => _minimized = true);
+          try {
+            await widget.onStartProcessing();
+          } catch (_) {
+            if (mounted) {
+              setState(() => _minimized = false);
+              _setFeedback('启动识别失败，请检查运行环境或稍后重试。', isError: true);
+            }
+          }
+        case 3:
+          widget.onNavigateTab(2);
+          _goToStep(4);
+        case 4:
+          widget.onNavigateTab(4);
+          try {
+            final outcome = await widget.onExportEpub();
+            if (!mounted) return;
+            switch (outcome) {
+              case BeginnerActionOutcome.succeeded:
+                widget.onFinish();
+              case BeginnerActionOutcome.cancelled:
+                _setFeedback('已取消选择保存位置，新手引导保留在当前步骤，可随时重试导出。');
+              case BeginnerActionOutcome.failed:
+                _setFeedback('导出 EPUB 未成功，请先完成识别或检查导出设置后重试。', isError: true);
+            }
+          } catch (_) {
+            _setFeedback('导出 EPUB 时发生异常，请检查输出目录权限后重试。', isError: true);
+          }
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _actionInFlight = false);
+      }
     }
   }
 
   String? _liveStatusLabel() {
+    if (_actionFeedback != null) {
+      return _actionFeedback;
+    }
     final p = widget.progress;
     switch (_stepIndex) {
       case 1:
@@ -196,6 +256,9 @@ class _BeginnerOnboardingOverlayState extends State<BeginnerOnboardingOverlay> {
         }
         if (p.ocrCompleted) {
           return '已完成：全部 ${p.pagesTotal} 页均已识别完成';
+        }
+        if (p.pagesTotal > 0 && p.pagesCompleted > 0) {
+          return '识别已暂停：已完成 ${p.pagesCompleted} / ${p.pagesTotal} 页，点击下方按钮可断点续跑';
         }
         return p.hasPdf ? '准备就绪：点击下方按钮即可开始识别' : '请先回到第 1 步选择一本 PDF';
       case 3:
@@ -211,6 +274,9 @@ class _BeginnerOnboardingOverlayState extends State<BeginnerOnboardingOverlay> {
   }
 
   bool _isStepSatisfied() {
+    if (_actionFeedback != null) {
+      return false;
+    }
     final p = widget.progress;
     return switch (_stepIndex) {
       1 => p.hasPdf,
@@ -392,14 +458,20 @@ class _BeginnerOnboardingOverlayState extends State<BeginnerOnboardingOverlay> {
                           vertical: ScribeSpacing.x25,
                         ),
                         decoration: BoxDecoration(
-                          color: satisfied
+                          color: _actionFeedbackIsError
+                              ? theme.colorScheme.errorContainer
+                              : satisfied
                               ? ScribePalette.successSurface
                               : ScribePalette.infoSurface,
                           borderRadius: BorderRadius.circular(
                             ScribeRadii.control,
                           ),
                           border: Border.all(
-                            color: satisfied
+                            color: _actionFeedbackIsError
+                                ? theme.colorScheme.error.withValues(
+                                    alpha: 0.35,
+                                  )
+                                : satisfied
                                 ? ScribePalette.success.withValues(alpha: 0.28)
                                 : ScribePalette.info.withValues(alpha: 0.24),
                           ),
@@ -407,11 +479,15 @@ class _BeginnerOnboardingOverlayState extends State<BeginnerOnboardingOverlay> {
                         child: Row(
                           children: <Widget>[
                             Icon(
-                              satisfied
+                              _actionFeedbackIsError
+                                  ? Icons.error_outline
+                                  : satisfied
                                   ? Icons.check_circle_outline
                                   : Icons.info_outline,
                               size: 16,
-                              color: satisfied
+                              color: _actionFeedbackIsError
+                                  ? theme.colorScheme.error
+                                  : satisfied
                                   ? ScribePalette.success
                                   : ScribePalette.info,
                             ),
@@ -422,7 +498,9 @@ class _BeginnerOnboardingOverlayState extends State<BeginnerOnboardingOverlay> {
                                 key: const ValueKey('beginner-tour-status'),
                                 style: TextStyle(
                                   fontSize: ScribeType.caption,
-                                  color: satisfied
+                                  color: _actionFeedbackIsError
+                                      ? theme.colorScheme.error
+                                      : satisfied
                                       ? ScribePalette.success
                                       : ScribePalette.info,
                                   fontWeight: FontWeight.w600,
@@ -489,7 +567,8 @@ class _BeginnerOnboardingOverlayState extends State<BeginnerOnboardingOverlay> {
                                 key: const ValueKey(
                                   'beginner-tour-primary-action',
                                 ),
-                                onPressed: widget.progress.busy
+                                onPressed:
+                                    (widget.progress.busy || _actionInFlight)
                                     ? null
                                     : () => _handlePrimaryAction(),
                                 icon: Icon(

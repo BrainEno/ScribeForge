@@ -30,18 +30,25 @@ def _is_blackwell_gpu(name: str) -> bool:
 
 def _resolve_existing_path(path_text: str) -> Path:
     """Walk up to the nearest existing ancestor so disk_usage works for new dirs."""
-    candidate = Path(path_text).expanduser()
+    cleaned = path_text.strip()
+    if not cleaned:
+        cleaned = os.path.expanduser("~")
+    candidate = Path(cleaned).expanduser()
     try:
         candidate = candidate.resolve(strict=False)
     except OSError:
         pass
     current = candidate
-    while not current.exists():
+    while True:
+        try:
+            if current.exists():
+                return current
+        except OSError:
+            pass
         parent = current.parent
         if parent == current:
-            break
+            return current
         current = parent
-    return current
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,9 +181,15 @@ def recommend_acceleration(snapshot: HardwareSnapshot) -> AccelerationRecommenda
             )
         if vram >= 12288:
             # Cap worker concurrency conservatively when host RAM is modest (<= 24 GB)
-            # so dual-engine workers + page rendering do not trigger Windows pagefile thrashing.
-            ram_cap = 2 if snapshot.ram_mb <= 26624 else 4
-            concurrency = min(ram_cap, max(2, snapshot.cpu_cores // 4))
+            # or low (< 12 GB) so dual-engine workers + page rendering do not trigger
+            # Windows pagefile thrashing or OOM.
+            if snapshot.ram_mb < 12288:
+                ram_cap = 1
+            elif snapshot.ram_mb <= 26624:
+                ram_cap = 2
+            else:
+                ram_cap = 4
+            concurrency = min(ram_cap, max(1, snapshot.cpu_cores // 4))
             hints_zh.append("已检测到高显存 NVIDIA 显卡，可直接启用 CUDA 双引擎常驻并行加速。")
             hints_en.append(
                 "High-VRAM NVIDIA GPU detected; CUDA dual-engine persistent acceleration ready."
