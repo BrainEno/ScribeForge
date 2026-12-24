@@ -100,6 +100,8 @@ def build_runtime_engine(
     status: Callable[[str], str],
     extra_environment: Mapping[str, str] | None = None,
     timeout_seconds: float = DEFAULT_WORKER_TIMEOUT_SECONDS,
+    vram_mib: int | None = None,
+    persistent: bool = False,
 ) -> SubprocessOCREngine:
     """Build an OCR engine bound to an application-managed backend runtime.
 
@@ -116,10 +118,22 @@ def build_runtime_engine(
     base_path = os.environ.get("PATH", "")
     extra = dict(extra_environment or {})
     extra["PATH"] = f"{python.parent}{os.pathsep}{base_path}" if base_path else str(python.parent)
+    env = runtime_environment(layout, extra)
+    cmd = worker_command(layout, backend, worker_script, os_name)
+    if vram_mib is None and not persistent:
+        return SubprocessOCREngine(
+            name,
+            cmd,
+            environment=env,
+            preflight=preflight,
+            timeout_seconds=timeout_seconds,
+        )
     return SubprocessOCREngine(
         name,
-        worker_command(layout, backend, worker_script, os_name),
-        environment=runtime_environment(layout, extra),
+        cmd,
+        environment=env,
         preflight=preflight,
         timeout_seconds=timeout_seconds,
+        vram_mib=vram_mib,
+        persistent=persistent,
     )

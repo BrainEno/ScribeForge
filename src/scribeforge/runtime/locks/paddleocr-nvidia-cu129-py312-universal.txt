@@ -710,7 +710,7 @@ numpy==2.4.1 \
     #   paddlex
     #   pandas
     #   shapely
-nvidia-cublas-cu12==12.9.0.13 ; platform_machine == 'x86_64' and sys_platform == 'linux' \
+nvidia-cublas-cu12==12.9.0.13 ; (platform_machine == 'x86_64' and sys_platform == 'linux') or sys_platform == 'win32' \
     --hash=sha256:1a2ca56324acaccb0c9ca8fb40647f04a8c4defd076c6230182805324204765c \
     --hash=sha256:752ba5830d4cad93ba49dfe9a5c724cfd864c23073bc5139f56b4d8b44cb82ee \
     --hash=sha256:a525014e22b8adb79d04b70f69fd53d09c7b851002b3d332cd601da3a37276fd
@@ -733,12 +733,12 @@ nvidia-cuda-nvrtc-cu12==12.9.41 ; platform_machine == 'x86_64' and sys_platform 
     --hash=sha256:4b9ae8f5cbdbc35b2f90b0493fe4e03163be8f95cbcfb976d4ea5ee7dd097220 \
     --hash=sha256:c5b97b986b08bddb91bbf347ab02e26c3f9ccd83e41ee80768fc4862331400a8
     # via paddlepaddle-gpu
-nvidia-cuda-runtime-cu12==12.9.37 ; platform_machine == 'x86_64' and sys_platform == 'linux' \
+nvidia-cuda-runtime-cu12==12.9.37 ; (platform_machine == 'x86_64' and sys_platform == 'linux') or sys_platform == 'win32' \
     --hash=sha256:4f981cb23568cb26063cfacd4291bf65f5fbd75ac9abe98ba846aa212ecd59c4 \
     --hash=sha256:60a3ee8b71b2bf8af594e67d2e8e3b0228713cd99be77209a662f1f35c08f105 \
     --hash=sha256:84a750e4d46a32e0b8adc4efdd4021fe49741b1cbbee72421c5400ff9865dd83
     # via paddlepaddle-gpu
-nvidia-cudnn-cu12==9.9.0.52 ; platform_machine == 'x86_64' and sys_platform == 'linux' \
+nvidia-cudnn-cu12==9.9.0.52 ; (platform_machine == 'x86_64' and sys_platform == 'linux') or sys_platform == 'win32' \
     --hash=sha256:4d8d9c350ae3808f51923c409ede03cde12cb47a018ade04babcb2d34a750f71 \
     --hash=sha256:bdfc5081008c3f94ef237cffa6a79b6f7cd709e6018d6dfacf5a7fc7b4434b88 \
     --hash=sha256:d53036b7edad1a85b5d59580defc91e30326746fde21ffc701eb8b4d4695eca1
@@ -817,7 +817,8 @@ paddleocr==3.3.0 \
     --hash=sha256:db2e91f6f6293bb73282097b4e848379dcfb44e9e10d8b04cbee3f51ebdfd539
     # via -r src/scribeforge/runtime/locks/sources/paddleocr-nvidia-cu129-py312-universal.in
 paddlepaddle-gpu==3.2.0 \
-    --hash=sha256:127f7f1afbc7e268080f733718e3c667ebb06d1152dd32861a6201836c8ddba0
+    --hash=sha256:127f7f1afbc7e268080f733718e3c667ebb06d1152dd32861a6201836c8ddba0 \
+    --hash=sha256:db38195c2be09ca11aff6e3a94e19731520d04e38560c4b7412ec770561c2d6c
     # via -r src/scribeforge/runtime/locks/sources/paddleocr-nvidia-cu129-py312-universal.in
 paddlex==3.3.0 \
     --hash=sha256:7c8693f75f32dcaf984b722a6840b6e3a06614b1775d2876bfcede720d3e8dfc \

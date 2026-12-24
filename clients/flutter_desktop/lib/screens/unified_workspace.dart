@@ -47,6 +47,7 @@ import '../services/settings_store.dart';
 import '../services/textless_confirmation_service.dart';
 import '../services/workspace_file_system.dart';
 import '../theme/scribe_theme.dart';
+import '../widgets/beginner_onboarding_overlay.dart';
 import '../widgets/command_palette_dialog.dart';
 import '../widgets/shortcut_cheatsheet_overlay.dart';
 import '../widgets/workspace_components.dart';
@@ -112,6 +113,7 @@ class UnifiedWorkspace extends StatefulWidget {
     this.cliPathValidator,
     this.reportLoader,
     this.onLocaleChanged,
+    this.enableFirstRunTourOverlay = false,
   });
 
   final ScribeForgeCliExecutor? cliExecutor;
@@ -124,6 +126,7 @@ class UnifiedWorkspace extends StatefulWidget {
   final BackendEnvironmentProvisioner? backendProvisioner;
   final PythonLocator? pythonLocator;
   final ValueChanged<Locale>? onLocaleChanged;
+  final bool enableFirstRunTourOverlay;
 
   @override
   State<UnifiedWorkspace> createState() => _UnifiedWorkspaceState();
@@ -177,6 +180,8 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
   SettingsCorruption? _settingsCorruption;
   bool _settingsLoading = true;
   FileSystemException? _settingsReadError;
+  bool _beginnerTourVisible = false;
+  int _beginnerTourSession = 0;
 
   ProjectStatusSnapshot? _projectStatus;
   bool _statusLoading = false;
@@ -278,6 +283,7 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
     late final String backendSourcePath;
     late final String? lastProjectStore;
     late final RecentProjects recentProjects;
+    var beginnerTourCompleted = true;
     try {
       executable = await _settingsStore.loadCliExecutable();
       vlmSettings = await _settingsStore.loadVlmSettings();
@@ -285,6 +291,14 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
       backendPython = await _settingsStore.loadBackendPython();
       backendSourcePath = await _settingsStore.loadBackendSourcePath();
       lastProjectStore = await _settingsStore.loadLastProjectStore();
+      if (widget.enableFirstRunTourOverlay) {
+        try {
+          beginnerTourCompleted = await _settingsStore
+              .loadBeginnerTourCompleted();
+        } catch (_) {
+          beginnerTourCompleted = false;
+        }
+      }
       // A library read must never block the workspace from opening: if it
       // throws, the page degrades to "no remembered projects" and the user can
       // still import or pick a folder. Anything else would make one corrupt
@@ -323,6 +337,8 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
       _lastProjectStorePath = lastProjectStore;
       _recentProjects = recentProjects;
       _recentProjectsLoading = false;
+      _beginnerTourVisible =
+          widget.enableFirstRunTourOverlay && !beginnerTourCompleted;
       if (corruption != null) {
         _settingsCorruption = corruption;
         _notice = corruption.message;
@@ -473,60 +489,127 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
               const SingleActivator(LogicalKeyboardKey.slash, meta: true):
                   _openShortcutCheatsheet,
             },
-            child: WorkspaceShell(
-              destinations: _destinations(strings),
-              selectedIndex: _selectedIndex,
-              onSelect: (index) => setState(() => _selectedIndex = index),
-              actions: _buildToolbarActions(context, strings),
-              notices: <Widget>[_buildNoticeBar(), _buildNextStepBar()],
-              pages: <Widget>[
-                _buildLibraryPage(),
-                _buildProcessPage(),
-                _buildReviewPage(),
-                _buildCandidateComparisonPage(),
-                _buildExportPage(),
-                _buildProjectSafetyPage(),
-                this._buildSettingsPage(),
+            child: Stack(
+              children: <Widget>[
+                WorkspaceShell(
+                  destinations: _destinations(strings),
+                  selectedIndex: _selectedIndex,
+                  onSelect: (index) => setState(() => _selectedIndex = index),
+                  actions: _buildToolbarActions(context, strings),
+                  notices: <Widget>[_buildNoticeBar(), _buildNextStepBar()],
+                  pages: <Widget>[
+                    _buildLibraryPage(),
+                    _buildProcessPage(),
+                    _buildReviewPage(),
+                    _buildCandidateComparisonPage(),
+                    _buildExportPage(),
+                    _buildProjectSafetyPage(),
+                    this._buildSettingsPage(),
 
-                CommercialPublishingStudioScreen(
-                  bookTitle: '商业出版工作室',
-                  storePath: _projectStorePath,
-                  analysisService: ProAnalysisService(),
-                  isLiveProjectMode: true,
-                  layoutSnapshot: const LayoutAnalysisSnapshot(
-                    pageNumber: 1,
-                    writingDirection: 'horizontal_lr',
-                    columnCount: 1,
-                    isMultiColumn: false,
-                    isBilingual: false,
-                    confidence: 1.0,
-                    quarantinedNoiseCount: 0,
-                    keptLineCount: 0,
-                    orderedBlockIds: <String>[],
-                    diagnostics: <String>[],
-                  ),
-                  overlayBlocks: const <LayoutOverlayBlock>[],
-                  tocNodes: const <TocNodeItem>[],
-                  footnotes: const <FootnoteLinkItem>[],
-                  proofingSuggestions: const <ProofingRuleSuggestionItem>[],
-                  driftItems: const <GlossaryDriftItem>[],
-                  preflightScorecard: const BookPreflightScorecard(
-                    overallScore: 0,
-                    grade: 'N/A',
-                    gate: PreflightGate.passWithWarnings,
-                    totalPages: 0,
-                    criticalCount: 0,
-                    warningCount: 0,
-                    dimensions: <PreflightDimensionScore>[],
-                    issues: <PreflightIssueItem>[],
-                    priorityPages: <PriorityReviewPageItem>[],
-                    passedChecks: <String>[],
-                  ),
-                  distributionChannels: const <StoreDistributionItem>[],
-                  onJumpToPage: (page) {
-                    setState(() => _selectedIndex = 2);
-                  },
+                    CommercialPublishingStudioScreen(
+                      bookTitle: '商业出版工作室',
+                      storePath: _projectStorePath,
+                      analysisService: ProAnalysisService(),
+                      isLiveProjectMode: true,
+                      layoutSnapshot: const LayoutAnalysisSnapshot(
+                        pageNumber: 1,
+                        writingDirection: 'horizontal_lr',
+                        columnCount: 1,
+                        isMultiColumn: false,
+                        isBilingual: false,
+                        confidence: 1.0,
+                        quarantinedNoiseCount: 0,
+                        keptLineCount: 0,
+                        orderedBlockIds: <String>[],
+                        diagnostics: <String>[],
+                      ),
+                      overlayBlocks: const <LayoutOverlayBlock>[],
+                      tocNodes: const <TocNodeItem>[],
+                      footnotes: const <FootnoteLinkItem>[],
+                      proofingSuggestions: const <ProofingRuleSuggestionItem>[],
+                      driftItems: const <GlossaryDriftItem>[],
+                      preflightScorecard: const BookPreflightScorecard(
+                        overallScore: 0,
+                        grade: 'N/A',
+                        gate: PreflightGate.passWithWarnings,
+                        totalPages: 0,
+                        criticalCount: 0,
+                        warningCount: 0,
+                        dimensions: <PreflightDimensionScore>[],
+                        issues: <PreflightIssueItem>[],
+                        priorityPages: <PriorityReviewPageItem>[],
+                        passedChecks: <String>[],
+                      ),
+                      distributionChannels: const <StoreDistributionItem>[],
+                      onJumpToPage: (page) {
+                        setState(() => _selectedIndex = 2);
+                      },
+                    ),
+                  ],
                 ),
+                if (_beginnerTourVisible)
+                  BeginnerOnboardingOverlay(
+                    key: ValueKey('beginner-tour-$_beginnerTourSession'),
+                    progress: BeginnerOnboardingProgress(
+                      hasPdf: _pdfPath != null,
+                      pdfName: _pdfPath == null
+                          ? null
+                          : _pdfPath!.split(RegExp(r'[/\\]')).last,
+                      processing: _processing,
+                      pagesCompleted:
+                          _projectStatus?.pagesWithBothOcrSuccess ?? 0,
+                      pagesTotal:
+                          _projectStatus?.sourcePagesTotal ??
+                          _projectStatus?.pagesTotal ??
+                          0,
+                      reviewQueued: _projectStatus?.reviewQueued ?? 0,
+                      canExport:
+                          _projectCanExport &&
+                          (_projectStatus?.pagesWithBothOcrSuccess ?? 0) > 0,
+                      busy: _busy,
+                      selectedTabIndex: _selectedIndex,
+                    ),
+                    onNavigateTab: (index) =>
+                        setState(() => _selectedIndex = index),
+                    onImportPdf: () async {
+                      final previousPdf = _pdfPath;
+                      await _pickPdf();
+                      return _pdfPath != null && _pdfPath != previousPdf;
+                    },
+                    onStartProcessing: _runProcess,
+                    onExportEpub: () async {
+                      setState(() => _exportFormat = 'epub');
+                      if (_projectStorePath == null ||
+                          _projectStatus == null ||
+                          !_projectCanExport) {
+                        return BeginnerActionOutcome.failed;
+                      }
+                      if (_exportOutputController.text.trim().isEmpty) {
+                        await _pickExportOutput();
+                      }
+                      final outputPath = _exportOutputController.text.trim();
+                      if (outputPath.isEmpty) {
+                        return BeginnerActionOutcome.cancelled;
+                      }
+                      final title = _exportTitleController.text.trim().isEmpty
+                          ? (_projectStatus?.title ?? 'ScribeForge Book')
+                          : _exportTitleController.text.trim();
+                      final language =
+                          _exportLanguageController.text.trim().isEmpty
+                          ? 'zh'
+                          : _exportLanguageController.text.trim();
+                      final exported = await _runExport(
+                        outputPath: outputPath,
+                        title: title,
+                        language: language,
+                      );
+                      return exported
+                          ? BeginnerActionOutcome.succeeded
+                          : BeginnerActionOutcome.failed;
+                    },
+                    onFinish: _completeBeginnerTour,
+                    onSkip: _completeBeginnerTour,
+                  ),
               ],
             ),
           );
@@ -583,6 +666,27 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
         ),
       ),
     );
+  }
+
+  void _completeBeginnerTour() {
+    setState(() => _beginnerTourVisible = false);
+    unawaited(_persistBeginnerTourCompleted());
+  }
+
+  Future<void> _persistBeginnerTourCompleted() async {
+    final result = await _settingsStore.saveBeginnerTourCompleted(true);
+    if (!result.ok && mounted) {
+      setState(() {
+        _notice = '未能保存新手引导完成状态：${result.error ?? "未知写入错误"}';
+      });
+    }
+  }
+
+  void _reopenBeginnerTour() {
+    setState(() {
+      _beginnerTourSession += 1;
+      _beginnerTourVisible = true;
+    });
   }
 
   void _showInitialization() {
@@ -824,6 +928,14 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
         )
       else
         const SizedBox(width: ScribeSpacing.x15),
+      IconButton(
+        key: const ValueKey('beginner-tour-button'),
+        style: iconStyle,
+        icon: const Icon(Icons.tips_and_updates_outlined, size: 20),
+        tooltip: '新手引导：从导入 PDF 到导出 EPUB',
+        onPressed: _reopenBeginnerTour,
+      ),
+      const SizedBox(width: ScribeSpacing.x15),
       IconButton(
         key: const ValueKey('onboarding-wizard-button'),
         style: iconStyle,
