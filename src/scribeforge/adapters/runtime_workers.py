@@ -118,17 +118,22 @@ def build_runtime_engine(
     base_path = os.environ.get("PATH", "")
     extra = dict(extra_environment or {})
     extra["PATH"] = f"{python.parent}{os.pathsep}{base_path}" if base_path else str(python.parent)
-    engine_kwargs: dict[str, object] = {
-        "environment": runtime_environment(layout, extra),
-        "preflight": preflight,
-        "timeout_seconds": timeout_seconds,
-    }
-    if vram_mib is not None:
-        engine_kwargs["vram_mib"] = vram_mib
-    if persistent:
-        engine_kwargs["persistent"] = persistent
+    env = runtime_environment(layout, extra)
+    cmd = worker_command(layout, backend, worker_script, os_name)
+    if vram_mib is None and not persistent:
+        return SubprocessOCREngine(
+            name,
+            cmd,
+            environment=env,
+            preflight=preflight,
+            timeout_seconds=timeout_seconds,
+        )
     return SubprocessOCREngine(
         name,
-        worker_command(layout, backend, worker_script, os_name),
-        **engine_kwargs,
+        cmd,
+        environment=env,
+        preflight=preflight,
+        timeout_seconds=timeout_seconds,
+        vram_mib=vram_mib,
+        persistent=persistent,
     )
