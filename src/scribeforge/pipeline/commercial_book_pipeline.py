@@ -309,3 +309,18 @@ def run_commercial_book_pipeline(
         selected_theme=selected_theme,
         compiled_css=compiled_css,
     )
+
+
+# Re-export 12-stage stateful commercial workflow & SQLite project bridge
+from scribeforge.pipeline.staged_commercial_workflow import (  # noqa: F401
+    PageProcessingRecord,
+    PipelineStageName,
+    StagedCommercialWorkflowResult,
+    StagedWorkflowConfig,
+    StageExecutionRecord,
+    StageStatus,
+    apply_project_proofing_decision,
+    build_project_studio_snapshot,
+    run_scan_restore_preview,
+    run_staged_commercial_workflow,
+)

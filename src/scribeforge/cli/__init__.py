@@ -417,6 +417,13 @@ def _dispatch(
     if args.command == "process" and args.cancelable:
         _start_cancel_control(token)
     with cancellation_scope(token):
+        if args.command in (
+            "commercial-pipeline",
+            "project-studio-snapshot",
+            "apply-proofing-decision",
+            "scan-restore-preview",
+        ):
+            return int(args.func(args))
         if args.command == "repair":
             return _repair(args, out, factory)
         return _process(

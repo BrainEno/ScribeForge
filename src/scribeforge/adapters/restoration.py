@@ -496,6 +496,7 @@ def despeckle_binary_mask(
     gray: np.ndarray,
     *,
     max_speck_area: int = 12,
+    protect_adjacent_strokes: bool = True,
 ) -> tuple[np.ndarray, int]:
     """Remove isolated tiny dust specks from a grayscale/binary scan.
 

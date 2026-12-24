@@ -21,6 +21,7 @@ import numpy as np
 from PIL import Image
 
 from scribeforge.adapters.image_preprocess import otsu_threshold
+from scribeforge.domain.coordinate_transform import CoordinateTransform
 from scribeforge.domain.spread import (
     GutterAnalysis,
     SplitPageRegion,
@@ -39,6 +40,9 @@ class SplitSpreadResult:
     analysis: GutterAnalysis
     regions: tuple[SplitPageRegion, ...]
     pages: tuple[Image.Image, ...]
+    coordinate_transforms: tuple[CoordinateTransform, ...] = ()
+    needs_manual_review: bool = False
+    review_reasons: tuple[str, ...] = ()
 
 
 def _smooth_1d(signal: np.ndarray, radius: int) -> np.ndarray:
@@ -289,6 +293,45 @@ def analyze_spread_gutter(
     )
 
 
+def _detect_spanning_bridge_ratio(gray: np.ndarray, split_x: int) -> float:
+    h, w = gray.shape
+    if w < 20 or h < 20:
+        return 0.0
+    band_half = max(3, min(14, w // 40))
+    x0 = max(0, split_x - band_half)
+    x1 = min(w, split_x + band_half + 1)
+    strip = gray[int(h * 0.10) : max(int(h * 0.10) + 1, int(h * 0.90)), x0:x1]
+    if strip.size == 0:
+        return 0.0
+    paper_p90 = float(np.percentile(gray, 90))
+    dark_thresh = max(40.0, paper_p90 - 45.0)
+    dark_mask = strip < dark_thresh
+    row_crossing = np.mean(dark_mask, axis=1) >= 0.72
+    return float(np.mean(row_crossing))
+
+
+def _evaluate_split_review_flags(
+    image: Image.Image,
+    analysis: GutterAnalysis,
+) -> tuple[bool, tuple[str, ...]]:
+    reasons: list[str] = []
+    gray = np.asarray(image.convert("L"), dtype=np.float64)
+    if analysis.is_spread:
+        if analysis.gutter_width_px < max(10, int(analysis.image_width * 0.015)):
+            reasons.append("ultra_narrow_gutter")
+        if abs(analysis.split_ratio - 0.5) > 0.08:
+            reasons.append("asymmetric_two_page_spread")
+        if analysis.symmetry_score < 0.35:
+            reasons.append("single_side_dominant_content")
+        if _detect_spanning_bridge_ratio(gray, analysis.split_x) >= 0.12:
+            reasons.append("possible_spanning_illustration_or_table")
+        if analysis.gutter_score < 0.65:
+            reasons.append("low_split_confidence")
+    elif analysis.aspect_ratio >= 1.35 and analysis.gutter_score >= 0.42:
+        reasons.append("ambiguous_landscape_spread_candidate")
+    return (len(reasons) > 0, tuple(reasons))
+
+
 def split_spread_image(
     image: Image.Image,
     config: SpreadSplitConfig | None = None,
@@ -304,5 +347,26 @@ def split_spread_image(
     cfg = config or SpreadSplitConfig()
     analysis = analyze_spread_gutter(image, cfg)
     regions = compute_split_regions(analysis, cfg)
+    orig_w, orig_h = image.size
     pages = tuple(image.crop((r.x0, r.y0, r.x1, r.y1)).copy() for r in regions)
-    return SplitSpreadResult(analysis=analysis, regions=regions, pages=pages)
+    transforms = tuple(
+        CoordinateTransform(
+            stage="spread_split",
+            src_width=orig_w,
+            src_height=orig_h,
+            dst_width=r.x1 - r.x0,
+            dst_height=r.y1 - r.y0,
+            offset_x=float(r.x0),
+            offset_y=float(r.y0),
+        )
+        for r in regions
+    )
+    needs_review, review_reasons = _evaluate_split_review_flags(image, analysis)
+    return SplitSpreadResult(
+        analysis=analysis,
+        regions=regions,
+        pages=pages,
+        coordinate_transforms=transforms,
+        needs_manual_review=needs_review,
+        review_reasons=review_reasons,
+    )

@@ -15,6 +15,7 @@ import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
+from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
 
@@ -183,6 +184,7 @@ def generate_onix3_xml(metadata: BookReleaseMetadata) -> str:
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<ONIXMessage release="3.0">\n'
+        "  <Header><Sender><SenderName>ScribeForge Publishing</SenderName></Sender><SentDateTime>20260101T0000Z</SentDateTime></Header>\n"
         "  <Product>\n"
         f"    <RecordReference>scribeforge.{isbn_xml}</RecordReference>\n"
         "    <NotificationType>03</NotificationType>\n"
@@ -229,4 +231,394 @@ def generate_onix3_xml(metadata: BookReleaseMetadata) -> str:
         "    </PublishingDetail>\n"
         "  </Product>\n"
         "</ONIXMessage>\n"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Stage 5: Commercial Publishing Strict Validation & On-Disk Release Integrity
+# ---------------------------------------------------------------------------
+
+import json as _json
+import xml.etree.ElementTree as _ET
+from datetime import date as _date
+from pathlib import Path as _Path
+
+IMPLEMENTED_RELEASE_FORMATS: frozenset[ArtifactFormat] = frozenset(
+    {
+        ArtifactFormat.EPUB3,
+        ArtifactFormat.MOBI,
+        ArtifactFormat.PDF_PRINT,
+        ArtifactFormat.HTML5,
+        ArtifactFormat.MARKDOWN,
+        ArtifactFormat.DOCX,
+    }
+)
+
+_VALID_ISO639_CODES: frozenset[str] = frozenset(
+    {
+        "zh",
+        "en",
+        "ja",
+        "ko",
+        "fr",
+        "de",
+        "es",
+        "it",
+        "pt",
+        "ru",
+        "ar",
+        "hi",
+        "la",
+        "el",
+        "nl",
+        "sv",
+        "pl",
+        "tr",
+        "vi",
+        "th",
+        "zho",
+        "chi",
+        "eng",
+        "jpn",
+        "kor",
+        "fra",
+        "deu",
+        "spa",
+        "ita",
+    }
+)
+
+_PLACEHOLDER_MARKERS: frozenset[str] = frozenset(
+    {"untitled", "unknown", "tbd", "todo", "n/a", "placeholder", "test book"}
+)
+
+
+def validate_isbn13(isbn: str) -> tuple[bool, str]:
+    """Validate GS1 ISBN-13 format and check digit."""
+
+    digits = "".join(ch for ch in isbn if ch.isdigit())
+    if len(digits) != 13:
+        return False, f"ISBN-13 must contain exactly 13 digits (got {len(digits)})"
+    if not digits.startswith(("978", "979")):
+        return False, "ISBN-13 must start with GS1 prefix 978 or 979"
+    total = sum(int(d) * (1 if idx % 2 == 0 else 3) for idx, d in enumerate(digits[:12]))
+    expected_check = (10 - (total % 10)) % 10
+    if int(digits[12]) != expected_check:
+        return (
+            False,
+            f"ISBN-13 check digit mismatch: expected {expected_check}, got {digits[12]}",
+        )
+    return True, digits
+
+
+def validate_publication_date(date_str: str) -> tuple[bool, str]:
+    """Validate ISO-8601 calendar publication date (YYYY-MM-DD or YYYYMMDD)."""
+
+    cleaned = date_str.strip()
+    if len(cleaned) == 8 and cleaned.isdigit():
+        iso_str = f"{cleaned[:4]}-{cleaned[4:6]}-{cleaned[6:8]}"
+    elif len(cleaned) == 10 and cleaned[4] == "-" and cleaned[7] == "-":
+        iso_str = cleaned
+    else:
+        return False, f"Publication date must be YYYY-MM-DD or YYYYMMDD (got {date_str!r})"
+    try:
+        parsed = _date.fromisoformat(iso_str)
+    except ValueError as exc:
+        return False, f"Invalid calendar publication date {date_str!r}: {exc}"
+    if parsed.year < 1450 or parsed.year > 2100:
+        return False, f"Publication year out of plausible range: {parsed.year}"
+    return True, parsed.strftime("%Y%m%d")
+
+
+def validate_iso639_language(language: str) -> tuple[bool, str]:
+    """Validate ISO-639 / BCP-47 primary language tag."""
+
+    cleaned = language.strip()
+    if not cleaned:
+        return False, "Language code is required"
+    primary = cleaned.split("-")[0].lower()
+    if primary not in _VALID_ISO639_CODES:
+        return False, f"Unsupported or invalid ISO-639 language code: {language!r}"
+    return True, cleaned
+
+
+def validate_release_metadata(
+    metadata: BookReleaseMetadata,
+    *,
+    require_isbn13: bool = False,
+) -> list[str]:
+    """Validate commercial release metadata without silently accepting placeholders."""
+
+    errors: list[str] = []
+    if not metadata.title.strip() or metadata.title.strip().lower() in _PLACEHOLDER_MARKERS:
+        errors.append("Missing or placeholder book title")
+    if not metadata.authors or all(
+        (not a.strip()) or a.strip().lower() in _PLACEHOLDER_MARKERS for a in metadata.authors
+    ):
+        errors.append("At least one real author name is required")
+    if not metadata.publisher.strip() or metadata.publisher.strip().lower() in _PLACEHOLDER_MARKERS:
+        errors.append("Missing or placeholder publisher name")
+
+    ok_lang, msg_lang = validate_iso639_language(metadata.language_iso639)
+    if not ok_lang:
+        errors.append(msg_lang)
+
+    if metadata.publication_date_yyyymmdd.strip():
+        ok_date, msg_date = validate_publication_date(metadata.publication_date_yyyymmdd)
+        if not ok_date:
+            errors.append(msg_date)
+    else:
+        errors.append(
+            "Publication date (YYYYMMDD or YYYY-MM-DD) is required for commercial release"
+        )
+
+    if metadata.isbn13.strip():
+        ok_isbn, msg_isbn = validate_isbn13(metadata.isbn13)
+        if not ok_isbn:
+            errors.append(msg_isbn)
+    elif require_isbn13:
+        errors.append("ISBN-13 is required for commercial distribution")
+
+    return errors
+
+
+def validate_onix3_xml(xml_text: str) -> tuple[bool, list[str]]:
+    """Validate ONIX 3.0 XML well-formedness, namespace/root, required nodes, and ISBN-13."""
+
+    errors: list[str] = []
+    try:
+        root = _ET.fromstring(xml_text)
+    except _ET.ParseError as exc:
+        return False, [f"Malformed ONIX 3.0 XML: {exc}"]
+
+    local_root = root.tag.split("}")[-1]
+    if local_root != "ONIXMessage":
+        errors.append(f"Unexpected ONIX root element {root.tag!r}; expected ONIXMessage")
+    if root.attrib.get("release") != "3.0":
+        errors.append(f"ONIX release attribute must be '3.0' (got {root.attrib.get('release')!r})")
+
+    def _find_local(tag_name: str) -> str:
+        for el in root.iter():
+            if el.tag.split("}")[-1] == tag_name and el.text and el.text.strip():
+                return el.text.strip()
+        return ""
+
+    if not _find_local("SenderName"):
+        errors.append("ONIX Header/Sender/SenderName is missing")
+    if not _find_local("RecordReference"):
+        errors.append("ONIX Product/RecordReference is missing")
+    if not _find_local("TitleText"):
+        errors.append("ONIX Product TitleText is missing")
+
+    id_type = _find_local("ProductIDType")
+    id_val = _find_local("IDValue")
+    if id_type == "15" and id_val:
+        ok_isbn, msg_isbn = validate_isbn13(id_val)
+        if not ok_isbn:
+            errors.append(f"ONIX ProductIdentifier ISBN-13 invalid: {msg_isbn}")
+
+    return len(errors) == 0, errors
+
+
+@dataclass(frozen=True, slots=True)
+class ReleaseQASignoff:
+    """Explicit human QA sign-off linked to an actual preflight evaluation."""
+
+    approved: bool
+    reviewer: str
+    preflight_gate: str
+    preflight_score: float
+    signed_at: str
+    notes: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "approved": self.approved,
+            "reviewer": self.reviewer,
+            "preflight_gate": self.preflight_gate,
+            "preflight_score": round(self.preflight_score, 2),
+            "signed_at": self.signed_at,
+            "notes": self.notes,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ReleaseVerificationReport:
+    """Result of verifying a commercial release bundle directly against disk."""
+
+    valid: bool
+    errors: tuple[str, ...]
+    verified_files: tuple[str, ...]
+    missing_files: tuple[str, ...]
+    hash_mismatches: tuple[str, ...]
+    onix_valid: bool
+    metadata_errors: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "valid": self.valid,
+            "errors": list(self.errors),
+            "verified_files": list(self.verified_files),
+            "missing_files": list(self.missing_files),
+            "hash_mismatches": list(self.hash_mismatches),
+            "onix_valid": self.onix_valid,
+            "metadata_errors": list(self.metadata_errors),
+        }
+
+
+def build_verified_release_bundle_from_disk(
+    metadata: BookReleaseMetadata,
+    artifact_paths: list[tuple[ArtifactFormat, _Path]],
+    output_dir: _Path,
+    *,
+    preflight_gate: str,
+    preflight_score: float,
+    qa_signoff: ReleaseQASignoff,
+    require_isbn13: bool = False,
+) -> tuple[ReleaseBundleManifest, ReleaseVerificationReport]:
+    """Build and verify a release bundle strictly from real on-disk artifacts."""
+
+    gate_norm = preflight_gate.strip().lower()
+    if gate_norm == "block":
+        raise ValueError("Release blocked: preflight gate status is BLOCK")
+    if not qa_signoff.approved or not qa_signoff.reviewer.strip():
+        raise ValueError("Release blocked: approved human QA sign-off with reviewer is required")
+    if qa_signoff.preflight_gate.strip().lower() == "block":
+        raise ValueError("Release blocked: QA sign-off references a BLOCK preflight gate")
+
+    meta_errors = validate_release_metadata(metadata, require_isbn13=require_isbn13)
+    if meta_errors:
+        raise ValueError(f"Release blocked: invalid metadata: {'; '.join(meta_errors)}")
+
+    if not artifact_paths:
+        raise ValueError("Release blocked: at least one on-disk deliverable artifact is required")
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    artifacts: list[ReleaseArtifact] = []
+    for fmt, src_path in artifact_paths:
+        if fmt not in IMPLEMENTED_RELEASE_FORMATS:
+            raise ValueError(f"Release blocked: exporter format {fmt.value!r} is not implemented")
+        if not src_path.exists() or not src_path.is_file():
+            raise FileNotFoundError(f"Release artifact missing on disk: {src_path}")
+        raw = src_path.read_bytes()
+        if not raw:
+            raise ValueError(f"Release artifact is empty on disk: {src_path}")
+        target_path = output_dir / src_path.name
+        if src_path.resolve() != target_path.resolve():
+            target_path.write_bytes(raw)
+        artifacts.append(
+            hash_bytes_artifact(
+                format_kind=fmt,
+                filename=src_path.name,
+                payload=raw,
+                target_stores=("direct",),
+            )
+        )
+
+    onix_xml = generate_onix3_xml(metadata)
+    onix_ok, onix_errors = validate_onix3_xml(onix_xml)
+    if not onix_ok:
+        raise ValueError(
+            f"Release blocked: generated ONIX 3.0 XML invalid: {'; '.join(onix_errors)}"
+        )
+
+    onix_path = output_dir / "onix3.xml"
+    onix_bytes = onix_xml.encode("utf-8")
+    onix_path.write_bytes(onix_bytes)
+
+    qa_cert_sha = hashlib.sha256(
+        _json.dumps(qa_signoff.to_dict(), sort_keys=True).encode("utf-8")
+    ).hexdigest()
+    manifest = build_release_bundle_manifest(
+        metadata=metadata,
+        artifacts=artifacts,
+        preflight_score=preflight_score,
+        qa_certificate_sha256=qa_cert_sha,
+    )
+    manifest_payload: dict[str, Any] = _json.loads(manifest.to_json())
+    manifest_payload["preflight_gate"] = gate_norm
+    manifest_payload["qa_signoff"] = qa_signoff.to_dict()
+    manifest_payload["onix_sha256"] = hashlib.sha256(onix_bytes).hexdigest()
+    manifest_path = output_dir / "release_manifest.json"
+    manifest_path.write_text(
+        _json.dumps(manifest_payload, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+    verification = verify_release_bundle_on_disk(output_dir)
+    if not verification.valid:
+        raise ValueError(
+            f"Release verification failed after write: {'; '.join(verification.errors)}"
+        )
+    return manifest, verification
+
+
+def verify_release_bundle_on_disk(bundle_dir: _Path) -> ReleaseVerificationReport:
+    """Verify every artifact in ``release_manifest.json`` exists and matches SHA-256."""
+
+    manifest_path = bundle_dir / "release_manifest.json"
+    if not manifest_path.exists():
+        return ReleaseVerificationReport(
+            valid=False,
+            errors=("release_manifest.json not found",),
+            verified_files=(),
+            missing_files=("release_manifest.json",),
+            hash_mismatches=(),
+            onix_valid=False,
+            metadata_errors=(),
+        )
+
+    payload = _json.loads(manifest_path.read_text(encoding="utf-8"))
+    errors: list[str] = []
+    verified_files: list[str] = []
+    missing_files: list[str] = []
+    hash_mismatches: list[str] = []
+
+    if str(payload.get("preflight_gate", "")).lower() == "block":
+        errors.append("Manifest records a BLOCK preflight gate")
+
+    qa = payload.get("qa_signoff")
+    if isinstance(qa, dict) and not qa.get("approved"):
+        errors.append("Manifest QA sign-off is not approved")
+
+    for entry in payload.get("artifacts", []):
+        fname = str(entry.get("filename", ""))
+        expected_sha = str(entry.get("sha256", ""))
+        expected_size = int(entry.get("byte_size", -1))
+        fpath = bundle_dir / fname
+        if not fname or not fpath.exists() or not fpath.is_file():
+            missing_files.append(fname or "<unnamed>")
+            errors.append(f"Missing artifact on disk: {fname}")
+            continue
+        raw = fpath.read_bytes()
+        actual_sha = hashlib.sha256(raw).hexdigest()
+        if actual_sha != expected_sha or len(raw) != expected_size:
+            hash_mismatches.append(fname)
+            errors.append(
+                f"SHA-256/size mismatch for {fname}: expected {expected_sha[:12]}({expected_size}B), "
+                f"got {actual_sha[:12]}({len(raw)}B)"
+            )
+            continue
+        verified_files.append(fname)
+
+    onix_path = bundle_dir / "onix3.xml"
+    onix_valid = False
+    if onix_path.exists():
+        onix_valid, onix_errs = validate_onix3_xml(onix_path.read_text(encoding="utf-8"))
+        if not onix_valid:
+            errors.extend(onix_errs)
+        else:
+            verified_files.append("onix3.xml")
+    else:
+        missing_files.append("onix3.xml")
+        errors.append("Missing onix3.xml in release bundle")
+
+    return ReleaseVerificationReport(
+        valid=len(errors) == 0,
+        errors=tuple(errors),
+        verified_files=tuple(verified_files),
+        missing_files=tuple(missing_files),
+        hash_mismatches=tuple(hash_mismatches),
+        onix_valid=onix_valid,
+        metadata_errors=(),
     )

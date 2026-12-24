@@ -28,6 +28,7 @@ import numpy as np
 from PIL import Image
 
 from scribeforge.adapters.image_preprocess import otsu_threshold
+from scribeforge.domain.coordinate_transform import CoordinateTransform
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +97,30 @@ class DewarpResult:
     image: Image.Image
     estimate: SpineCurveEstimate
     applied: bool
+    fallback_applied: bool = False
+    fallback_reason: str = ""
+    distortion_score: float = 0.0
+    alignment_before: float = 0.0
+    alignment_after: float = 0.0
+    alignment_delta: float = 0.0
+    coordinate_transform: CoordinateTransform | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "applied": self.applied,
+            "fallback_applied": self.fallback_applied,
+            "fallback_reason": self.fallback_reason,
+            "distortion_score": round(self.distortion_score, 4),
+            "alignment_before": round(self.alignment_before, 4),
+            "alignment_after": round(self.alignment_after, 4),
+            "alignment_delta": round(self.alignment_delta, 4),
+            "estimate": self.estimate.to_dict(),
+            "coordinate_transform": (
+                self.coordinate_transform.to_dict()
+                if self.coordinate_transform is not None
+                else None
+            ),
+        }
 
 
 def _best_vertical_shift(
@@ -346,14 +371,146 @@ def apply_vertical_dewarp(
     return Image.fromarray(np.clip(warped, 0, 255).astype(np.uint8), mode="RGB")
 
 
+def _measure_baseline_alignment(image: Image.Image) -> float:
+    """Measure horizontal text-line alignment sharpness (higher = straighter lines)."""
+
+    gray = np.asarray(image.convert("L"), dtype=np.uint8)
+    if gray.size == 0 or gray.shape[0] < 16 or gray.shape[1] < 16:
+        return 0.0
+    thr = otsu_threshold(gray)
+    ink = (gray < thr).astype(np.float32)
+    row_proj = ink.mean(axis=1)
+    mean_val = float(row_proj.mean())
+    if mean_val <= 1e-6:
+        return 0.0
+    # Normalized standard deviation of horizontal projection peaks when baselines align.
+    return float(row_proj.std() / (mean_val + 1e-4))
+
+
+def _compute_distortion_score(estimate: SpineCurveEstimate) -> float:
+    """Estimate geometric warp distortion risk in [0.0, 1.0].
+
+    Detects erratic non-monotonic strip shifts (multi-column or sparse/blank regions)
+    and excessive polynomial slope near page edges.
+    """
+
+    if not estimate.poly_coeffs or not estimate.strip_centers_norm:
+        return 0.0
+    centers = np.asarray(estimate.strip_centers_norm, dtype=np.float64)
+    shifts = np.asarray(estimate.strip_shifts_px, dtype=np.float64)
+    fitted = estimate.evaluate_shift(centers)
+    # Remove median/linear offset before residual comparison.
+    if shifts.size >= 3:
+        lin = np.polyfit(centers, shifts, 1)
+        detrended = shifts - np.polyval(lin, centers)
+        detrended -= float(np.median(detrended))
+        residual_rms = float(np.sqrt(np.mean((detrended - fitted) ** 2)))
+        second_diff = float(np.mean(np.abs(np.diff(detrended, n=2))))
+    else:
+        residual_rms = 0.0
+        second_diff = 0.0
+
+    # Check maximum polynomial derivative |dy/dx| in pixels per pixel width.
+    x_grid = np.linspace(0.0, 1.0, 64, dtype=np.float64)
+    y_grid = estimate.evaluate_shift(x_grid)
+    dx_px = max(float(estimate.image_width) / 63.0, 1.0)
+    max_slope = float(np.max(np.abs(np.diff(y_grid))) / dx_px)
+
+    res_term = min(1.0, residual_rms / 12.0)
+    osc_term = min(1.0, second_diff / 10.0)
+    slope_term = min(1.0, max_slope / 0.25)
+    return float(min(1.0, 0.45 * res_term + 0.30 * osc_term + 0.25 * slope_term))
+
+
 def dewarp_page_image(
     image: Image.Image,
     config: DewarpConfig | None = None,
 ) -> DewarpResult:
-    """Estimate spine curvature and dewarp ``image`` only when genuinely curved."""
+    """Estimate spine curvature and dewarp ``image`` with quality-regression fallback."""
 
-    estimate = estimate_spine_curve(image, config)
+    cfg = config or DewarpConfig()
+    w, h = image.size
+    identity_tf = CoordinateTransform(
+        stage="dewarp", src_width=w, src_height=h, dst_width=w, dst_height=h
+    )
+    align_before = _measure_baseline_alignment(image)
+    estimate = estimate_spine_curve(image, cfg)
+    distortion = _compute_distortion_score(estimate)
+
     if not estimate.should_dewarp:
-        return DewarpResult(image=image.copy(), estimate=estimate, applied=False)
+        return DewarpResult(
+            image=image.copy(),
+            estimate=estimate,
+            applied=False,
+            fallback_applied=False,
+            fallback_reason="",
+            distortion_score=distortion,
+            alignment_before=align_before,
+            alignment_after=align_before,
+            alignment_delta=0.0,
+            coordinate_transform=identity_tf,
+        )
+
+    min_safe_corr = max(cfg.min_strip_correlation, 0.40)
+    if estimate.mean_correlation < min_safe_corr or distortion > 0.65:
+        return DewarpResult(
+            image=image.copy(),
+            estimate=estimate,
+            applied=False,
+            fallback_applied=True,
+            fallback_reason=(
+                "high_distortion_risk" if distortion > 0.65 else "low_strip_correlation_confidence"
+            ),
+            distortion_score=distortion,
+            alignment_before=align_before,
+            alignment_after=align_before,
+            alignment_delta=0.0,
+            coordinate_transform=identity_tf,
+        )
+
     warped = apply_vertical_dewarp(image, estimate)
-    return DewarpResult(image=warped, estimate=estimate, applied=True)
+    align_after = _measure_baseline_alignment(warped)
+    align_delta = align_after - align_before
+
+    # Quality-regression fallback guard: never apply a warp that visibly degrades
+    # horizontal baseline alignment compared to the original scan.
+    if align_before > 0.05 and align_after < align_before * 0.94:
+        return DewarpResult(
+            image=image.copy(),
+            estimate=estimate,
+            applied=False,
+            fallback_applied=True,
+            fallback_reason="quality_regression_guard",
+            distortion_score=distortion,
+            alignment_before=align_before,
+            alignment_after=align_before,
+            alignment_delta=0.0,
+            coordinate_transform=identity_tf,
+        )
+
+    poly = estimate.poly_coeffs
+    abc = (
+        float(poly[-3]) if len(poly) >= 3 else 0.0,
+        float(poly[-2]) if len(poly) >= 2 else 0.0,
+        float(poly[-1]) if len(poly) >= 1 else 0.0,
+    )
+    dewarp_tf = CoordinateTransform(
+        stage="dewarp",
+        src_width=w,
+        src_height=h,
+        dst_width=w,
+        dst_height=h,
+        vertical_poly_abc=abc,
+    )
+    return DewarpResult(
+        image=warped,
+        estimate=estimate,
+        applied=True,
+        fallback_applied=False,
+        fallback_reason="",
+        distortion_score=distortion,
+        alignment_before=align_before,
+        alignment_after=align_after,
+        alignment_delta=align_delta,
+        coordinate_transform=dewarp_tf,
+    )

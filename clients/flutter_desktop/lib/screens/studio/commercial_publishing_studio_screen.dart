@@ -5,6 +5,7 @@ import '../../models/commercial_workspace_models.dart';
 import '../../models/layout_structure_inspector.dart';
 import '../../models/publishing_theme_catalog.dart';
 import '../../models/scan_restoration_lab.dart';
+import '../../services/pro_analysis_service.dart';
 import '../../theme/scribe_theme.dart';
 import '../export/book_preflight_panel.dart';
 import '../export/distribution_readiness_panel.dart';
@@ -37,6 +38,10 @@ class CommercialPublishingStudioScreen extends StatefulWidget {
     this.onJumpToPage,
     this.onApplyProfile,
     this.onThemeSelected,
+    this.storePath,
+    this.projectId,
+    this.analysisService,
+    this.isLiveProjectMode = false,
   });
 
   final String bookTitle;
@@ -53,6 +58,10 @@ class CommercialPublishingStudioScreen extends StatefulWidget {
   final ValueChanged<int>? onJumpToPage;
   final ValueChanged<RestorationProfile>? onApplyProfile;
   final ValueChanged<PublishingThemeItem>? onThemeSelected;
+  final String? storePath;
+  final int? projectId;
+  final ProAnalysisService? analysisService;
+  final bool isLiveProjectMode;
 
   @override
   State<CommercialPublishingStudioScreen> createState() =>
@@ -62,6 +71,53 @@ class CommercialPublishingStudioScreen extends StatefulWidget {
 class _CommercialPublishingStudioScreenState
     extends State<CommercialPublishingStudioScreen> {
   int _activeTab = 0;
+  bool _loadingLive = false;
+  String? _liveStatusMessage;
+  String? _liveError;
+  ProjectStudioSnapshot? _liveSnapshot;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.isLiveProjectMode &&
+        widget.storePath != null &&
+        widget.storePath!.trim().isNotEmpty) {
+      _refreshLiveProject();
+    }
+  }
+
+  Future<void> _refreshLiveProject() async {
+    final store = widget.storePath;
+    if (store == null || store.trim().isEmpty) return;
+    setState(() {
+      _loadingLive = true;
+      _liveError = null;
+      _liveStatusMessage = '正在从 SQLite 项目库读取真实 OCR 与校对记录…';
+    });
+    final svc = widget.analysisService ?? ProAnalysisService();
+    try {
+      final snap = await svc.loadProjectStudioSnapshot(
+        store,
+        projectId: widget.projectId,
+      );
+      if (!mounted) return;
+      setState(() {
+        _liveSnapshot = snap;
+        _loadingLive = false;
+        _liveStatusMessage = snap.hasRealOcr
+            ? '已连接真实项目「${snap.bookTitle}」(${snap.pageCount} 页 / ${snap.ocrBlockCount} 个 OCR 块)'
+            : (snap.message.isNotEmpty
+                  ? snap.message
+                  : '当前项目尚无真实 OCR 数据，请先在「处理」页执行 OCR。');
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadingLive = false;
+        _liveError = '读取真实项目数据失败：$e';
+      });
+    }
+  }
 
   static const List<String> _tabs = <String>[
     '1. 旧书修复',
@@ -115,6 +171,63 @@ class _CommercialPublishingStudioScreenState
               ),
             ],
           ),
+          if (widget.isLiveProjectMode) ...<Widget>[
+            const SizedBox(height: ScribeSpacing.x2),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(
+                horizontal: ScribeSpacing.x3,
+                vertical: ScribeSpacing.x2,
+              ),
+              decoration: BoxDecoration(
+                color: _liveError != null
+                    ? Theme.of(context).colorScheme.errorContainer
+                    : ScribePalette.surfaceMuted,
+                borderRadius: BorderRadius.circular(ScribeRadii.control),
+                border: Border.all(
+                  color: _liveError != null
+                      ? Theme.of(context).colorScheme.error
+                      : ScribePalette.border,
+                ),
+              ),
+              child: Row(
+                children: <Widget>[
+                  Icon(
+                    _liveError != null
+                        ? Icons.error_outline
+                        : (_liveSnapshot?.hasRealOcr == true
+                              ? Icons.verified_outlined
+                              : Icons.info_outline),
+                    size: 16,
+                    color: _liveError != null
+                        ? Theme.of(context).colorScheme.error
+                        : ScribePalette.forest,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      _liveError ??
+                          _liveStatusMessage ??
+                          '商业出版工作室已接入真实项目工作区（不使用静态演示数据冒充分析结果）。',
+                      style: const TextStyle(fontSize: ScribeType.caption),
+                    ),
+                  ),
+                  if (_loadingLive)
+                    const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  else
+                    TextButton.icon(
+                      onPressed: _refreshLiveProject,
+                      icon: const Icon(Icons.refresh, size: 15),
+                      label: const Text('刷新真实数据'),
+                    ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: ScribeSpacing.x4),
           Wrap(
             spacing: ScribeSpacing.x2,

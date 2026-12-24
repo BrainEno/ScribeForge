@@ -83,6 +83,59 @@ def register_analysis_parsers(
     )
     themes_p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output.")
 
+    pipe_p = subparsers.add_parser(
+        "commercial-pipeline",
+        help="Run the 12-stage stateful commercial book digitization workflow",
+    )
+    pipe_p.add_argument("scan_target", help="Scan image file or directory of scan pages")
+    pipe_p.add_argument("--work-dir", required=True, help="Directory for stage artifacts")
+    pipe_p.add_argument("--title", required=True, help="Book title")
+    pipe_p.add_argument("--author", default="", help="Author name")
+    pipe_p.add_argument("--publisher", default="", help="Publisher name")
+    pipe_p.add_argument("--isbn13", default="", help="GS1 ISBN-13")
+    pipe_p.add_argument("--language", default="zh-Hans", help="ISO-639/BCP-47 language")
+    pipe_p.add_argument("--publication-date", default="", help="YYYY-MM-DD publication date")
+    pipe_p.add_argument("--store", default="", help="Optional SQLite project store path")
+    pipe_p.add_argument("--project-id", type=int, default=None, help="Optional project ID")
+    pipe_p.add_argument("--theme", default="modern-cjk-literary", help="Publishing theme ID")
+    pipe_p.add_argument("--resume", action="store_true", help="Resume from cached stages")
+    pipe_p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
+    pipe_p.set_defaults(func=run_commercial_pipeline_command)
+
+    snap_p = subparsers.add_parser(
+        "project-studio-snapshot",
+        help="Load real SQLite project analysis snapshot for Commercial Publishing Studio",
+    )
+    snap_p.add_argument("store_path", help="Path to SQLite project store")
+    snap_p.add_argument("--project-id", type=int, default=None, help="Optional project ID")
+    snap_p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
+    snap_p.set_defaults(func=run_project_studio_snapshot_command)
+
+    dec_p = subparsers.add_parser(
+        "apply-proofing-decision",
+        help="Persist a human proofing apply/reject decision into SQLite project store",
+    )
+    dec_p.add_argument("store_path", help="Path to SQLite project store")
+    dec_p.add_argument("--project-id", type=int, required=True)
+    dec_p.add_argument("--page-index", type=int, required=True)
+    dec_p.add_argument("--block-index", type=int, required=True)
+    dec_p.add_argument("--final-text", required=True)
+    dec_p.add_argument("--rule-id", default="")
+    dec_p.add_argument("--action", default="apply", choices=["apply", "reject"])
+    dec_p.add_argument("--actor", default="human")
+    dec_p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
+    dec_p.set_defaults(func=run_apply_proofing_decision_command)
+
+    prev_p = subparsers.add_parser(
+        "scan-restore-preview",
+        help="Generate real before/after restoration & dewarp preview PNGs and metrics",
+    )
+    prev_p.add_argument("image_path", help="Path to raw scan image")
+    prev_p.add_argument("--output-dir", required=True, help="Directory to write before/after PNGs")
+    prev_p.add_argument("--profile", default="balanced", help="Restoration profile name")
+    prev_p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
+    prev_p.set_defaults(func=run_scan_restore_preview_command)
+
 
 def run_scan_audit_command(args: argparse.Namespace) -> int:
     """Execute `scan-audit` on a single scan image or a directory of images."""
@@ -291,4 +344,95 @@ def run_themes_list_command(args: argparse.Namespace) -> int:
     else:
         for theme in themes:
             print(f"{theme.theme_id:<22} | {theme.display_name_zh} ({theme.writing_mode.value})")
+    return 0
+
+
+def run_commercial_pipeline_command(args: argparse.Namespace) -> int:
+    """Execute the 12-stage commercial pipeline CLI subcommand."""
+
+    from scribeforge.pipeline.staged_commercial_workflow import (
+        StagedWorkflowConfig,
+        run_staged_commercial_workflow,
+    )
+
+    store_p = Path(args.store) if getattr(args, "store", "") else None
+    cfg = StagedWorkflowConfig(
+        work_dir=Path(args.work_dir),
+        book_title=args.title,
+        author=args.author,
+        publisher=args.publisher,
+        isbn13=args.isbn13,
+        language=args.language,
+        publication_date=args.publication_date,
+        store_path=store_p,
+        project_id=args.project_id,
+        theme_id=args.theme,
+        resume=bool(args.resume),
+    )
+    res = run_staged_commercial_workflow([Path(args.scan_target)], cfg)
+    print(json.dumps(res.to_dict(), ensure_ascii=False, indent=2))
+    return 0 if res.overall_status in ("completed", "awaiting_qa_signoff") else 2
+
+
+def run_project_studio_snapshot_command(args: argparse.Namespace) -> int:
+    """Emit real SQLite project studio snapshot JSON."""
+
+    from scribeforge.pipeline.staged_commercial_workflow import (
+        build_project_studio_snapshot,
+    )
+
+    payload = build_project_studio_snapshot(
+        Path(args.store_path),
+        project_id=args.project_id,
+    )
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
+
+
+def run_apply_proofing_decision_command(args: argparse.Namespace) -> int:
+    """Persist a human proofing decision into SQLiteStore."""
+
+    from scribeforge.pipeline.staged_commercial_workflow import (
+        apply_project_proofing_decision,
+    )
+
+    payload = apply_project_proofing_decision(
+        Path(args.store_path),
+        project_id=int(args.project_id),
+        page_index=int(args.page_index),
+        block_index=int(args.block_index),
+        final_text=str(args.final_text),
+        rule_id=str(args.rule_id),
+        action=str(args.action),
+        actor=str(args.actor),
+    )
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
+    return 0
+
+
+def run_scan_restore_preview_command(args: argparse.Namespace) -> int:
+    """Generate before/after restoration preview PNGs and metrics."""
+
+    from scribeforge.adapters.restoration import RestorationPreset
+    from scribeforge.pipeline.staged_commercial_workflow import (
+        run_scan_restore_preview,
+    )
+
+    raw_prof = str(args.profile).strip().lower()
+    preset_map = {
+        "balanced": RestorationPreset.AGED_YELLOWED,
+        "clean_modern": RestorationPreset.CLEAN_MODERN,
+        "aged_yellowed": RestorationPreset.AGED_YELLOWED,
+        "bleed_through_heavy": RestorationPreset.BLEED_THROUGH_HEAVY,
+        "photocopy_noisy": RestorationPreset.PHOTOCOPY_NOISY,
+        "ancient_woodblock": RestorationPreset.ANCIENT_WOODBLOCK,
+        "library_stamped": RestorationPreset.LIBRARY_STAMPED,
+    }
+    preset = preset_map.get(raw_prof, RestorationPreset.AGED_YELLOWED)
+    payload = run_scan_restore_preview(
+        Path(args.image_path),
+        Path(args.output_dir),
+        preset=preset,
+    )
+    print(json.dumps(payload, ensure_ascii=False, indent=2))
     return 0
