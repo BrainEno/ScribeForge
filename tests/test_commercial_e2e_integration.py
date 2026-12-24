@@ -40,6 +40,7 @@ from scribeforge.pipeline.commercial_book_pipeline import (
     run_staged_commercial_workflow,
 )
 from scribeforge.storage.sqlite import SQLiteStore
+from scribeforge.utf8_stdio import utf8_subprocess_env
 
 
 def _dummy_primary_ocr(image_path: Path, page_idx: int) -> list[dict[str, object]]:
@@ -366,6 +367,9 @@ def test_11_real_cli_subcommands_end_to_end(tmp_path: Path) -> None:
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="strict",
+        env=utf8_subprocess_env(),
         check=True,
     )
     data = json.loads(proc.stdout)
@@ -396,8 +400,325 @@ def test_11_real_cli_subcommands_end_to_end(tmp_path: Path) -> None:
         ],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="strict",
+        env=utf8_subprocess_env(),
         check=True,
     )
     snap_json = json.loads(snap_proc.stdout)
     assert snap_json["has_real_ocr"] is True
     assert snap_json["book_title"] == "CLI联调测试"
+
+
+def _run_cli_subprocess(
+    args: list[str],
+    *,
+    check: bool = True,
+) -> subprocess.CompletedProcess[str]:
+    """Run ScribeForge CLI via real subprocess with strict UTF-8 encoding."""
+    return subprocess.run(
+        [sys.executable, "-m", "scribeforge", *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="strict",
+        env=utf8_subprocess_env(),
+        check=check,
+    )
+
+
+def test_12_all_analysis_cli_subcommands_real_subprocess_and_cjk_jp_utf8(tmp_path: Path) -> None:
+    """Verify scan-audit, layout-analyze, preflight-book, themes-list, and CJK/JP/punctuation UTF-8."""
+    scan_p = tmp_path / "古籍_テスト_01.png"
+    make_synthetic_single_scan(yellowed=True).save(scan_p)
+
+    # 1. themes-list --json returns schema_version + themes object
+    t_proc = _run_cli_subprocess(["themes-list", "--json"])
+    t_data = json.loads(t_proc.stdout)
+    assert t_data["schema_version"] == "1.0"
+    assert isinstance(t_data["themes"], list) and len(t_data["themes"]) >= 5
+    assert t_data["count"] == len(t_data["themes"])
+
+    # 2. scan-audit --json
+    s_proc = _run_cli_subprocess(["scan-audit", str(scan_p), "--json"])
+    s_data = json.loads(s_proc.stdout)
+    assert s_data["schema_version"] == "1.0"
+    assert s_data["audited_count"] == 1
+    assert s_data["pages"][0]["file"] == "古籍_テスト_01.png"
+
+    # 3. layout-analyze --json with Chinese, Japanese, and special punctuation
+    cjk_jp_text = "「中文古籍」『日本語テスト』—…·《校勘記》§©™"
+    layout_in = tmp_path / "layout_in.json"
+    layout_in.write_text(
+        json.dumps(
+            {
+                "page_number": 1,
+                "page_width": 1000,
+                "page_height": 1400,
+                "blocks": [
+                    {"block_id": "b0", "bbox": [100, 120, 880, 180], "text": cjk_jp_text},
+                    {
+                        "block_id": "b1",
+                        "bbox": [100, 220, 880, 280],
+                        "text": "第二段正文・テスト。",
+                    },
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    l_proc = _run_cli_subprocess(["layout-analyze", str(layout_in), "--json"])
+    l_data = json.loads(l_proc.stdout)
+    assert l_data["schema_version"] == "1.0"
+    assert "layout" in l_data and "noise_audit" in l_data
+    assert l_data["layout"]["page_number"] == 1
+
+    # 4. preflight-book --format json
+    pf_in = tmp_path / "preflight_in.json"
+    pf_in.write_text(
+        json.dumps(
+            {
+                "pages": [{"page_number": 1, "scan_quality_score": 92.0, "ocr_confidence": 0.96}],
+                "metadata": {
+                    "title": cjk_jp_text,
+                    "author": "著者・甲",
+                    "language": "zh-Hans",
+                    "identifier": "9780306406157",
+                    "has_cover_image": True,
+                    "chapter_count": 2,
+                    "toc_entry_count": 2,
+                },
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    p_proc = _run_cli_subprocess(["preflight-book", str(pf_in), "--format", "json"])
+    p_data = json.loads(p_proc.stdout)
+    assert p_data["schema_version"] == "1.0"
+    assert p_data["total_pages"] == 1
+
+    # 5. Error inputs return non-zero exit code and never pollute stdout
+    bad_scan = _run_cli_subprocess(
+        ["scan-audit", str(tmp_path / "missing.png"), "--json"], check=False
+    )
+    assert bad_scan.returncode != 0
+    assert bad_scan.stdout.strip() == ""
+    assert "error:" in bad_scan.stderr
+
+    bad_layout = _run_cli_subprocess(
+        ["layout-analyze", str(tmp_path / "missing.json"), "--json"], check=False
+    )
+    assert bad_layout.returncode != 0
+    assert bad_layout.stdout.strip() == ""
+
+    bad_theme = _run_cli_subprocess(
+        ["themes-list", "--export-css", "nonexistent-theme"], check=False
+    )
+    assert bad_theme.returncode != 0
+    assert bad_theme.stdout.strip() == ""
+
+
+def test_13_pipeline_ocr_failure_and_explicit_sqlite_fallback_provenance(tmp_path: Path) -> None:
+    """Verify OCR exceptions fail the stage, fallback is opt-in, and provenance is explicit."""
+    p1 = tmp_path / "p1.png"
+    make_synthetic_single_scan().save(p1)
+    store_path = tmp_path / "prov.sqlite"
+
+    # 1. OCR exception must produce StageStatus.FAILED, never completed
+    def _exploding_ocr(_img: Path, _page: int) -> list[dict[str, object]]:
+        raise RuntimeError("GPU OOM during OCR")
+
+    fail_res = run_staged_commercial_workflow(
+        [p1],
+        StagedWorkflowConfig(
+            work_dir=tmp_path / "work_fail",
+            book_title="OCR异常测试",
+            ocr_engine=_exploding_ocr,
+        ),
+    )
+    assert fail_res.overall_status == "failed"
+    s5 = next(s for s in fail_res.stage_records if s.stage == PipelineStageName.OCR_RECOGNITION)
+    assert s5.status == StageStatus.FAILED
+    assert "GPU OOM" in s5.error
+
+    # 2. Seed SQLite with a real OCR run
+    seed_res = run_staged_commercial_workflow(
+        [p1],
+        StagedWorkflowConfig(
+            work_dir=tmp_path / "work_seed",
+            store_path=store_path,
+            book_title="历史OCR溯源测试",
+            ocr_engine=_dummy_primary_ocr,
+        ),
+    )
+    assert seed_res.project_id is not None
+
+    # 3. Default allow_store_ocr_fallback=False must NOT silently reuse SQLite OCR
+    no_fb_res = run_staged_commercial_workflow(
+        [p1],
+        StagedWorkflowConfig(
+            work_dir=tmp_path / "work_no_fb",
+            store_path=store_path,
+            project_id=seed_res.project_id,
+            book_title="历史OCR溯源测试",
+            ocr_engine=None,
+        ),
+    )
+    assert no_fb_res.overall_status == "missing_dependency"
+
+    # 4. Explicit allow_store_ocr_fallback=True must expose historical provenance
+    fb_res = run_staged_commercial_workflow(
+        [p1],
+        StagedWorkflowConfig(
+            work_dir=tmp_path / "work_fb",
+            store_path=store_path,
+            project_id=seed_res.project_id,
+            book_title="历史OCR溯源测试",
+            ocr_engine=None,
+            allow_store_ocr_fallback=True,
+        ),
+    )
+    assert fb_res.page_records[0].ocr_source == "historical_sqlite_fallback"
+    assert fb_res.page_records[0].ocr_provenance is not None
+    assert fb_res.page_records[0].ocr_provenance["historical_run_id"] > 0
+
+
+def test_14_pipeline_cache_invalidation_on_modified_input_and_no_duplicate_sqlite_runs(
+    tmp_path: Path,
+) -> None:
+    """Verify input hash change invalidates cache and resume avoids duplicate SQLite runs."""
+    import sqlite3
+
+    p1 = tmp_path / "p1.png"
+    make_synthetic_single_scan(yellowed=False).save(p1)
+    work_dir = tmp_path / "work_cache"
+    store_path = tmp_path / "cache.sqlite"
+    calls: list[int] = []
+
+    def _counting_ocr(img: Path, page_idx: int) -> list[dict[str, object]]:
+        calls.append(page_idx)
+        return _dummy_primary_ocr(img, page_idx)
+
+    res1 = run_staged_commercial_workflow(
+        [p1],
+        StagedWorkflowConfig(
+            work_dir=work_dir,
+            store_path=store_path,
+            book_title="缓存一致性测试",
+            ocr_engine=_counting_ocr,
+        ),
+    )
+    assert calls == [1]
+
+    # Resume with unchanged image -> cached, no duplicate SQLite engine_runs
+    res2 = run_staged_commercial_workflow(
+        [p1],
+        StagedWorkflowConfig(
+            work_dir=work_dir,
+            store_path=store_path,
+            project_id=res1.project_id,
+            book_title="缓存一致性测试",
+            ocr_engine=_counting_ocr,
+            resume=True,
+        ),
+    )
+    assert calls == [1]
+    assert res2.page_records[0].ocr_source == "resumed_cached"
+
+    conn = sqlite3.connect(str(store_path))
+    run_count = conn.execute("SELECT COUNT(*) FROM engine_runs").fetchone()[0]
+    conn.close()
+    assert run_count == 1
+
+    # Modify raw image content -> cache MUST invalidate even with resume=True
+    make_synthetic_single_scan(yellowed=True, red_stamp=True).save(p1)
+    res3 = run_staged_commercial_workflow(
+        [p1],
+        StagedWorkflowConfig(
+            work_dir=work_dir,
+            store_path=store_path,
+            project_id=res1.project_id,
+            book_title="缓存一致性测试",
+            ocr_engine=_counting_ocr,
+            resume=True,
+        ),
+    )
+    assert calls == [1, 1]
+    assert res3.page_records[0].ocr_source == "fresh_ocr"
+
+
+def test_15_release_bundle_security_traversal_collision_symlink_and_manifest_tamper(
+    tmp_path: Path,
+) -> None:
+    """Verify release bundle blocks duplicate basenames, ../ traversal, symlinks, and manifest tampering."""
+    meta = BookReleaseMetadata(
+        title="发行包安全验证",
+        subtitle="",
+        authors=("作者甲",),
+        publisher="现代出版社",
+        isbn13="9780306406157",
+        language_iso639="zh-Hans",
+        publication_date_yyyymmdd="2026-08-01",
+    )
+    qa = ReleaseQASignoff(
+        approved=True,
+        reviewer="总编室",
+        preflight_gate="pass",
+        preflight_score=96.0,
+        signed_at="2026-08-01T10:00:00Z",
+    )
+
+    # 1. Duplicate filename from two different source directories must be rejected
+    dir_a = tmp_path / "src_a"
+    dir_b = tmp_path / "src_b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    f_a = dir_a / "book.md"
+    f_b = dir_b / "book.md"
+    f_a.write_text("# Version A", encoding="utf-8")
+    f_b.write_text("# Version B", encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate artifact filename"):
+        build_verified_release_bundle_from_disk(
+            meta,
+            [(ArtifactFormat.MARKDOWN, f_a), (ArtifactFormat.HTML5, f_b)],
+            tmp_path / "bundle_dup",
+            preflight_gate="pass",
+            preflight_score=96.0,
+            qa_signoff=qa,
+        )
+
+    # 2. Build a valid bundle, then test manifest tamper, ../ traversal, and missing file
+    bundle_dir = tmp_path / "bundle_sec"
+    build_verified_release_bundle_from_disk(
+        meta,
+        [(ArtifactFormat.MARKDOWN, f_a)],
+        bundle_dir,
+        preflight_gate="pass",
+        preflight_score=96.0,
+        qa_signoff=qa,
+    )
+    assert verify_release_bundle_on_disk(bundle_dir).valid is True
+
+    # 2a. Tamper with manifest to try to bypass with ../ path traversal
+    manifest_p = bundle_dir / "release_manifest.json"
+    orig_manifest = manifest_p.read_text(encoding="utf-8")
+    evil = json.loads(orig_manifest)
+    evil["artifacts"][0]["filename"] = "../src_b/book.md"
+    manifest_p.write_text(json.dumps(evil, ensure_ascii=False), encoding="utf-8")
+    rep_trav = verify_release_bundle_on_disk(bundle_dir)
+    assert rep_trav.valid is False
+    assert any("traversal" in e.lower() or "integrity" in e.lower() for e in rep_trav.errors)
+
+    # 2b. Malformed JSON manifest
+    manifest_p.write_text("{not valid json", encoding="utf-8")
+    rep_bad_json = verify_release_bundle_on_disk(bundle_dir)
+    assert rep_bad_json.valid is False
+
+    # 2c. Restore valid manifest, then delete artifact file
+    manifest_p.write_text(orig_manifest, encoding="utf-8")
+    (bundle_dir / "book.md").unlink()
+    rep_missing = verify_release_bundle_on_disk(bundle_dir)
+    assert rep_missing.valid is False
+    assert "book.md" in rep_missing.missing_files

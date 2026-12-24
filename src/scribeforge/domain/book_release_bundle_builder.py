@@ -466,6 +466,54 @@ class ReleaseVerificationReport:
         }
 
 
+_RESERVED_BUNDLE_FILES: frozenset[str] = frozenset({"release_manifest.json", "onix3.xml"})
+
+
+def _validate_safe_bundle_relpath(
+    bundle_dir: _Path, relpath: str
+) -> tuple[bool, _Path | None, str]:
+    """Validate that a manifest artifact filename is a safe, non-symlink file inside bundle_dir."""
+    if not relpath or not relpath.strip():
+        return False, None, "Empty artifact filename in manifest"
+    if "\x00" in relpath:
+        return False, None, f"Null byte in artifact filename: {relpath!r}"
+    if "\\" in relpath or relpath.startswith("/") or ":" in relpath:
+        return False, None, f"Unsafe path syntax in manifest filename: {relpath!r}"
+    pure_parts = _Path(relpath).parts
+    if not pure_parts or any(part in ("", ".", "..") for part in pure_parts):
+        return False, None, f"Path traversal or illegal relative path in manifest: {relpath!r}"
+    if relpath in _RESERVED_BUNDLE_FILES:
+        return False, None, f"Reserved bundle metadata file listed as artifact: {relpath!r}"
+
+    bundle_root = bundle_dir.resolve()
+    candidate = bundle_dir / relpath
+
+    # Walk every segment inside bundle_dir to reject symlinks before resolving
+    cur = bundle_dir
+    for part in pure_parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return False, None, f"Symlink not permitted in release bundle: {relpath!r}"
+
+    try:
+        resolved = candidate.resolve()
+    except OSError as exc:
+        return False, None, f"Failed to resolve artifact path {relpath!r}: {exc}"
+
+    if not resolved.is_relative_to(bundle_root):
+        return False, None, f"Artifact path escapes bundle directory: {relpath!r}"
+    return True, candidate, ""
+
+
+def _compute_manifest_integrity_sha256(payload: dict[str, Any]) -> str:
+    """Compute canonical SHA-256 over manifest payload excluding manifest_integrity_sha256."""
+    canonical = {k: v for k, v in payload.items() if k != "manifest_integrity_sha256"}
+    encoded = _json.dumps(
+        canonical, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
 def build_verified_release_bundle_from_disk(
     metadata: BookReleaseMetadata,
     artifact_paths: list[tuple[ArtifactFormat, _Path]],
@@ -485,6 +533,10 @@ def build_verified_release_bundle_from_disk(
         raise ValueError("Release blocked: approved human QA sign-off with reviewer is required")
     if qa_signoff.preflight_gate.strip().lower() == "block":
         raise ValueError("Release blocked: QA sign-off references a BLOCK preflight gate")
+    if qa_signoff.preflight_gate.strip().lower() != gate_norm:
+        raise ValueError(
+            "Release blocked: QA sign-off preflight_gate does not match current preflight_gate"
+        )
 
     meta_errors = validate_release_metadata(metadata, require_isbn13=require_isbn13)
     if meta_errors:
@@ -495,21 +547,36 @@ def build_verified_release_bundle_from_disk(
 
     output_dir.mkdir(parents=True, exist_ok=True)
     artifacts: list[ReleaseArtifact] = []
+    seen_names: dict[str, _Path] = {}
     for fmt, src_path in artifact_paths:
         if fmt not in IMPLEMENTED_RELEASE_FORMATS:
             raise ValueError(f"Release blocked: exporter format {fmt.value!r} is not implemented")
+        if src_path.is_symlink():
+            raise ValueError(f"Release blocked: symlink artifact is not permitted: {src_path}")
         if not src_path.exists() or not src_path.is_file():
             raise FileNotFoundError(f"Release artifact missing on disk: {src_path}")
+        name = src_path.name
+        if name in _RESERVED_BUNDLE_FILES:
+            raise ValueError(f"Release blocked: artifact uses reserved filename {name!r}")
+        if name in seen_names:
+            raise ValueError(
+                f"Release blocked: duplicate artifact filename {name!r} "
+                f"({seen_names[name]} vs {src_path})"
+            )
+        seen_names[name] = src_path
+
         raw = src_path.read_bytes()
         if not raw:
             raise ValueError(f"Release artifact is empty on disk: {src_path}")
-        target_path = output_dir / src_path.name
+        target_path = output_dir / name
+        if target_path.is_symlink():
+            raise ValueError(f"Release blocked: target path is a symlink: {target_path}")
         if src_path.resolve() != target_path.resolve():
             target_path.write_bytes(raw)
         artifacts.append(
             hash_bytes_artifact(
                 format_kind=fmt,
-                filename=src_path.name,
+                filename=name,
                 payload=raw,
                 target_stores=("direct",),
             )
@@ -539,6 +606,9 @@ def build_verified_release_bundle_from_disk(
     manifest_payload["preflight_gate"] = gate_norm
     manifest_payload["qa_signoff"] = qa_signoff.to_dict()
     manifest_payload["onix_sha256"] = hashlib.sha256(onix_bytes).hexdigest()
+    manifest_payload["manifest_integrity_sha256"] = _compute_manifest_integrity_sha256(
+        manifest_payload
+    )
     manifest_path = output_dir / "release_manifest.json"
     manifest_path.write_text(
         _json.dumps(manifest_payload, ensure_ascii=False, indent=2),
@@ -554,9 +624,19 @@ def build_verified_release_bundle_from_disk(
 
 
 def verify_release_bundle_on_disk(bundle_dir: _Path) -> ReleaseVerificationReport:
-    """Verify every artifact in ``release_manifest.json`` exists and matches SHA-256."""
+    """Verify manifest self-integrity, safe paths, ONIX XML, and every artifact SHA-256."""
 
     manifest_path = bundle_dir / "release_manifest.json"
+    if manifest_path.is_symlink():
+        return ReleaseVerificationReport(
+            valid=False,
+            errors=("release_manifest.json must not be a symlink",),
+            verified_files=(),
+            missing_files=(),
+            hash_mismatches=(),
+            onix_valid=False,
+            metadata_errors=(),
+        )
     if not manifest_path.exists():
         return ReleaseVerificationReport(
             valid=False,
@@ -568,31 +648,108 @@ def verify_release_bundle_on_disk(bundle_dir: _Path) -> ReleaseVerificationRepor
             metadata_errors=(),
         )
 
-    payload = _json.loads(manifest_path.read_text(encoding="utf-8"))
+    try:
+        payload = _json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, _json.JSONDecodeError) as exc:
+        return ReleaseVerificationReport(
+            valid=False,
+            errors=(f"Malformed release_manifest.json: {exc}",),
+            verified_files=(),
+            missing_files=(),
+            hash_mismatches=(),
+            onix_valid=False,
+            metadata_errors=(),
+        )
+
+    if not isinstance(payload, dict):
+        return ReleaseVerificationReport(
+            valid=False,
+            errors=("release_manifest.json root must be a JSON object",),
+            verified_files=(),
+            missing_files=(),
+            hash_mismatches=(),
+            onix_valid=False,
+            metadata_errors=(),
+        )
+
     errors: list[str] = []
     verified_files: list[str] = []
     missing_files: list[str] = []
     hash_mismatches: list[str] = []
+    metadata_errors: list[str] = []
 
-    if str(payload.get("preflight_gate", "")).lower() == "block":
-        errors.append("Manifest records a BLOCK preflight gate")
+    # 1. Manifest self-integrity digest check
+    recorded_integrity = payload.get("manifest_integrity_sha256")
+    if isinstance(recorded_integrity, str) and recorded_integrity:
+        expected_integrity = _compute_manifest_integrity_sha256(payload)
+        if recorded_integrity != expected_integrity:
+            errors.append("Manifest integrity SHA-256 mismatch (manifest was tampered with)")
+    else:
+        errors.append("Missing manifest_integrity_sha256 in release_manifest.json")
+
+    # 2. Preflight gate & QA signoff linkage
+    gate_val = str(payload.get("preflight_gate", "")).strip().lower()
+    if gate_val == "block" or not gate_val:
+        errors.append("Manifest records a missing or BLOCK preflight gate")
 
     qa = payload.get("qa_signoff")
-    if isinstance(qa, dict) and not qa.get("approved"):
-        errors.append("Manifest QA sign-off is not approved")
+    if not isinstance(qa, dict):
+        errors.append("Missing qa_signoff object in release_manifest.json")
+    else:
+        if not qa.get("approved") or not str(qa.get("reviewer", "")).strip():
+            errors.append("Manifest QA sign-off is not approved or missing reviewer")
+        qa_gate = str(qa.get("preflight_gate", "")).strip().lower()
+        if qa_gate == "block" or (gate_val and qa_gate != gate_val):
+            errors.append(
+                "QA sign-off preflight_gate is BLOCK or mismatches manifest preflight_gate"
+            )
+        expected_qa_sha = hashlib.sha256(
+            _json.dumps(qa, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+        if str(payload.get("qa_certificate_sha256", "")) != expected_qa_sha:
+            errors.append("qa_certificate_sha256 does not match qa_signoff payload")
 
-    for entry in payload.get("artifacts", []):
+    # 3. Artifacts verification + safe path + bundle_sha256 recomputation
+    raw_artifacts = payload.get("artifacts")
+    if not isinstance(raw_artifacts, list) or not raw_artifacts:
+        errors.append("Manifest contains no deliverable artifacts")
+        raw_artifacts = []
+
+    seen_manifest_files: set[str] = set()
+    hasher = hashlib.sha256()
+    hasher.update(str(payload.get("isbn13", "")).encode("utf-8"))
+    hasher.update(str(payload.get("qa_certificate_sha256", "")).encode("utf-8"))
+    sortable_entries: list[tuple[str, str, str]] = []
+
+    for entry in raw_artifacts:
+        if not isinstance(entry, dict):
+            errors.append("Invalid artifact entry in manifest")
+            continue
         fname = str(entry.get("filename", ""))
+        fmt_str = str(entry.get("format", ""))
         expected_sha = str(entry.get("sha256", ""))
-        expected_size = int(entry.get("byte_size", -1))
-        fpath = bundle_dir / fname
-        if not fname or not fpath.exists() or not fpath.is_file():
-            missing_files.append(fname or "<unnamed>")
+        try:
+            expected_size = int(entry.get("byte_size", -1))
+        except (TypeError, ValueError):
+            expected_size = -1
+
+        if fname in seen_manifest_files:
+            errors.append(f"Duplicate artifact entry in manifest: {fname}")
+            continue
+        seen_manifest_files.add(fname)
+        sortable_entries.append((fmt_str, fname, expected_sha))
+
+        safe_ok, fpath, path_err = _validate_safe_bundle_relpath(bundle_dir, fname)
+        if not safe_ok or fpath is None:
+            errors.append(path_err)
+            continue
+        if not fpath.exists() or not fpath.is_file():
+            missing_files.append(fname)
             errors.append(f"Missing artifact on disk: {fname}")
             continue
         raw = fpath.read_bytes()
         actual_sha = hashlib.sha256(raw).hexdigest()
-        if actual_sha != expected_sha or len(raw) != expected_size:
+        if actual_sha != expected_sha or len(raw) != expected_size or expected_size <= 0:
             hash_mismatches.append(fname)
             errors.append(
                 f"SHA-256/size mismatch for {fname}: expected {expected_sha[:12]}({expected_size}B), "
@@ -601,13 +758,28 @@ def verify_release_bundle_on_disk(bundle_dir: _Path) -> ReleaseVerificationRepor
             continue
         verified_files.append(fname)
 
+    for fmt_str, fname, expected_sha in sorted(sortable_entries, key=lambda x: (x[0], x[1])):
+        hasher.update(f"{fmt_str}:{fname}:{expected_sha}\n".encode())
+    expected_bundle_sha = hasher.hexdigest()
+    if str(payload.get("bundle_sha256", "")) != expected_bundle_sha:
+        errors.append("bundle_sha256 mismatch against manifest artifact list")
+
+    # 4. ONIX 3.0 XML existence, symlink check, SHA-256 check, and schema check
     onix_path = bundle_dir / "onix3.xml"
     onix_valid = False
-    if onix_path.exists():
-        onix_valid, onix_errs = validate_onix3_xml(onix_path.read_text(encoding="utf-8"))
+    if onix_path.is_symlink():
+        errors.append("onix3.xml must not be a symlink")
+    elif onix_path.exists() and onix_path.is_file():
+        onix_bytes = onix_path.read_bytes()
+        recorded_onix_sha = str(payload.get("onix_sha256", ""))
+        actual_onix_sha = hashlib.sha256(onix_bytes).hexdigest()
+        if not recorded_onix_sha or actual_onix_sha != recorded_onix_sha:
+            hash_mismatches.append("onix3.xml")
+            errors.append("onix3.xml SHA-256 mismatch against manifest onix_sha256")
+        onix_valid, onix_errs = validate_onix3_xml(onix_bytes.decode("utf-8", errors="strict"))
         if not onix_valid:
             errors.extend(onix_errs)
-        else:
+        elif "onix3.xml" not in hash_mismatches:
             verified_files.append("onix3.xml")
     else:
         missing_files.append("onix3.xml")
@@ -620,5 +792,5 @@ def verify_release_bundle_on_disk(bundle_dir: _Path) -> ReleaseVerificationRepor
         missing_files=tuple(missing_files),
         hash_mismatches=tuple(hash_mismatches),
         onix_valid=onix_valid,
-        metadata_errors=(),
+        metadata_errors=tuple(metadata_errors),
     )

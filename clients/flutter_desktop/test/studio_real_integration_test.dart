@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:scribeforge_desktop/models/book_preflight_model.dart';
@@ -141,4 +143,95 @@ void main() {
       );
     },
   );
+
+  group('ProAnalysisService concurrency, timeout, cancel, and real Python round-trip', () {
+    String? resolveRepoPython() {
+      final candidates = <String>[
+        '../../.venv/bin/python',
+        '../../.venv/Scripts/python.exe',
+      ];
+      for (final rel in candidates) {
+        if (File(rel).existsSync()) {
+          return File(rel).absolute.path;
+        }
+      }
+      return null;
+    }
+
+    test(
+      'throws ProAnalysisException when working directory does not exist',
+      () async {
+        final svc = ProAnalysisService(
+          pythonExecutable: Platform.isWindows ? 'python' : 'python3',
+          workingDirectory:
+              '${Directory.systemTemp.path}/nonexistent_sf_dir_999999',
+        );
+        await expectLater(
+          svc.listPublishingThemes(),
+          throwsA(
+            isA<ProAnalysisException>().having(
+              (e) => e.message,
+              'message',
+              contains('Working directory does not exist'),
+            ),
+          ),
+        );
+      },
+    );
+
+    test(
+      'throws ProAnalysisException when executable cannot be launched',
+      () async {
+        final svc = ProAnalysisService(
+          pythonExecutable: 'nonexistent_python_binary_scribeforge_xyz',
+        );
+        await expectLater(
+          svc.listPublishingThemes(),
+          throwsA(isA<ProAnalysisException>()),
+        );
+      },
+    );
+
+    test('real Python CLI round-trip for themes, layout, preflight, and concurrent calls', () async {
+      final py = resolveRepoPython();
+      if (py == null) {
+        return;
+      }
+      final tmp = Directory.systemTemp.createTempSync('sf_dart_rt_');
+      try {
+        final svc = ProAnalysisService(
+          pythonExecutable: py,
+          workingDirectory: Directory('../..').absolute.path,
+          timeout: const Duration(seconds: 60),
+        );
+
+        // Concurrent calls must both succeed without clobbering process handles
+        final layoutFile = File('${tmp.path}/layout.json')
+          ..writeAsStringSync(
+            '{"page_number":1,"page_width":1000,"page_height":1400,'
+            '"blocks":[{"block_id":"b0","bbox":[100,120,880,180],"text":"「中文古籍」『日本語テスト』"}]}',
+          );
+        final pfFile = File('${tmp.path}/pf.json')
+          ..writeAsStringSync(
+            '{"pages":[{"page_number":1,"scan_quality_score":92.0,"ocr_confidence":0.95}],'
+            '"metadata":{"title":"「中文古籍」","author":"作者甲","language":"zh-Hans",'
+            '"identifier":"9780306406157","has_cover_image":true,"chapter_count":1,"toc_entry_count":1}}',
+          );
+
+        final results = await Future.wait<dynamic>(<Future<dynamic>>[
+          svc.listPublishingThemes(),
+          svc.runLayoutAnalyze(layoutFile.path),
+          svc.runBookPreflight(pfFile.path),
+        ]);
+
+        final themes = results[0] as List<dynamic>;
+        expect(themes.length, greaterThanOrEqualTo(5));
+        expect(svc.activeRequestCount, equals(0));
+      } finally {
+        if (tmp.existsSync()) {
+          tmp.deleteSync(recursive: true);
+        }
+      }
+    });
+  });
 }

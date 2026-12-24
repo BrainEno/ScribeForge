@@ -1,5 +1,5 @@
-/// UTF-8 safe, timeout- and cancellation-aware bridge calling ScribeForge
-/// commercial analysis and SQLite project CLI subcommands.
+/// UTF-8 safe, concurrency-safe, timeout- and cancellation-aware bridge calling
+/// ScribeForge commercial analysis and SQLite project CLI subcommands.
 library;
 
 import 'dart:async';
@@ -46,6 +46,7 @@ class ProjectStudioSnapshot {
     required this.ocrBlockCount,
     required this.rawJson,
     this.message = '',
+    this.schemaVersion = '1.0',
   });
 
   final bool hasProject;
@@ -56,6 +57,7 @@ class ProjectStudioSnapshot {
   final int ocrBlockCount;
   final Map<String, dynamic> rawJson;
   final String message;
+  final String schemaVersion;
 
   factory ProjectStudioSnapshot.fromJson(Map<String, dynamic> json) {
     return ProjectStudioSnapshot(
@@ -67,6 +69,7 @@ class ProjectStudioSnapshot {
       ocrBlockCount: (json['ocr_block_count'] as num?)?.toInt() ?? 0,
       rawJson: json,
       message: json['message'] as String? ?? '',
+      schemaVersion: json['schema_version'] as String? ?? '1.0',
     );
   }
 }
@@ -81,6 +84,7 @@ class ScanRestorePreviewResult {
     required this.qualityDelta,
     required this.dewarpApplied,
     required this.dewarpFallbackReason,
+    this.schemaVersion = '1.0',
   });
 
   final String beforeImagePath;
@@ -91,6 +95,7 @@ class ScanRestorePreviewResult {
   final double qualityDelta;
   final bool dewarpApplied;
   final String dewarpFallbackReason;
+  final String schemaVersion;
 
   factory ScanRestorePreviewResult.fromJson(Map<String, dynamic> json) {
     return ScanRestorePreviewResult(
@@ -102,7 +107,21 @@ class ScanRestorePreviewResult {
       qualityDelta: (json['quality_delta'] as num?)?.toDouble() ?? 0.0,
       dewarpApplied: json['dewarp_applied'] as bool? ?? false,
       dewarpFallbackReason: json['dewarp_fallback_reason'] as String? ?? '',
+      schemaVersion: json['schema_version'] as String? ?? '1.0',
     );
+  }
+}
+
+class _InFlightRequest {
+  Process? process;
+  bool cancelled = false;
+
+  void cancel() {
+    cancelled = true;
+    final proc = process;
+    if (proc != null) {
+      proc.kill();
+    }
   }
 }
 
@@ -112,17 +131,26 @@ class ProAnalysisService {
     this.workingDirectory,
     this.timeout = const Duration(seconds: 120),
     this.onProgress,
+    this.serializeRequests = false,
   }) : pythonExecutable = pythonExecutable ?? _resolveDefaultPython();
 
   final String pythonExecutable;
   final String? workingDirectory;
   final Duration timeout;
   final void Function(String stageMessage)? onProgress;
+  final bool serializeRequests;
 
-  Process? _activeProcess;
-  bool _cancelled = false;
+  int _nextRequestId = 0;
+  final Map<int, _InFlightRequest> _inFlight = <int, _InFlightRequest>{};
+  Future<void> _serialTail = Future<void>.value();
+
+  int get activeRequestCount => _inFlight.length;
 
   static String _resolveDefaultPython() {
+    final envOverride = Platform.environment['SCRIBEFORGE_PYTHON']?.trim();
+    if (envOverride != null && envOverride.isNotEmpty) {
+      return envOverride;
+    }
     if (Platform.isWindows) {
       return 'python';
     }
@@ -130,9 +158,9 @@ class ProAnalysisService {
   }
 
   void cancelActive() {
-    _cancelled = true;
-    _activeProcess?.kill();
-    _activeProcess = null;
+    for (final handle in _inFlight.values.toList(growable: false)) {
+      handle.cancel();
+    }
   }
 
   Map<String, String> _utf8Env() {
@@ -147,45 +175,118 @@ class ProAnalysisService {
     List<String> subcommandArgs, {
     Set<int> acceptedExitCodes = const <int>{0},
     String? progressLabel,
+  }) {
+    if (!serializeRequests) {
+      return _executeJsonCommand(
+        subcommandArgs,
+        acceptedExitCodes: acceptedExitCodes,
+        progressLabel: progressLabel,
+      );
+    }
+    final completer = Completer<Map<String, dynamic>>();
+    _serialTail = _serialTail.then((_) async {
+      try {
+        final result = await _executeJsonCommand(
+          subcommandArgs,
+          acceptedExitCodes: acceptedExitCodes,
+          progressLabel: progressLabel,
+        );
+        completer.complete(result);
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    return completer.future;
+  }
+
+  Future<Map<String, dynamic>> _executeJsonCommand(
+    List<String> subcommandArgs, {
+    Set<int> acceptedExitCodes = const <int>{0},
+    String? progressLabel,
   }) async {
-    _cancelled = false;
+    final args = <String>['-m', 'scribeforge', ...subcommandArgs];
+    final fullCommand = <String>[pythonExecutable, ...args];
+
+    final wd = workingDirectory;
+    if (wd != null && wd.isNotEmpty && !Directory(wd).existsSync()) {
+      throw ProAnalysisException(
+        message: 'Working directory does not exist: $wd',
+        command: fullCommand,
+      );
+    }
+
     if (progressLabel != null) {
       onProgress?.call(progressLabel);
     }
-    final args = <String>['-m', 'scribeforge', ...subcommandArgs];
-    final process = await Process.start(
-      pythonExecutable,
-      args,
-      workingDirectory: workingDirectory,
-      environment: _utf8Env(),
-    );
-    _activeProcess = process;
 
-    final stdoutFuture = process.stdout.transform(utf8.decoder).join();
-    final stderrFuture = process.stderr.transform(utf8.decoder).join();
+    final reqId = ++_nextRequestId;
+    final handle = _InFlightRequest();
+    _inFlight[reqId] = handle;
+
+    Process process;
+    try {
+      process = await Process.start(
+        pythonExecutable,
+        args,
+        workingDirectory: wd,
+        environment: _utf8Env(),
+      );
+    } on ProcessException catch (e) {
+      _inFlight.remove(reqId);
+      throw ProAnalysisException(
+        message: 'Failed to launch Python backend: ${e.message}',
+        command: fullCommand,
+        exitCode: e.errorCode,
+      );
+    } on OSError catch (e) {
+      _inFlight.remove(reqId);
+      throw ProAnalysisException(
+        message: 'OS error launching Python backend: ${e.message}',
+        command: fullCommand,
+        exitCode: e.errorCode,
+      );
+    }
+
+    handle.process = process;
+    if (handle.cancelled) {
+      process.kill();
+    }
+
+    final stdoutFuture = process.stdout
+        .transform(utf8.decoder)
+        .join()
+        .catchError((_) => '');
+    final stderrFuture = process.stderr
+        .transform(utf8.decoder)
+        .join()
+        .catchError((_) => '');
 
     int exitCode;
     try {
       exitCode = await process.exitCode.timeout(timeout);
     } on TimeoutException {
       process.kill();
-      _activeProcess = null;
+      await Future.wait<void>(<Future<void>>[
+        stdoutFuture.timeout(const Duration(seconds: 2), onTimeout: () => ''),
+        stderrFuture.timeout(const Duration(seconds: 2), onTimeout: () => ''),
+      ]);
+      _inFlight.remove(reqId);
       throw ProAnalysisException(
         message: 'Backend analysis timed out after ${timeout.inSeconds}s',
-        command: <String>[pythonExecutable, ...args],
+        command: fullCommand,
         isTimeout: true,
       );
     } finally {
-      _activeProcess = null;
+      _inFlight.remove(reqId);
     }
 
     final stdoutText = await stdoutFuture;
     final stderrText = await stderrFuture;
 
-    if (_cancelled) {
+    if (handle.cancelled) {
       throw ProAnalysisException(
         message: 'Backend analysis was cancelled by user',
-        command: <String>[pythonExecutable, ...args],
+        command: fullCommand,
         exitCode: exitCode,
         stderr: stderrText,
         isCancelled: true,
@@ -195,7 +296,7 @@ class ProAnalysisService {
     if (!acceptedExitCodes.contains(exitCode)) {
       throw ProAnalysisException(
         message: 'Backend command failed',
-        command: <String>[pythonExecutable, ...args],
+        command: fullCommand,
         exitCode: exitCode,
         stderr: stderrText,
       );
@@ -210,7 +311,7 @@ class ProAnalysisService {
     } on FormatException catch (e) {
       throw ProAnalysisException(
         message: 'Invalid JSON returned by backend: ${e.message}',
-        command: <String>[pythonExecutable, ...args],
+        command: fullCommand,
         exitCode: exitCode,
         stderr: stderrText,
       );
@@ -255,7 +356,7 @@ class ProAnalysisService {
       '--json',
     ], progressLabel: '正在加载出版主题目录…');
     final raw = (decoded['themes'] as List<dynamic>? ?? const <dynamic>[])
-        .cast<Map<String, dynamic>>();
+        .whereType<Map<String, dynamic>>();
     return raw.map(PublishingThemeItem.fromJson).toList(growable: false);
   }
 

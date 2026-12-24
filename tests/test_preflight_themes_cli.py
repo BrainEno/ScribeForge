@@ -143,7 +143,7 @@ def test_cli_analysis_handlers_end_to_end(
     rc = run_themes_list_command(argparse.Namespace(export_css="", as_json=True))
     assert rc == 0
     themes_json = json.loads(capsys.readouterr().out)
-    assert len(themes_json) == 5
+    assert len(themes_json["themes"]) == 5
 
     rc_css = run_themes_list_command(
         argparse.Namespace(export_css="modern-cjk-literary", as_json=False)

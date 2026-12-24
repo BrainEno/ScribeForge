@@ -135,6 +135,8 @@ class PageProcessingRecord:
     dewarp_fallback_reason: str
     ocr_status: str
     ocr_block_count: int
+    ocr_source: str = ""
+    ocr_provenance: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -154,6 +156,8 @@ class PageProcessingRecord:
             "dewarp_fallback_reason": self.dewarp_fallback_reason,
             "ocr_status": self.ocr_status,
             "ocr_block_count": self.ocr_block_count,
+            "ocr_source": self.ocr_source,
+            "ocr_provenance": self.ocr_provenance or {},
         }
 
 
@@ -176,7 +180,7 @@ class StagedWorkflowConfig:
     only_pages: tuple[int, ...] = ()
     ocr_engine: OcrCallable | None = None
     secondary_ocr_engine: OcrCallable | None = None
-    allow_store_ocr_fallback: bool = True
+    allow_store_ocr_fallback: bool = False
     qa_signoff: ReleaseQASignoff | None = None
     require_isbn13: bool = False
     export_formats: tuple[str, ...] = ("epub", "markdown")
@@ -287,6 +291,54 @@ def _load_latest_ocr_from_store(
             }
         )
     return blocks
+
+
+def _load_latest_ocr_with_provenance(
+    store_path: Path,
+    project_id: int,
+    page_index: int,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Read latest persisted OCR run plus explicit provenance metadata from SQLite."""
+    conn = sqlite3.connect(str(store_path))
+    try:
+        row = conn.execute(
+            "SELECT e.id, e.engine, e.engine_version, e.created_at FROM engine_runs e "
+            "JOIN pages p ON e.page_id = p.id "
+            "WHERE p.project_id = ? AND p.page_index = ? "
+            "ORDER BY e.id DESC LIMIT 1",
+            (project_id, page_index),
+        ).fetchone()
+        if row is None:
+            return [], {}
+        run_id, engine, engine_version, created_at = row
+        line_rows = conn.execute(
+            "SELECT text, x, y, width, height, confidence FROM ocr_lines "
+            "WHERE run_id = ? ORDER BY line_index ASC",
+            (int(run_id),),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return [], {}
+    finally:
+        conn.close()
+
+    blocks: list[dict[str, Any]] = []
+    for text, x, y, w, h, conf in line_rows:
+        fx, fy, fw, fh = float(x), float(y), float(w), float(h)
+        blocks.append(
+            {
+                "text": str(text),
+                "bbox": [fx, fy, fx + fw, fy + fh],
+                "confidence": float(conf if conf is not None else 0.9),
+            }
+        )
+    provenance = {
+        "source": "historical_sqlite_fallback",
+        "historical_run_id": int(run_id),
+        "historical_engine": str(engine),
+        "historical_engine_version": str(engine_version or ""),
+        "historical_created_at": str(created_at or ""),
+    }
+    return blocks, provenance
 
 
 def _load_latest_decisions_for_page(
@@ -571,17 +623,28 @@ def run_staged_commercial_workflow(
     for entry in split_entries:
         p_idx = int(entry["page_index"])
         out_p = restored_dir / f"page_{p_idx:04d}_restored.png"
+        meta_p = restored_dir / f"page_{p_idx:04d}_restored.meta.json"
+        split_sha = _sha256_file(entry["split_path"])
+        rest_cfg_fp = f"v2:{config.restoration_preset.value}"
         cur_chain: CoordinateTransformChain = entry["chain"]
+        cached_meta: dict[str, Any] = {}
+        if meta_p.exists():
+            try:
+                cached_meta = json.loads(meta_p.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                cached_meta = {}
         reuse_cached = (
             config.resume
             and out_p.exists()
+            and cached_meta.get("input_sha256") == split_sha
+            and cached_meta.get("config_fingerprint") == rest_cfg_fp
             and (not config.only_pages or p_idx not in config.only_pages)
         )
         if reuse_cached:
             with Image.open(out_p) as cached_img:
                 q_after = float(assess_scan_quality(cached_img.convert("RGB")).overall_score)
                 out_w, out_h = cached_img.size
-            dewarp_applied = False
+            dewarp_applied = bool(cached_meta.get("dewarp_applied", False))
             dewarp_fallback = "resumed_cached"
         else:
             with Image.open(entry["split_path"]) as split_img:
@@ -664,41 +727,96 @@ def run_staged_commercial_workflow(
     missing_deps: list[str] = []
     page_records: list[PageProcessingRecord] = []
 
+    ocr_failures: list[str] = []
+    fallback_pages: list[int] = []
+    ocr_cfg_fp = f"v2:{config.restoration_preset.value}:{config.language}"
+
     for entry in restored_entries:
         p_idx = int(entry["page_index"])
         proc_p: Path = entry["processed_path"]
+        proc_sha = _sha256_file(proc_p)
         page_chain_ocr: CoordinateTransformChain = entry["chain"]
         ocr_cache_path = ocr_dir / f"page_{p_idx:04d}.json"
         blocks: list[dict[str, Any]] | None = None
         ocr_status = "completed"
+        ocr_source = "fresh_ocr"
+        ocr_provenance: dict[str, Any] = {
+            "source": "fresh_ocr",
+            "input_sha256": proc_sha,
+            "config_fingerprint": ocr_cfg_fp,
+        }
 
+        cache_hit = False
         if (
             config.resume
             and ocr_cache_path.exists()
             and (not config.only_pages or p_idx not in config.only_pages)
         ):
-            blocks = json.loads(ocr_cache_path.read_text(encoding="utf-8"))
-            ocr_status = "resumed_cached"
-        elif config.ocr_engine is not None:
-            blocks = config.ocr_engine(proc_p, p_idx)
-            if config.secondary_ocr_engine is not None:
-                secondary_ocr_by_page[p_idx] = config.secondary_ocr_engine(proc_p, p_idx)
-        elif (
-            config.allow_store_ocr_fallback
-            and store is not None
-            and config.store_path is not None
-            and project_id is not None
-        ):
-            stored_blocks = _load_latest_ocr_from_store(store, config.store_path, project_id, p_idx)
-            if stored_blocks:
-                blocks = stored_blocks
-                ocr_status = "loaded_from_sqlite"
+            try:
+                cached_raw = json.loads(ocr_cache_path.read_text(encoding="utf-8"))
+                if (
+                    isinstance(cached_raw, dict)
+                    and cached_raw.get("cache_version") == "2"
+                    and cached_raw.get("input_sha256") == proc_sha
+                    and cached_raw.get("config_fingerprint") == ocr_cfg_fp
+                    and isinstance(cached_raw.get("blocks"), list)
+                ):
+                    blocks = cached_raw["blocks"]
+                    ocr_status = "resumed_cached"
+                    ocr_source = "resumed_cached"
+                    ocr_provenance = {
+                        "source": "resumed_cached",
+                        "input_sha256": proc_sha,
+                        "config_fingerprint": ocr_cfg_fp,
+                        "cached_at": cached_raw.get("cached_at", ""),
+                    }
+                    cache_hit = True
+            except (OSError, json.JSONDecodeError):
+                cache_hit = False
 
-        if blocks is None:
+        if not cache_hit:
+            if config.ocr_engine is not None:
+                try:
+                    blocks = config.ocr_engine(proc_p, p_idx)
+                    if config.secondary_ocr_engine is not None:
+                        secondary_ocr_by_page[p_idx] = config.secondary_ocr_engine(proc_p, p_idx)
+                except Exception as exc:  # noqa: BLE001
+                    blocks = None
+                    ocr_status = StageStatus.FAILED.value
+                    ocr_source = "failed"
+                    ocr_provenance = {
+                        "source": "failed",
+                        "input_sha256": proc_sha,
+                        "error": str(exc),
+                    }
+                    ocr_failures.append(f"page {p_idx}: {exc}")
+            elif (
+                config.allow_store_ocr_fallback
+                and store is not None
+                and config.store_path is not None
+                and project_id is not None
+            ):
+                stored_blocks, hist_prov = _load_latest_ocr_with_provenance(
+                    config.store_path, project_id, p_idx
+                )
+                if stored_blocks:
+                    blocks = stored_blocks
+                    ocr_status = "loaded_from_sqlite_fallback"
+                    ocr_source = "historical_sqlite_fallback"
+                    ocr_provenance = {
+                        **hist_prov,
+                        "input_sha256": proc_sha,
+                        "warning": "Loaded historical OCR from SQLite fallback; not freshly recognized.",
+                    }
+                    fallback_pages.append(p_idx)
+
+        if blocks is None and ocr_status != StageStatus.FAILED.value:
             ocr_status = StageStatus.MISSING_DEPENDENCY.value
+            ocr_source = "missing_dependency"
+            ocr_provenance = {"source": "missing_dependency", "input_sha256": proc_sha}
             if "ocr_engine" not in missing_deps:
                 missing_deps.append("ocr_engine")
-        else:
+        elif blocks is not None:
             enriched: list[dict[str, Any]] = []
             for blk in blocks:
                 bbox = blk.get("bbox", [0.0, 0.0, float(entry["width"]), 24.0])
@@ -707,14 +825,26 @@ def run_staged_commercial_workflow(
                 )
                 enriched.append({**blk, "raw_bbox": list(raw_bbox)})
             primary_ocr_by_page[p_idx] = enriched
-            ocr_cache_path.write_text(
-                json.dumps(enriched, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
+            if ocr_source != "historical_sqlite_fallback":
+                ocr_cache_path.write_text(
+                    json.dumps(
+                        {
+                            "cache_version": "2",
+                            "input_sha256": proc_sha,
+                            "config_fingerprint": ocr_cfg_fp,
+                            "cached_at": _now_iso(),
+                            "blocks": enriched,
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    ),
+                    encoding="utf-8",
+                )
             if (
                 store is not None
                 and project_id is not None
-                and ocr_status not in ("loaded_from_sqlite", "resumed_cached")
+                and ocr_status
+                not in ("loaded_from_sqlite", "loaded_from_sqlite_fallback", "resumed_cached")
             ):
                 pw = max(float(entry["width"]), 1.0)
                 ph = max(float(entry["height"]), 1.0)
@@ -779,7 +909,51 @@ def run_staged_commercial_workflow(
                 dewarp_fallback_reason=str(entry["dewarp_fallback"]),
                 ocr_status=ocr_status,
                 ocr_block_count=len(primary_ocr_by_page.get(p_idx, ())),
+                ocr_source=ocr_source,
+                ocr_provenance=ocr_provenance,
             )
+        )
+
+    if ocr_failures:
+        stage_records.append(
+            StageExecutionRecord(
+                stage=PipelineStageName.OCR_RECOGNITION,
+                status=StageStatus.FAILED,
+                started_at=s5_start,
+                finished_at=_now_iso(),
+                duration_ms=(time.perf_counter() - t0) * 1000.0,
+                input_count=len(restored_entries),
+                output_count=len(primary_ocr_by_page),
+                error="; ".join(ocr_failures),
+            )
+        )
+        for st_name in (
+            PipelineStageName.OCR_ARBITRATION,
+            PipelineStageName.READING_ORDER,
+            PipelineStageName.NOISE_QUARANTINE,
+            PipelineStageName.STRUCTURE_RECOVERY,
+            PipelineStageName.PROOFING_GLOSSARY,
+            PipelineStageName.PREFLIGHT_GATE,
+            PipelineStageName.EXPORT_RELEASE_BUNDLE,
+        ):
+            stage_records.append(
+                StageExecutionRecord(
+                    stage=st_name,
+                    status=StageStatus.SKIPPED,
+                    started_at=_now_iso(),
+                    finished_at=_now_iso(),
+                    duration_ms=0.0,
+                    error="Skipped because OCR_RECOGNITION failed",
+                )
+            )
+        return StagedCommercialWorkflowResult(
+            project_id=project_id,
+            work_dir=work_dir,
+            manifest_path=manifest_path,
+            overall_status="failed",
+            stage_records=tuple(stage_records),
+            page_records=tuple(page_records),
+            missing_dependencies=tuple(missing_deps),
         )
 
     if missing_deps:
