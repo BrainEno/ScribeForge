@@ -160,6 +160,131 @@ def register_analysis_parsers(
     prev_p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
     prev_p.set_defaults(func=run_scan_restore_preview_command)
 
+    cal_p = subparsers.add_parser(
+        "scan-calibrate",
+        help="Auto-calibrate restoration presets on sampled pages and persist to SQLite",
+    )
+    cal_p.add_argument("target", help="Scan image file, directory, or PDF path")
+    cal_p.add_argument("--max-samples", type=int, default=5, help="Maximum sample pages")
+    cal_p.add_argument("--presets", default="", help="Optional comma-separated preset IDs")
+    cal_p.add_argument("--db-path", default=None, help="Optional SQLite DB path to persist profile")
+    cal_p.add_argument("--project-id", type=int, default=1, help="Project ID for SQLite storage")
+    cal_p.add_argument("--profile-name", default=None, help="Optional human label for profile")
+    cal_p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
+    cal_p.set_defaults(func=run_scan_calibrate_command)
+
+    cont_p = subparsers.add_parser(
+        "book-continuity",
+        help="Analyze cross-page paragraph merges, multi-page tables, footnotes, and folios",
+    )
+    cont_p.add_argument("--blocks-json", default=None, help="Path to book blocks JSON file")
+    cont_p.add_argument("--db-path", default=None, help="Optional SQLite project DB path")
+    cont_p.add_argument("--project-id", type=int, default=1, help="Project ID")
+    cont_p.add_argument("--max-footnote-distance", type=int, default=3)
+    cont_p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
+    cont_p.set_defaults(func=run_book_continuity_command)
+
+    glos_p = subparsers.add_parser(
+        "glossary-manage",
+        help="Manage SQLite project glossary terms, scan consistency, and apply batch fixes",
+    )
+    glos_p.add_argument("db_path", help="Path to SQLite database")
+    glos_p.add_argument("--project-id", type=int, default=1, help="Project ID")
+    glos_p.add_argument(
+        "--action",
+        required=True,
+        choices=["list", "upsert", "delete", "scan", "apply", "rollback", "import", "export"],
+        help="Glossary operation to execute",
+    )
+    glos_p.add_argument("--term", default="", help="Canonical term (for upsert)")
+    glos_p.add_argument("--aliases", default="", help="Pipe-separated aliases (for upsert)")
+    glos_p.add_argument("--category", default="general", help="Term category")
+    glos_p.add_argument(
+        "--match-mode",
+        default="exact",
+        choices=["exact", "regex", "cjk_variant"],
+        help="Matching strategy",
+    )
+    glos_p.add_argument("--case-insensitive", action="store_true", help="Ignore case")
+    glos_p.add_argument("--notes", default="", help="Editorial notes")
+    glos_p.add_argument("--search", default=None, help="Search filter for list")
+    glos_p.add_argument("--term-id", type=int, default=None, help="Term ID (for delete)")
+    glos_p.add_argument("--blocks-json", default=None, help="Blocks JSON path (for scan/apply)")
+    glos_p.add_argument("--occurrence-ids", default="", help="Comma-separated occurrence IDs")
+    glos_p.add_argument("--batch-token", default="", help="Batch token (for rollback)")
+    glos_p.add_argument("--file-path", default=None, help="CSV/JSON path (for import/export)")
+    glos_p.add_argument("--updated-blocks-out", default=None, help="Write updated blocks JSON path")
+    glos_p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
+    glos_p.set_defaults(func=run_glossary_manage_command)
+
+    exp_p = subparsers.add_parser(
+        "commercial-export",
+        help="Export verified commercial multi-format release bundle (EPUB3/PDF/HTML5/DOCX/MOBI/MD)",
+    )
+    exp_p.add_argument("--output-dir", required=True, help="Output directory for release bundle")
+    exp_p.add_argument("--title", required=True, help="Book title")
+    exp_p.add_argument("--authors", default="Unknown Author", help="Comma-separated author names")
+    exp_p.add_argument("--subtitle", default="", help="Optional book subtitle")
+    exp_p.add_argument("--publisher", default="ScribeForge Press", help="Publisher name")
+    exp_p.add_argument("--language", default="zh-CN", help="ISO 639 language tag")
+    exp_p.add_argument("--isbn13", default="", help="Optional ISBN-13")
+    exp_p.add_argument("--theme", default="modern-cjk-literary", help="Publishing theme ID")
+    exp_p.add_argument("--trim-size", default="A5", help="Print PDF trim size (A5/trade_6x9/B5/A4)")
+    exp_p.add_argument(
+        "--formats",
+        default="epub3,pdf_print,html5,docx,mobi,markdown",
+        help="Comma-separated output formats",
+    )
+    exp_p.add_argument("--blocks-json", default=None, help="Input book blocks JSON path")
+    exp_p.add_argument("--db-path", default=None, help="Optional SQLite DB path")
+    exp_p.add_argument("--project-id", type=int, default=1, help="Project ID")
+    exp_p.add_argument("--preflight-score", type=float, default=96.0)
+    exp_p.add_argument("--preflight-gate", default="PASS", choices=["PASS", "WARN", "BLOCK"])
+    exp_p.add_argument("--pdf-dpi", type=int, default=120)
+    exp_p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
+    exp_p.set_defaults(func=run_commercial_export_command)
+
+    dash_p = subparsers.add_parser(
+        "commercial-dashboard",
+        help="Inspect unified live commercial maturity dashboard for a project",
+    )
+    dash_p.add_argument("db_path", help="Path to SQLite database")
+    dash_p.add_argument("--project-id", type=int, default=1, help="Project ID")
+    dash_p.add_argument("--blocks-json", default=None, help="Optional blocks JSON override")
+    dash_p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
+    dash_p.set_defaults(func=run_commercial_dashboard_command)
+
+    batch_p = subparsers.add_parser(
+        "batch-ops",
+        help="Large-book (300-600p) priority triage, safe bulk find-replace, and velocity telemetry",
+    )
+    batch_p.add_argument(
+        "--action",
+        required=True,
+        choices=["triage", "find-replace", "velocity"],
+        help="Batch operation to execute",
+    )
+    batch_p.add_argument("--blocks-json", default=None, help="Input book blocks JSON path")
+    batch_p.add_argument("--db-path", default=None, help="Optional SQLite DB path")
+    batch_p.add_argument("--project-id", type=int, default=1, help="Project ID")
+    batch_p.add_argument("--confidence-threshold", type=float, default=0.85)
+    batch_p.add_argument("--sprint-minutes", type=float, default=15.0)
+    batch_p.add_argument("--pattern", default="", help="Search pattern for find-replace")
+    batch_p.add_argument("--replacement", default="", help="Replacement text for find-replace")
+    batch_p.add_argument("--regex", action="store_true", help="Treat pattern as regular expression")
+    batch_p.add_argument("--case-insensitive", action="store_true", help="Case-insensitive match")
+    batch_p.add_argument("--page-start", type=int, default=None, help="Optional start page")
+    batch_p.add_argument("--page-end", type=int, default=None, help="Optional end page")
+    batch_p.add_argument(
+        "--apply", action="store_true", help="Apply replacements (default dry-run)"
+    )
+    batch_p.add_argument(
+        "--updated-blocks-out", default=None, help="Write updated blocks JSON path"
+    )
+    batch_p.add_argument("--elapsed-hours", type=float, default=1.0, help="Elapsed proofing hours")
+    batch_p.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
+    batch_p.set_defaults(func=run_batch_ops_command)
+
 
 def run_scan_audit_command(args: argparse.Namespace) -> int:
     """Execute `scan-audit` on a single scan image or a directory of images."""
@@ -524,5 +649,305 @@ def run_scan_restore_preview_command(args: argparse.Namespace) -> int:
         )
     except Exception as exc:  # noqa: BLE001
         return _emit_error(f"Scan restore preview failed: {exc}")
+    _emit_json(payload)
+    return 0
+
+
+def run_scan_calibrate_command(args: argparse.Namespace) -> int:
+    """Execute `scan-calibrate` on an image, directory, or PDF and optionally save to SQLite."""
+    from scribeforge.pipeline.commercial_maturity_bridge import calibrate_project_scans
+
+    target = Path(args.target)
+    if not target.exists():
+        return _emit_error(f"Calibration target not found: {target}")
+    preset_names = [p.strip() for p in str(args.presets or "").split(",") if p.strip()] or None
+    db_path = Path(args.db_path) if args.db_path else None
+    try:
+        result = calibrate_project_scans(
+            target,
+            max_samples=max(1, int(args.max_samples)),
+            preset_names=preset_names,
+            db_path=db_path,
+            project_id=int(args.project_id) if db_path is not None else None,
+            profile_name=args.profile_name,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _emit_error(f"Scan calibration failed: {exc}")
+    _emit_json(result.to_dict())
+    return 0
+
+
+def run_book_continuity_command(args: argparse.Namespace) -> int:
+    """Execute `book-continuity` cross-page structural continuity analysis."""
+    from scribeforge.pipeline.commercial_maturity_bridge import analyze_project_continuity
+
+    blocks_json = Path(args.blocks_json) if args.blocks_json else None
+    db_path = Path(args.db_path) if args.db_path else None
+    if blocks_json is None and db_path is None:
+        return _emit_error("Either --blocks-json or --db-path must be provided")
+    if blocks_json is not None and not blocks_json.exists():
+        return _emit_error(f"Blocks JSON not found: {blocks_json}")
+    if db_path is not None and not db_path.exists():
+        return _emit_error(f"SQLite database not found: {db_path}")
+    try:
+        report = analyze_project_continuity(
+            blocks_json_path=blocks_json,
+            db_path=db_path,
+            project_id=int(args.project_id),
+            max_footnote_distance=max(1, int(args.max_footnote_distance)),
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _emit_error(f"Cross-page continuity analysis failed: {exc}")
+    _emit_json(report.to_dict())
+    return 0
+
+
+def run_glossary_manage_command(args: argparse.Namespace) -> int:
+    """Execute `glossary-manage` CRUD, full-book scan, batch apply, rollback, and CSV/JSON IO."""
+    from scribeforge.pipeline.commercial_maturity_bridge import (
+        apply_glossary_batch_fixes,
+        export_glossary_to_csv,
+        import_glossary_from_file,
+        scan_and_sync_project_glossary,
+    )
+    from scribeforge.storage.commercial_store import CommercialEditorialStore
+
+    db_path = Path(args.db_path)
+    project_id = int(args.project_id)
+    action = str(args.action)
+    store = CommercialEditorialStore(db_path)
+    store.initialize()
+
+    try:
+        if action == "list":
+            terms = store.list_glossary_terms(
+                project_id,
+                category=args.category if args.category and args.category != "general" else None,
+                search=args.search,
+            )
+            occurrences = store.list_glossary_occurrences(project_id, limit=500)
+            _emit_json(
+                {
+                    "action": "list",
+                    "project_id": project_id,
+                    "terms": [t.to_dict() for t in terms],
+                    "occurrences": [o.to_dict() for o in occurrences],
+                }
+            )
+            return 0
+
+        if action == "upsert":
+            aliases = [a.strip() for a in str(args.aliases or "").split("|") if a.strip()]
+            rec = store.upsert_glossary_term(
+                project_id,
+                canonical_term=str(args.term),
+                aliases=aliases,
+                category=str(args.category or "general"),
+                match_mode=str(args.match_mode or "exact"),
+                case_sensitive=not bool(args.case_insensitive),
+                notes=str(args.notes or ""),
+            )
+            _emit_json({"action": "upsert", "term": rec.to_dict()})
+            return 0
+
+        if action == "delete":
+            if args.term_id is None:
+                return _emit_error("--term-id is required for action=delete")
+            deleted = store.delete_glossary_term(project_id, int(args.term_id))
+            _emit_json({"action": "delete", "term_id": int(args.term_id), "deleted": deleted})
+            return 0
+
+        if action == "scan":
+            blocks_json = Path(args.blocks_json) if args.blocks_json else None
+            if blocks_json is not None and not blocks_json.exists():
+                return _emit_error(f"Blocks JSON not found: {blocks_json}")
+            summary = scan_and_sync_project_glossary(
+                db_path,
+                project_id,
+                blocks_json_path=blocks_json,
+            )
+            payload = summary.to_dict()
+            payload["action"] = "scan"
+            _emit_json(payload)
+            return 0
+
+        if action == "apply":
+            blocks_json = Path(args.blocks_json) if args.blocks_json else None
+            if blocks_json is not None and not blocks_json.exists():
+                return _emit_error(f"Blocks JSON not found: {blocks_json}")
+            occ_ids = (
+                [int(x.strip()) for x in str(args.occurrence_ids).split(",") if x.strip()]
+                if str(args.occurrence_ids or "").strip()
+                else None
+            )
+            out_json = Path(args.updated_blocks_out) if args.updated_blocks_out else None
+            result = apply_glossary_batch_fixes(
+                db_path,
+                project_id,
+                blocks_json_path=blocks_json,
+                occurrence_ids=occ_ids,
+                write_updated_json_path=out_json,
+            )
+            payload = result.to_dict()
+            payload["action"] = "apply"
+            _emit_json(payload)
+            return 0
+
+        if action == "rollback":
+            token = str(args.batch_token or "").strip()
+            if not token:
+                return _emit_error("--batch-token is required for action=rollback")
+            reverted = store.rollback_occurrence_batch(project_id, token)
+            _emit_json({"action": "rollback", "batch_token": token, "reverted_count": reverted})
+            return 0
+
+        if action == "import":
+            if not args.file_path:
+                return _emit_error("--file-path is required for action=import")
+            in_path = Path(args.file_path)
+            if not in_path.exists():
+                return _emit_error(f"Import file not found: {in_path}")
+            imported = import_glossary_from_file(store, project_id, in_path)
+            _emit_json(
+                {
+                    "action": "import",
+                    "imported_count": len(imported),
+                    "terms": [t.to_dict() for t in imported],
+                }
+            )
+            return 0
+
+        if action == "export":
+            if not args.file_path:
+                return _emit_error("--file-path is required for action=export")
+            out_path = Path(args.file_path)
+            exported_count = export_glossary_to_csv(store, project_id, out_path)
+            _emit_json(
+                {
+                    "action": "export",
+                    "exported_count": exported_count,
+                    "file_path": str(out_path),
+                }
+            )
+            return 0
+    except Exception as exc:  # noqa: BLE001
+        return _emit_error(f"Glossary operation {action!r} failed: {exc}")
+
+    return _emit_error(f"Unsupported glossary action: {action!r}")
+
+
+def run_commercial_export_command(args: argparse.Namespace) -> int:
+    """Execute `commercial-export` verified multi-format release suite."""
+    from scribeforge.pipeline.commercial_maturity_bridge import (
+        export_project_commercial_suite,
+    )
+
+    blocks_json = Path(args.blocks_json) if args.blocks_json else None
+    db_path = Path(args.db_path) if args.db_path else None
+    if blocks_json is not None and not blocks_json.exists():
+        return _emit_error(f"Blocks JSON not found: {blocks_json}")
+
+    authors = [a.strip() for a in str(args.authors or "").split(",") if a.strip()]
+    formats = [f.strip() for f in str(args.formats or "").split(",") if f.strip()]
+
+    try:
+        result = export_project_commercial_suite(
+            output_dir=Path(args.output_dir),
+            title=str(args.title),
+            authors=authors or ["Unknown Author"],
+            subtitle=str(args.subtitle or ""),
+            publisher=str(args.publisher or "ScribeForge Press"),
+            language=str(args.language or "zh-CN"),
+            isbn13=str(args.isbn13 or ""),
+            theme_id=str(args.theme or "modern-cjk-literary"),
+            trim_size=str(args.trim_size or "A5"),
+            formats=formats or ["epub3"],
+            blocks_json_path=blocks_json,
+            db_path=db_path,
+            project_id=int(args.project_id) if db_path is not None else None,
+            preflight_score=float(args.preflight_score),
+            preflight_gate=str(args.preflight_gate),
+            pdf_dpi=max(72, int(args.pdf_dpi)),
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _emit_error(f"Commercial export failed: {exc}")
+    _emit_json(result.to_dict())
+    return 0
+
+
+def run_commercial_dashboard_command(args: argparse.Namespace) -> int:
+    """Execute `commercial-dashboard` unified live maturity snapshot."""
+    from scribeforge.pipeline.commercial_maturity_bridge import (
+        inspect_commercial_project_dashboard,
+    )
+
+    db_path = Path(args.db_path)
+    blocks_json = Path(args.blocks_json) if args.blocks_json else None
+    if blocks_json is not None and not blocks_json.exists():
+        return _emit_error(f"Blocks JSON not found: {blocks_json}")
+    try:
+        payload = inspect_commercial_project_dashboard(
+            db_path,
+            int(args.project_id),
+            blocks_json_path=blocks_json,
+        )
+    except Exception as exc:  # noqa: BLE001
+        return _emit_error(f"Commercial dashboard failed: {exc}")
+    _emit_json(payload)
+    return 0
+
+
+def run_batch_ops_command(args: argparse.Namespace) -> int:
+    """Execute `batch-ops` for large-book triage, bulk find-replace, or velocity telemetry."""
+    from scribeforge.pipeline.commercial_maturity_bridge import (
+        run_project_batch_find_replace,
+        run_project_batch_triage,
+        run_project_proofing_velocity,
+    )
+
+    blocks_json = Path(args.blocks_json) if args.blocks_json else None
+    db_path = Path(args.db_path) if args.db_path else None
+    if blocks_json is not None and not blocks_json.exists():
+        return _emit_error(f"Blocks JSON not found: {blocks_json}")
+
+    action = str(args.action)
+    try:
+        if action == "triage":
+            payload = run_project_batch_triage(
+                blocks_json_path=blocks_json,
+                db_path=db_path,
+                project_id=int(args.project_id),
+                sprint_size=max(1, round(float(args.sprint_minutes))),
+            )
+        elif action == "find-replace":
+            pattern = str(args.pattern or "")
+            if not pattern:
+                return _emit_error("--pattern is required for action=find-replace")
+            out_path = Path(args.updated_blocks_out) if args.updated_blocks_out else None
+            payload = run_project_batch_find_replace(
+                pattern=pattern,
+                replacement=str(args.replacement or ""),
+                blocks_json_path=blocks_json,
+                db_path=db_path,
+                project_id=int(args.project_id),
+                use_regex=bool(args.regex),
+                case_sensitive=not bool(args.case_insensitive),
+                page_start=args.page_start,
+                page_end=args.page_end,
+                dry_run=not bool(args.apply),
+                updated_blocks_out=out_path,
+            )
+        elif action == "velocity":
+            payload = run_project_proofing_velocity(
+                blocks_json_path=blocks_json,
+                db_path=db_path,
+                project_id=int(args.project_id),
+                elapsed_hours=float(args.elapsed_hours),
+            )
+        else:
+            return _emit_error(f"Unsupported batch-ops action: {action!r}")
+    except Exception as exc:  # noqa: BLE001
+        return _emit_error(f"Batch operation {action!r} failed: {exc}")
+
     _emit_json(payload)
     return 0

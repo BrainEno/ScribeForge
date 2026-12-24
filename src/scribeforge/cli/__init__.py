@@ -399,6 +399,12 @@ def _dispatch(
         "project-studio-snapshot",
         "apply-proofing-decision",
         "scan-restore-preview",
+        "scan-calibrate",
+        "book-continuity",
+        "glossary-manage",
+        "commercial-export",
+        "commercial-dashboard",
+        "batch-ops",
     ):
         handler = getattr(args, "func", None)
         if not callable(handler):
