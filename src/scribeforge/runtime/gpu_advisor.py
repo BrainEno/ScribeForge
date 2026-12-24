@@ -175,7 +175,7 @@ def recommend_acceleration(snapshot: HardwareSnapshot) -> AccelerationRecommenda
         if vram >= 12288:
             # Cap worker concurrency conservatively when host RAM is modest (<= 24 GB)
             # so dual-engine workers + page rendering do not trigger Windows pagefile thrashing.
-            ram_cap = 3 if snapshot.ram_mb <= 26624 else 4
+            ram_cap = 2 if snapshot.ram_mb <= 26624 else 4
             concurrency = min(ram_cap, max(2, snapshot.cpu_cores // 4))
             hints_zh.append("已检测到高显存 NVIDIA 显卡，可直接启用 CUDA 双引擎常驻并行加速。")
             hints_en.append(

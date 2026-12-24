@@ -204,9 +204,7 @@ class _BeginnerOnboardingOverlayState extends State<BeginnerOnboardingOverlay> {
         }
         return '当前无待复核项，可直接进入下一步导出 EPUB';
       case 4:
-        return p.canExport
-            ? '已就绪：可以立即生成 EPUB 电子书'
-            : '提示：完成识别后即可一键导出 EPUB';
+        return p.canExport ? '已就绪：可以立即生成 EPUB 电子书' : '提示：完成识别后即可一键导出 EPUB';
       default:
         return null;
     }

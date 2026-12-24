@@ -49,7 +49,9 @@ def _register_windows_nvidia_dll_dirs() -> None:
     current_path = os.environ.get("PATH", "")
     missing = [d for d in dll_dirs if d not in current_path]
     if missing:
-        os.environ["PATH"] = os.pathsep.join((*missing, current_path)) if current_path else os.pathsep.join(missing)
+        os.environ["PATH"] = (
+            os.pathsep.join((*missing, current_path)) if current_path else os.pathsep.join(missing)
+        )
     add_dll = getattr(os, "add_dll_directory", None)
     if callable(add_dll):
         for dll_dir in dll_dirs:

@@ -56,7 +56,7 @@ def test_blackwell_rtx_5080_recommendation_caps_concurrency_for_24gb_ram() -> No
     rec = recommend_acceleration(snap)
     assert rec.backend_mode == "cuda"
     assert rec.tier == "high"
-    assert rec.worker_concurrency == 3
+    assert rec.worker_concurrency == 2
     assert rec.batch_size == 8
     assert rec.disk_ok is True
     assert any("Blackwell" in hint for hint in rec.install_hints_zh)
