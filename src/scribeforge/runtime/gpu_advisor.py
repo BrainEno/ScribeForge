@@ -11,12 +11,37 @@ from __future__ import annotations
 
 import os
 import platform
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from scribeforge.utf8_stdio import utf8_subprocess_env
+
+_CUDA_VERSION_RE = re.compile(r"CUDA Version:\s*([0-9]+(?:\.[0-9]+)?)", re.IGNORECASE)
+_BLACKWELL_RE = re.compile(r"\bRTX\s*50[0-9]{2}\b|\bB[12]00\b|\bRTX\s*PRO\s*6000\b", re.IGNORECASE)
+
+
+def _is_blackwell_gpu(name: str) -> bool:
+    return bool(_BLACKWELL_RE.search(name))
+
+
+def _resolve_existing_path(path_text: str) -> Path:
+    """Walk up to the nearest existing ancestor so disk_usage works for new dirs."""
+    candidate = Path(path_text).expanduser()
+    try:
+        candidate = candidate.resolve(strict=False)
+    except OSError:
+        pass
+    current = candidate
+    while not current.exists():
+        parent = current.parent
+        if parent == current:
+            break
+        current = parent
+    return current
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,14 +165,27 @@ def recommend_acceleration(snapshot: HardwareSnapshot) -> AccelerationRecommenda
     nvidia = snapshot.primary_nvidia_gpu
     if nvidia is not None:
         vram = nvidia.vram_mb or 0
+        if _is_blackwell_gpu(nvidia.name):
+            hints_zh.append(
+                "检测到 NVIDIA Blackwell（RTX 50 系）显卡，将自动优先选用 CUDA 12.9+ 常驻显存工作进程加速。"
+            )
+            hints_en.append(
+                "NVIDIA Blackwell (RTX 50-series) GPU detected; using CUDA 12.9+ persistent warm workers."
+            )
         if vram >= 12288:
-            hints_zh.append("已检测到高显存 NVIDIA 显卡，可直接启用 CUDA 双引擎并行加速。")
-            hints_en.append("High-VRAM NVIDIA GPU detected; CUDA dual-engine acceleration ready.")
+            # Cap worker concurrency conservatively when host RAM is modest (<= 24 GB)
+            # so dual-engine workers + page rendering do not trigger Windows pagefile thrashing.
+            ram_cap = 3 if snapshot.ram_mb <= 26624 else 4
+            concurrency = min(ram_cap, max(2, snapshot.cpu_cores // 4))
+            hints_zh.append("已检测到高显存 NVIDIA 显卡，可直接启用 CUDA 双引擎常驻并行加速。")
+            hints_en.append(
+                "High-VRAM NVIDIA GPU detected; CUDA dual-engine persistent acceleration ready."
+            )
             return AccelerationRecommendation(
                 backend_mode="cuda",
                 tier="high",
                 recommended_engines=("paddleocr", "mineru"),
-                worker_concurrency=min(4, max(2, snapshot.cpu_cores // 2)),
+                worker_concurrency=concurrency,
                 batch_size=8,
                 min_free_disk_mb=MIN_REQUIRED_DISK_MB,
                 disk_ok=disk_ok,
@@ -279,6 +317,27 @@ def recommend_acceleration(snapshot: HardwareSnapshot) -> AccelerationRecommenda
     )
 
 
+def _probe_cuda_version(nvidia_smi_exe: str) -> str | None:
+    """Parse CUDA Version reported by the nvidia-smi summary header."""
+    try:
+        completed = subprocess.run(
+            [nvidia_smi_exe],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            check=False,
+            env=utf8_subprocess_env(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if completed.returncode != 0:
+        return None
+    match = _CUDA_VERSION_RE.search(completed.stdout)
+    return match.group(1) if match else None
+
+
 def _probe_nvidia_smi() -> tuple[GpuDeviceInfo, ...]:
     """Query nvidia-smi if present; returns empty tuple when unavailable."""
 
@@ -304,6 +363,7 @@ def _probe_nvidia_smi() -> tuple[GpuDeviceInfo, ...]:
         return ()
     if completed.returncode != 0:
         return ()
+    cuda_version = _probe_cuda_version(exe)
     devices: list[GpuDeviceInfo] = []
     for raw_line in completed.stdout.splitlines():
         parts = [p.strip() for p in raw_line.split(",")]
@@ -320,6 +380,7 @@ def _probe_nvidia_smi() -> tuple[GpuDeviceInfo, ...]:
                 vendor="nvidia",
                 vram_mb=vram_mb,
                 driver_version=driver,
+                cuda_version=cuda_version,
             )
         )
     return tuple(devices)
@@ -400,7 +461,7 @@ def probe_local_hardware(target_path: str | None = None) -> HardwareSnapshot:
     arch = platform.machine() or "x86_64"
     cpu_cores = os.cpu_count() or 4
     ram_mb = _detect_ram_mb()
-    probe_dir = target_path or os.path.expanduser("~")
+    probe_dir = _resolve_existing_path(target_path or os.path.expanduser("~"))
     try:
         usage = shutil.disk_usage(probe_dir)
         free_disk_mb = int(usage.free // (1024 * 1024))

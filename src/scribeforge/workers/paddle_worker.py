@@ -35,7 +35,58 @@ def locked_model_directories() -> dict[str, Path]:
     return paths
 
 
-def build_command(image: str, *, model_directories: Mapping[str, Path] | None = None) -> list[str]:
+def _register_windows_nvidia_dll_dirs() -> None:
+    """Expose bundled PyPI NVIDIA CUDA/cuDNN DLLs to PaddlePaddle on Windows."""
+
+    if sys.platform != "win32":
+        return
+    nvidia_root = Path(sys.prefix) / "Lib" / "site-packages" / "nvidia"
+    if not nvidia_root.is_dir():
+        return
+    dll_dirs = [str(p) for p in sorted(nvidia_root.glob("*/bin")) if p.is_dir()]
+    if not dll_dirs:
+        return
+    current_path = os.environ.get("PATH", "")
+    missing = [d for d in dll_dirs if d not in current_path]
+    if missing:
+        os.environ["PATH"] = os.pathsep.join((*missing, current_path)) if current_path else os.pathsep.join(missing)
+    add_dll = getattr(os, "add_dll_directory", None)
+    if callable(add_dll):
+        for dll_dir in dll_dirs:
+            try:
+                add_dll(dll_dir)
+            except OSError:
+                continue
+
+
+def detect_paddle_device() -> str:
+    """Select the fastest available PaddlePaddle device ('gpu:0' or 'cpu').
+
+    Honors an explicit ``SCRIBEFORGE_OCR_DEVICE`` override (e.g. ``cpu`` or
+    ``gpu:0``). Otherwise probes ``paddle.device`` and selects ``gpu:0``
+    whenever a CUDA-enabled PaddlePaddle build sees at least one GPU.
+    """
+
+    _register_windows_nvidia_dll_dirs()
+    override = os.environ.get("SCRIBEFORGE_OCR_DEVICE", "").strip()
+    if override:
+        return override
+    try:
+        import paddle  # type: ignore[import-not-found]
+
+        if paddle.device.is_compiled_with_cuda() and paddle.device.cuda.device_count() > 0:
+            return "gpu:0"
+    except Exception:  # noqa: BLE001 - CPU fallback on any probe error
+        return "cpu"
+    return "cpu"
+
+
+def build_command(
+    image: str,
+    *,
+    model_directories: Mapping[str, Path] | None = None,
+    device: str | None = None,
+) -> list[str]:
     command = [
         "paddleocr",
         "ocr",
@@ -54,6 +105,8 @@ def build_command(image: str, *, model_directories: Mapping[str, Path] | None = 
         "--return_word_box",
         "true",
     ]
+    if device:
+        command.extend(["--device", device])
     if model_directories:
         detection = model_directories.get("PP-OCRv4_mobile_det")
         recognition = model_directories.get("PP-OCRv4_mobile_rec")
@@ -336,42 +389,133 @@ def _normalized_box(raw_box: list[Any], region: dict[str, Any]) -> list[float]:
     raise TypeError("layout region is missing page dimensions")
 
 
+def _write_json_line(payload: dict[str, Any]) -> None:
+    sys.stdout.buffer.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
+    sys.stdout.buffer.flush()
+
+
+def _build_paddle_ocr_instance(
+    *,
+    model_directories: Mapping[str, Path],
+    device: str,
+) -> Any:
+    """Instantiate a warm in-process PaddleOCR pipeline bound to ``device``."""
+
+    from paddleocr import PaddleOCR  # type: ignore[import-not-found]
+
+    kwargs: dict[str, Any] = {
+        "ocr_version": "PP-OCRv4",
+        "use_doc_orientation_classify": False,
+        "use_doc_unwarping": False,
+        "use_textline_orientation": False,
+        "return_word_box": True,
+        "device": device,
+    }
+    detection = model_directories.get("PP-OCRv4_mobile_det")
+    recognition = model_directories.get("PP-OCRv4_mobile_rec")
+    if detection is not None:
+        kwargs["text_detection_model_name"] = "PP-OCRv4_mobile_det"
+        kwargs["text_detection_model_dir"] = str(detection)
+    if recognition is not None:
+        kwargs["text_recognition_model_name"] = "PP-OCRv4_mobile_rec"
+        kwargs["text_recognition_model_dir"] = str(recognition)
+    return PaddleOCR(**kwargs)
+
+
+def _extract_raw_from_predict(results: Any) -> dict[str, Any]:
+    """Convert a PaddleOCR 3.x ``predict()`` output into the raw JSON dict."""
+
+    items = list(results) if results is not None else []
+    if not items:
+        return {"rec_texts": [], "rec_scores": [], "dt_polys": []}
+    first = items[0]
+    raw = getattr(first, "json", None)
+    if callable(raw):
+        raw = raw()
+    if isinstance(raw, dict):
+        inner = raw.get("res")
+        if isinstance(inner, dict):
+            return inner
+        return raw
+    if isinstance(first, dict):
+        inner = first.get("res")
+        if isinstance(inner, dict):
+            return inner
+        return first
+    raise TypeError(f"unsupported PaddleOCR predict result type: {type(first).__name__}")
+
+
+def _document_from_raw(raw: Any, image_path: str, page_index: int) -> dict[str, Any]:
+    version = str(raw.get("version", "3.x")) if isinstance(raw, dict) else "3.x"
+    lines = extract_lines(raw, image_size=_image_size(image_path))
+    return result_document(
+        "paddleocr",
+        version,
+        page_index,
+        lines,
+        blocks=_layout_blocks(raw, lines),
+        direction=reported_direction(_engine_direction(raw)),
+    )
+
+
+def _run_persistent_server(model_directories: Mapping[str, Path], device: str) -> None:
+    """Keep PaddleOCR warm in GPU/CPU memory across pages over UTF-8 JSONL stdio."""
+
+    ocr = _build_paddle_ocr_instance(model_directories=model_directories, device=device)
+    _write_json_line({"ready": True, "engine": "paddleocr", "device": device})
+    for raw_line in sys.stdin.buffer:
+        text = raw_line.decode("utf-8", errors="replace").strip()
+        if not text:
+            continue
+        try:
+            request = json.loads(text)
+            if not isinstance(request, dict):
+                raise TypeError("request must be a JSON object")
+            if request.get("shutdown"):
+                _write_json_line({"ok": True, "shutdown": True})
+                break
+            image = str(request["image"])
+            page_index = int(request["page_index"])
+            raw = _extract_raw_from_predict(ocr.predict(image))
+            document = _document_from_raw(raw, image, page_index)
+            _write_json_line({"ok": True, "document": document})
+        except Exception as exc:  # noqa: BLE001 - isolate per-page errors in warm loop
+            _write_json_line({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--image", required=True)
-    parser.add_argument("--page-index", required=True, type=int)
+    parser.add_argument("--image")
+    parser.add_argument("--page-index", type=int)
+    parser.add_argument(
+        "--serve",
+        action="store_true",
+        help="Keep the PaddleOCR model warm in memory and process JSONL requests on stdin.",
+    )
     args = parser.parse_args()
     model_directories = locked_model_directories()
+    device = detect_paddle_device()
+    if args.serve:
+        _run_persistent_server(model_directories, device)
+        return
+    if not args.image or args.page_index is None:
+        parser.error("--image and --page-index are required unless --serve is set")
     with TemporaryDirectory(prefix="scribeforge-paddle-") as tmp:
         output_dir = Path(tmp)
         run_engine_command(
             (
-                *build_command(args.image, model_directories=model_directories),
+                *build_command(
+                    args.image,
+                    model_directories=model_directories,
+                    device=device if device != "cpu" else None,
+                ),
                 "--save_path",
                 str(output_dir),
             )
         )
         result_path = output_dir / f"{Path(args.image).stem}_res.json"
         raw = json.loads(result_path.read_text(encoding="utf-8"))
-    version = str(raw.get("version", "3.x")) if isinstance(raw, dict) else "3.x"
-    lines = extract_lines(raw, image_size=_image_size(args.image))
-    sys.stdout.buffer.write(
-        (
-            json.dumps(
-                result_document(
-                    "paddleocr",
-                    version,
-                    args.page_index,
-                    lines,
-                    blocks=_layout_blocks(raw, lines),
-                    direction=reported_direction(_engine_direction(raw)),
-                ),
-                ensure_ascii=False,
-            )
-            + "\n"
-        ).encode("utf-8")
-    )
-    sys.stdout.buffer.flush()
+    _write_json_line(_document_from_raw(raw, args.image, args.page_index))
 
 
 if __name__ == "__main__":

@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import atexit
 import json
 import math
 import os
+import queue
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, BinaryIO
@@ -178,6 +181,167 @@ def direction_from_value(value: object) -> PageDirection:
     return PageDirection.HORIZONTAL_LR
 
 
+class _PersistentWorkerSession:
+    """Long-lived ``--serve`` OCR worker process speaking UTF-8 JSONL over stdio."""
+
+    def __init__(
+        self,
+        command: Sequence[str],
+        *,
+        environment: dict[str, str] | None,
+        engine_name: str,
+        startup_timeout_seconds: float,
+    ) -> None:
+        self._engine_name = engine_name
+        self._stderr_chunks: list[bytes] = []
+        self._stdout_queue: queue.Queue[bytes | None] = queue.Queue()
+        self._closed = False
+        self._process = subprocess.Popen(
+            [*command, "--serve"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=environment,
+        )
+        self._stdout_thread = threading.Thread(
+            target=self._pump_stdout, name=f"scribeforge-warm-out-{engine_name}", daemon=True
+        )
+        self._stderr_thread = threading.Thread(
+            target=self._pump_stderr, name=f"scribeforge-warm-err-{engine_name}", daemon=True
+        )
+        self._stdout_thread.start()
+        self._stderr_thread.start()
+
+        # Wait for the worker's {"ready": true} handshake.
+        ready_msg = self._read_response(
+            timeout_seconds=startup_timeout_seconds,
+            page_index=-1,
+            cancellation_token=current_cancellation_token(),
+        )
+        if not isinstance(ready_msg, dict) or not ready_msg.get("ready"):
+            self.close()
+            raise RuntimeError(f"persistent worker {engine_name} did not report ready")
+
+    def _pump_stdout(self) -> None:
+        assert self._process.stdout is not None
+        try:
+            for line in self._process.stdout:
+                self._stdout_queue.put(line)
+        finally:
+            self._stdout_queue.put(None)
+
+    def _pump_stderr(self) -> None:
+        stderr = self._process.stderr
+        assert stderr is not None
+        total = 0
+        for chunk in iter(lambda: stderr.read(4096), b""):
+            if total < _MAX_ERROR_DETAIL_BYTES:
+                self._stderr_chunks.append(chunk[: _MAX_ERROR_DETAIL_BYTES - total])
+                total += len(chunk)
+
+    def _read_response(
+        self,
+        *,
+        timeout_seconds: float,
+        page_index: int,
+        cancellation_token: CancellationToken | None,
+    ) -> dict[str, Any]:
+        deadline = time.monotonic() + timeout_seconds
+        while True:
+            if cancellation_token is not None and cancellation_token.cancelled:
+                self.close()
+                raise ProcessingCancelled("OCR cancelled while waiting for persistent worker")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self.close()
+                raise OCREngineTimeoutError(
+                    f"OCR worker {self._engine_name} timed out on page {page_index} "
+                    f"after {timeout_seconds:g}s"
+                )
+            try:
+                raw_line = self._stdout_queue.get(
+                    timeout=min(_PROCESS_POLL_INTERVAL_SECONDS, remaining)
+                )
+            except queue.Empty:
+                continue
+            if raw_line is None:
+                stderr = b"".join(self._stderr_chunks).decode("utf-8", errors="replace")
+                raise OCREngineProcessError(
+                    self._process.poll() or 1,
+                    self._engine_name,
+                    page_index,
+                    stderr,
+                )
+            text = raw_line.decode("utf-8", errors="replace").strip()
+            if not text:
+                continue
+            try:
+                parsed = json.loads(text)
+            except json.JSONDecodeError:
+                # Ignore stray non-JSON library log lines emitted to stdout during startup.
+                continue
+            if isinstance(parsed, dict):
+                return parsed
+
+    def is_alive(self) -> bool:
+        return not self._closed and self._process.poll() is None
+
+    def analyze(
+        self,
+        image_path: str,
+        page_index: int,
+        *,
+        timeout_seconds: float,
+        cancellation_token: CancellationToken | None,
+    ) -> dict[str, Any]:
+        if not self.is_alive() or self._process.stdin is None:
+            raise BrokenPipeError(f"persistent worker {self._engine_name} is not running")
+        payload = (
+            json.dumps({"image": image_path, "page_index": page_index}, ensure_ascii=False) + "\n"
+        ).encode("utf-8")
+        self._process.stdin.write(payload)
+        self._process.stdin.flush()
+        response = self._read_response(
+            timeout_seconds=timeout_seconds,
+            page_index=page_index,
+            cancellation_token=cancellation_token,
+        )
+        if not response.get("ok"):
+            detail = str(response.get("error", "persistent worker page error"))
+            raise OCREngineProcessError(1, self._engine_name, page_index, detail)
+        document = response.get("document")
+        if not isinstance(document, dict):
+            raise TypeError("persistent worker response missing document object")
+        return document
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            if self._process.stdin is not None and not self._process.stdin.closed:
+                try:
+                    self._process.stdin.write(b'{"shutdown": true}\n')
+                    self._process.stdin.flush()
+                except OSError:
+                    pass
+                try:
+                    self._process.stdin.close()
+                except OSError:
+                    pass
+            if self._process.poll() is None:
+                try:
+                    self._process.wait(timeout=2.0)
+                except subprocess.TimeoutExpired:
+                    self._process.terminate()
+                    try:
+                        self._process.wait(timeout=2.0)
+                    except subprocess.TimeoutExpired:
+                        self._process.kill()
+        except OSError:
+            pass
+
+
 class SubprocessOCREngine:
     """Adapter for isolated OCR workers using a versioned JSON stdout contract.
 
@@ -197,6 +361,7 @@ class SubprocessOCREngine:
         max_output_bytes: int = DEFAULT_MAX_WORKER_OUTPUT_BYTES,
         max_log_bytes: int = DEFAULT_MAX_WORKER_LOG_BYTES,
         vram_mib: int | None = None,
+        persistent: bool = False,
     ) -> None:
         if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
             raise ValueError("worker timeout must be finite and greater than zero")
@@ -212,6 +377,13 @@ class SubprocessOCREngine:
         self._max_output_bytes = max_output_bytes
         self._max_log_bytes = max_log_bytes
         self._vram_mib = vram_mib
+        self._persistent = persistent
+        self._persistent_unsupported = False
+        self._sessions_lock = threading.Lock()
+        self._thread_local = threading.local()
+        self._all_sessions: list[_PersistentWorkerSession] = []
+        if persistent:
+            atexit.register(self.close)
 
     @property
     def name(self) -> str:
@@ -232,13 +404,44 @@ class SubprocessOCREngine:
 
         return self._timeout_seconds
 
-    def analyze_page(self, image_path: str, page_index: int) -> PageOCRResult:
-        if self._preflight is not None:
-            self._preflight()
-        process_env = None
-        if self._environment:
-            process_env = os.environ.copy()
-            process_env.update(self._environment)
+    @property
+    def persistent(self) -> bool:
+        """Whether this engine reuses a warm ``--serve`` worker process."""
+
+        return self._persistent
+
+    def close(self) -> None:
+        """Shut down all warm persistent worker sessions owned by this engine."""
+
+        with self._sessions_lock:
+            sessions = list(self._all_sessions)
+            self._all_sessions.clear()
+        for session in sessions:
+            session.close()
+
+    def _get_or_start_session(self, process_env: dict[str, str] | None) -> _PersistentWorkerSession:
+        session: _PersistentWorkerSession | None = getattr(self._thread_local, "session", None)
+        if session is not None and session.is_alive():
+            return session
+        if session is not None:
+            session.close()
+        session = _PersistentWorkerSession(
+            self._command,
+            environment=process_env,
+            engine_name=self._name,
+            startup_timeout_seconds=min(self._timeout_seconds, 180.0),
+        )
+        self._thread_local.session = session
+        with self._sessions_lock:
+            self._all_sessions.append(session)
+        return session
+
+    def _analyze_page_oneshot(
+        self,
+        image_path: str,
+        page_index: int,
+        process_env: dict[str, str] | None,
+    ) -> PageOCRResult:
         command = [*self._command, "--image", image_path, "--page-index", str(page_index)]
         return_code, stdout, stderr = _run_worker_process(
             command,
@@ -253,6 +456,37 @@ class SubprocessOCREngine:
         if return_code != 0:
             raise OCREngineProcessError(return_code, self._name, page_index, stderr)
         return self.parse_document(json.loads(stdout), page_index)
+
+    def analyze_page(self, image_path: str, page_index: int) -> PageOCRResult:
+        if self._preflight is not None:
+            self._preflight()
+        process_env = None
+        if self._environment:
+            process_env = os.environ.copy()
+            process_env.update(self._environment)
+        if self._persistent and not self._persistent_unsupported:
+            try:
+                session = self._get_or_start_session(process_env)
+            except (ProcessingCancelled, OCREngineTimeoutError):
+                raise
+            except Exception:  # noqa: BLE001 - worker may not support --serve
+                self._persistent_unsupported = True
+                return self._analyze_page_oneshot(image_path, page_index, process_env)
+            try:
+                document = session.analyze(
+                    image_path,
+                    page_index,
+                    timeout_seconds=self._timeout_seconds,
+                    cancellation_token=current_cancellation_token(),
+                )
+                return self.parse_document(document, page_index)
+            except (ProcessingCancelled, OCREngineTimeoutError, OCREngineProcessError):
+                raise
+            except Exception:  # noqa: BLE001 - crash/pipe break falls back cleanly
+                session.close()
+                self._thread_local.session = None
+                return self._analyze_page_oneshot(image_path, page_index, process_env)
+        return self._analyze_page_oneshot(image_path, page_index, process_env)
 
     def parse_document(self, raw: Any, page_index: int) -> PageOCRResult:
         """Parse a worker result document of any supported schema version."""
