@@ -1203,25 +1203,64 @@ def run_staged_commercial_workflow(
             if txt:
                 body_paragraphs.append(txt)
 
+    from scribeforge.adapters.commercial_exporters import (
+        CommercialBookDocument,
+        CommercialChapter,
+        build_commercial_docx,
+        build_commercial_epub3,
+        build_commercial_markdown,
+        build_commercial_mobi,
+        build_html5_web_reader,
+        build_print_ready_pdf,
+    )
+
+    commercial_doc = CommercialBookDocument(
+        metadata=BookReleaseMetadata(
+            title=config.book_title,
+            subtitle="",
+            authors=(config.author,),
+            publisher=config.publisher,
+            language_iso639=config.language,
+            isbn13=config.isbn13,
+        ),
+        chapters=(
+            CommercialChapter(
+                chapter_id="ch001",
+                title=config.book_title,
+                paragraphs=tuple(body_paragraphs) or (config.book_title,),
+            ),
+        ),
+        theme_id=config.theme_id,
+    )
+
     artifact_paths: list[tuple[ArtifactFormat, Path]] = []
     for fmt_name in config.export_formats:
         fmt_lower = fmt_name.strip().lower()
-        if fmt_lower == "markdown":
+        if fmt_lower in ("markdown", "md"):
             md_path = release_dir / "book.md"
-            md_content = f"# {config.book_title}\n\n" + "\n\n".join(body_paragraphs) + "\n"
-            md_path.write_text(md_content, encoding="utf-8")
+            md_path.write_text(build_commercial_markdown(commercial_doc), encoding="utf-8")
             artifact_paths.append((ArtifactFormat.MARKDOWN, md_path))
         elif fmt_lower in ("epub", "epub3"):
             epub_path = release_dir / "book.epub"
-            _write_minimal_epub(
-                epub_path,
-                title=config.book_title,
-                author=config.author,
-                language=config.language,
-                theme_id=config.theme_id,
-                body_paragraphs=body_paragraphs,
-            )
+            epub_path.write_bytes(build_commercial_epub3(commercial_doc))
             artifact_paths.append((ArtifactFormat.EPUB3, epub_path))
+        elif fmt_lower in ("pdf", "pdf_print"):
+            pdf_path = release_dir / "book_print.pdf"
+            pdf_bytes, _ = build_print_ready_pdf(commercial_doc, dpi=120)
+            pdf_path.write_bytes(pdf_bytes)
+            artifact_paths.append((ArtifactFormat.PDF_PRINT, pdf_path))
+        elif fmt_lower in ("html", "html5"):
+            html_path = release_dir / "book_reader.html"
+            html_path.write_text(build_html5_web_reader(commercial_doc), encoding="utf-8")
+            artifact_paths.append((ArtifactFormat.HTML5, html_path))
+        elif fmt_lower == "docx":
+            docx_path = release_dir / "book.docx"
+            docx_path.write_bytes(build_commercial_docx(commercial_doc))
+            artifact_paths.append((ArtifactFormat.DOCX, docx_path))
+        elif fmt_lower == "mobi":
+            mobi_path = release_dir / "book.mobi"
+            mobi_path.write_bytes(build_commercial_mobi(commercial_doc))
+            artifact_paths.append((ArtifactFormat.MOBI, mobi_path))
         else:
             stage_records.append(
                 StageExecutionRecord(

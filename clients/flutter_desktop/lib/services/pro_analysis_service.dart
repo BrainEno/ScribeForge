@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../models/book_preflight_model.dart';
+import '../models/commercial_maturity_models.dart';
 import '../models/layout_structure_inspector.dart';
 import '../models/publishing_theme_catalog.dart';
 import '../models/scan_restoration_lab.dart';
@@ -467,5 +468,406 @@ class ProAnalysisService {
       acceptedExitCodes: const <int>{0, 2},
       progressLabel: '正在执行 12 阶段商业数字化流水线…',
     );
+  }
+
+  Future<ScanCalibrationReport> runScanCalibration({
+    required String targetPath,
+    int maxSamples = 5,
+    List<String> presets = const <String>[],
+    String? dbPath,
+    int projectId = 1,
+    String? profileName,
+  }) async {
+    final args = <String>[
+      'scan-calibrate',
+      targetPath,
+      '--max-samples',
+      '$maxSamples',
+      if (presets.isNotEmpty) ...<String>['--presets', presets.join(',')],
+      if (dbPath != null && dbPath.isNotEmpty) ...<String>['--db-path', dbPath],
+      '--project-id',
+      '$projectId',
+      if (profileName != null && profileName.isNotEmpty) ...<String>[
+        '--profile-name',
+        profileName,
+      ],
+      '--json',
+    ];
+    final decoded = await _runJsonCommand(
+      args,
+      progressLabel: '正在执行多页扫描自适应校准…',
+    );
+    return ScanCalibrationReport.fromJson(decoded);
+  }
+
+  Future<BookContinuityReport> runBookContinuity({
+    String? blocksJsonPath,
+    String? dbPath,
+    int projectId = 1,
+    int maxFootnoteDistance = 3,
+  }) async {
+    final args = <String>[
+      'book-continuity',
+      if (blocksJsonPath != null && blocksJsonPath.isNotEmpty) ...<String>[
+        '--blocks-json',
+        blocksJsonPath,
+      ],
+      if (dbPath != null && dbPath.isNotEmpty) ...<String>['--db-path', dbPath],
+      '--project-id',
+      '$projectId',
+      '--max-footnote-distance',
+      '$maxFootnoteDistance',
+      '--json',
+    ];
+    final decoded = await _runJsonCommand(
+      args,
+      progressLabel: '正在分析跨页段落、表格、脚注与页码连续性…',
+    );
+    return BookContinuityReport.fromJson(decoded);
+  }
+
+  Future<GlossaryListPayload> listGlossary({
+    required String dbPath,
+    int projectId = 1,
+    String? search,
+  }) async {
+    final args = <String>[
+      'glossary-manage',
+      dbPath,
+      '--project-id',
+      '$projectId',
+      '--action',
+      'list',
+      if (search != null && search.trim().isNotEmpty) ...<String>[
+        '--search',
+        search.trim(),
+      ],
+      '--json',
+    ];
+    final decoded = await _runJsonCommand(args, progressLabel: '正在读取项目术语库…');
+    return GlossaryListPayload.fromJson(decoded);
+  }
+
+  Future<GlossaryTermItem> upsertGlossaryTerm({
+    required String dbPath,
+    int projectId = 1,
+    required String canonicalTerm,
+    List<String> aliases = const <String>[],
+    String category = 'general',
+    String matchMode = 'exact',
+    bool caseSensitive = true,
+    String notes = '',
+  }) async {
+    final args = <String>[
+      'glossary-manage',
+      dbPath,
+      '--project-id',
+      '$projectId',
+      '--action',
+      'upsert',
+      '--term',
+      canonicalTerm,
+      if (aliases.isNotEmpty) ...<String>['--aliases', aliases.join('|')],
+      '--category',
+      category,
+      '--match-mode',
+      matchMode,
+      if (!caseSensitive) '--case-insensitive',
+      if (notes.isNotEmpty) ...<String>['--notes', notes],
+      '--json',
+    ];
+    final decoded = await _runJsonCommand(args, progressLabel: '正在保存术语规则…');
+    final rawTerm = decoded['term'];
+    return GlossaryTermItem.fromJson(
+      rawTerm is Map<String, dynamic>
+          ? rawTerm
+          : Map<String, dynamic>.from(rawTerm as Map),
+    );
+  }
+
+  Future<bool> deleteGlossaryTerm({
+    required String dbPath,
+    int projectId = 1,
+    required int termId,
+  }) async {
+    final decoded = await _runJsonCommand(<String>[
+      'glossary-manage',
+      dbPath,
+      '--project-id',
+      '$projectId',
+      '--action',
+      'delete',
+      '--term-id',
+      '$termId',
+      '--json',
+    ], progressLabel: '正在删除术语规则…');
+    return decoded['deleted'] == true;
+  }
+
+  Future<GlossaryScanResult> scanGlossaryConsistency({
+    required String dbPath,
+    int projectId = 1,
+    String? blocksJsonPath,
+  }) async {
+    final args = <String>[
+      'glossary-manage',
+      dbPath,
+      '--project-id',
+      '$projectId',
+      '--action',
+      'scan',
+      if (blocksJsonPath != null && blocksJsonPath.isNotEmpty) ...<String>[
+        '--blocks-json',
+        blocksJsonPath,
+      ],
+      '--json',
+    ];
+    final decoded = await _runJsonCommand(args, progressLabel: '正在扫描全书术语一致性…');
+    return GlossaryScanResult.fromJson(decoded);
+  }
+
+  Future<GlossaryBatchApplyResult> applyGlossaryFixes({
+    required String dbPath,
+    int projectId = 1,
+    String? blocksJsonPath,
+    List<int> occurrenceIds = const <int>[],
+    String? updatedBlocksOutPath,
+  }) async {
+    final args = <String>[
+      'glossary-manage',
+      dbPath,
+      '--project-id',
+      '$projectId',
+      '--action',
+      'apply',
+      if (blocksJsonPath != null && blocksJsonPath.isNotEmpty) ...<String>[
+        '--blocks-json',
+        blocksJsonPath,
+      ],
+      if (occurrenceIds.isNotEmpty) ...<String>[
+        '--occurrence-ids',
+        occurrenceIds.join(','),
+      ],
+      if (updatedBlocksOutPath != null &&
+          updatedBlocksOutPath.isNotEmpty) ...<String>[
+        '--updated-blocks-out',
+        updatedBlocksOutPath,
+      ],
+      '--json',
+    ];
+    final decoded = await _runJsonCommand(args, progressLabel: '正在批量应用术语替换…');
+    return GlossaryBatchApplyResult.fromJson(decoded);
+  }
+
+  Future<int> rollbackGlossaryBatch({
+    required String dbPath,
+    int projectId = 1,
+    required String batchToken,
+  }) async {
+    final decoded = await _runJsonCommand(<String>[
+      'glossary-manage',
+      dbPath,
+      '--project-id',
+      '$projectId',
+      '--action',
+      'rollback',
+      '--batch-token',
+      batchToken,
+      '--json',
+    ], progressLabel: '正在回滚术语批量替换…');
+    return (decoded['reverted_count'] as num?)?.toInt() ?? 0;
+  }
+
+  Future<CommercialExportResult> runCommercialExport({
+    required String outputDir,
+    required String title,
+    List<String> authors = const <String>['Unknown Author'],
+    String subtitle = '',
+    String publisher = 'ScribeForge Press',
+    String language = 'zh-CN',
+    String isbn13 = '',
+    String themeId = 'modern-cjk-literary',
+    String trimSize = 'A5',
+    List<String> formats = const <String>[
+      'epub3',
+      'pdf_print',
+      'html5',
+      'docx',
+      'mobi',
+      'markdown',
+    ],
+    String? blocksJsonPath,
+    String? dbPath,
+    int projectId = 1,
+    double preflightScore = 96.0,
+    String preflightGate = 'PASS',
+  }) async {
+    final args = <String>[
+      'commercial-export',
+      '--output-dir',
+      outputDir,
+      '--title',
+      title,
+      '--authors',
+      authors.join(','),
+      if (subtitle.isNotEmpty) ...<String>['--subtitle', subtitle],
+      '--publisher',
+      publisher,
+      '--language',
+      language,
+      if (isbn13.isNotEmpty) ...<String>['--isbn13', isbn13],
+      '--theme',
+      themeId,
+      '--trim-size',
+      trimSize,
+      '--formats',
+      formats.join(','),
+      if (blocksJsonPath != null && blocksJsonPath.isNotEmpty) ...<String>[
+        '--blocks-json',
+        blocksJsonPath,
+      ],
+      if (dbPath != null && dbPath.isNotEmpty) ...<String>['--db-path', dbPath],
+      '--project-id',
+      '$projectId',
+      '--preflight-score',
+      '$preflightScore',
+      '--preflight-gate',
+      preflightGate,
+      '--json',
+    ];
+    final decoded = await _runJsonCommand(
+      args,
+      progressLabel: '正在构建多格式商业发行包并校验 SHA-256…',
+    );
+    return CommercialExportResult.fromJson(decoded);
+  }
+
+  Future<CommercialDashboardSnapshot> loadCommercialDashboard({
+    required String dbPath,
+    int projectId = 1,
+    String? blocksJsonPath,
+  }) async {
+    final args = <String>[
+      'commercial-dashboard',
+      dbPath,
+      '--project-id',
+      '$projectId',
+      if (blocksJsonPath != null && blocksJsonPath.isNotEmpty) ...<String>[
+        '--blocks-json',
+        blocksJsonPath,
+      ],
+      '--json',
+    ];
+    final decoded = await _runJsonCommand(
+      args,
+      progressLabel: '正在加载商业化成熟度实时看板…',
+    );
+    return CommercialDashboardSnapshot.fromJson(decoded);
+  }
+
+  Future<BatchTriageReportModel> runBatchTriage({
+    String? blocksJsonPath,
+    String? dbPath,
+    int projectId = 1,
+    double confidenceThreshold = 0.85,
+    double sprintMinutes = 15.0,
+  }) async {
+    final args = <String>[
+      'batch-ops',
+      '--action',
+      'triage',
+      '--project-id',
+      '$projectId',
+      '--confidence-threshold',
+      '$confidenceThreshold',
+      '--sprint-minutes',
+      '$sprintMinutes',
+      if (blocksJsonPath != null && blocksJsonPath.isNotEmpty) ...<String>[
+        '--blocks-json',
+        blocksJsonPath,
+      ],
+      if (dbPath != null && dbPath.isNotEmpty) ...<String>['--db-path', dbPath],
+      '--json',
+    ];
+    final decoded = await _runJsonCommand(
+      args,
+      progressLabel: '正在生成大部头优先级分诊与冲刺队列…',
+    );
+    return BatchTriageReportModel.fromJson(decoded);
+  }
+
+  Future<BatchFindReplaceReportModel> runBatchFindReplace({
+    required String pattern,
+    required String replacement,
+    String? blocksJsonPath,
+    String? dbPath,
+    int projectId = 1,
+    bool useRegex = false,
+    bool caseInsensitive = false,
+    int? pageStart,
+    int? pageEnd,
+    bool apply = false,
+    String? updatedBlocksOutPath,
+  }) async {
+    final args = <String>[
+      'batch-ops',
+      '--action',
+      'find-replace',
+      '--project-id',
+      '$projectId',
+      '--pattern',
+      pattern,
+      '--replacement',
+      replacement,
+      if (useRegex) '--regex',
+      if (caseInsensitive) '--case-insensitive',
+      if (pageStart != null) ...<String>['--page-start', '$pageStart'],
+      if (pageEnd != null) ...<String>['--page-end', '$pageEnd'],
+      if (apply) '--apply',
+      if (updatedBlocksOutPath != null &&
+          updatedBlocksOutPath.isNotEmpty) ...<String>[
+        '--updated-blocks-out',
+        updatedBlocksOutPath,
+      ],
+      if (blocksJsonPath != null && blocksJsonPath.isNotEmpty) ...<String>[
+        '--blocks-json',
+        blocksJsonPath,
+      ],
+      if (dbPath != null && dbPath.isNotEmpty) ...<String>['--db-path', dbPath],
+      '--json',
+    ];
+    final decoded = await _runJsonCommand(
+      args,
+      progressLabel: apply ? '正在执行全书安全批量替换…' : '正在预演批量查找替换差异…',
+    );
+    return BatchFindReplaceReportModel.fromJson(decoded);
+  }
+
+  Future<ChapterVelocityReportModel> loadProofingVelocity({
+    String? blocksJsonPath,
+    String? dbPath,
+    int projectId = 1,
+    double elapsedHours = 1.0,
+  }) async {
+    final args = <String>[
+      'batch-ops',
+      '--action',
+      'velocity',
+      '--project-id',
+      '$projectId',
+      '--elapsed-hours',
+      '$elapsedHours',
+      if (blocksJsonPath != null && blocksJsonPath.isNotEmpty) ...<String>[
+        '--blocks-json',
+        blocksJsonPath,
+      ],
+      if (dbPath != null && dbPath.isNotEmpty) ...<String>['--db-path', dbPath],
+      '--json',
+    ];
+    final decoded = await _runJsonCommand(
+      args,
+      progressLabel: '正在计算分章校对速率与剩余 ETA…',
+    );
+    return ChapterVelocityReportModel.fromJson(decoded);
   }
 }

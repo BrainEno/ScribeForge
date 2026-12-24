@@ -14,7 +14,13 @@ import '../preprocess/scan_restoration_lab_panel.dart';
 import '../proofing/batch_proofing_studio_panel.dart';
 import '../structure/layout_structure_panel.dart';
 import '../structure/toc_and_footnote_inspector.dart';
+import 'commercial_maturity_dashboard_panel.dart';
+import 'commercial_release_exporter_panel.dart';
+import 'cross_page_continuity_panel.dart';
 import 'glossary_and_benchmark_panel.dart';
+import 'glossary_manager_panel.dart';
+import 'large_book_batch_ops_panel.dart';
+import 'scan_calibration_panel.dart';
 
 /// Unified Commercial Publishing Studio integrating all 4 digitization pillars:
 /// 1. Old-Book Scan Restoration Lab
@@ -124,6 +130,12 @@ class _CommercialPublishingStudioScreenState
     '2. 版面与结构',
     '3. 批量校对与专名',
     '4. 主题与商业发行',
+    '5. 自适应校准',
+    '6. 跨页连续性',
+    '7. SQLite 术语库',
+    '8. 多格式发行包',
+    '9. 成熟度总览',
+    '10. 批量校对工作台',
   ];
 
   @override
@@ -229,32 +241,47 @@ class _CommercialPublishingStudioScreenState
             ),
           ],
           const SizedBox(height: ScribeSpacing.x4),
-          Wrap(
-            spacing: ScribeSpacing.x2,
-            runSpacing: ScribeSpacing.x2,
-            children: List<Widget>.generate(_tabs.length, (idx) {
-              final selected = _activeTab == idx;
-              return ChoiceChip(
-                label: Text(_tabs[idx]),
-                selected: selected,
-                selectedColor: ScribePalette.mist,
-                labelStyle: TextStyle(
-                  fontSize: ScribeType.label,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                  color: selected ? ScribePalette.forest : ScribePalette.ink,
-                ),
-                onSelected: (_) => setState(() => _activeTab = idx),
-              );
-            }),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: List<Widget>.generate(_tabs.length, (idx) {
+                final selected = _activeTab == idx;
+                return Padding(
+                  padding: EdgeInsets.only(
+                    right: idx < _tabs.length - 1 ? ScribeSpacing.x2 : 0,
+                  ),
+                  child: ChoiceChip(
+                    label: Text(_tabs[idx]),
+                    selected: selected,
+                    selectedColor: ScribePalette.mist,
+                    labelStyle: TextStyle(
+                      fontSize: ScribeType.label,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                      color: selected
+                          ? ScribePalette.forest
+                          : ScribePalette.ink,
+                    ),
+                    onSelected: (_) => setState(() => _activeTab = idx),
+                  ),
+                );
+              }),
+            ),
           ),
           const SizedBox(height: ScribeSpacing.x4),
-          Expanded(child: SingleChildScrollView(child: _buildActiveSection())),
+          Expanded(
+            child: _activeTab >= 4
+                ? _buildActiveSection()
+                : SingleChildScrollView(child: _buildActiveSection()),
+          ),
         ],
       ),
     );
   }
 
   Widget _buildActiveSection() {
+    final svc = widget.analysisService;
+    final dbPath = widget.storePath;
+    final projectId = widget.projectId ?? 1;
     switch (_activeTab) {
       case 0:
         return ScanRestorationLabPanel(
@@ -291,7 +318,7 @@ class _CommercialPublishingStudioScreenState
             ),
           ],
         );
-      default:
+      case 3:
         return Column(
           children: <Widget>[
             PublishingThemeStudio(onThemeSelected: widget.onThemeSelected),
@@ -303,6 +330,46 @@ class _CommercialPublishingStudioScreenState
             const SizedBox(height: ScribeSpacing.x4),
             DistributionReadinessPanel(channels: widget.distributionChannels),
           ],
+        );
+      case 4:
+        return ScanCalibrationPanel(
+          service: svc,
+          dbPath: dbPath,
+          projectId: projectId,
+        );
+      case 5:
+        return CrossPageContinuityPanel(
+          service: svc,
+          dbPath: dbPath,
+          projectId: projectId,
+          onJumpToPage: widget.onJumpToPage,
+        );
+      case 6:
+        return GlossaryManagerPanel(
+          service: svc,
+          dbPath: dbPath,
+          projectId: projectId,
+        );
+      case 7:
+        return CommercialReleaseExporterPanel(
+          service: svc,
+          initialTitle: widget.bookTitle,
+          dbPath: dbPath,
+          projectId: projectId,
+        );
+      case 8:
+        return CommercialMaturityDashboardPanel(
+          service: svc,
+          dbPath: dbPath,
+          projectId: projectId,
+          onNavigateTab: (idx) => setState(() => _activeTab = idx),
+        );
+      default:
+        return LargeBookBatchOpsPanel(
+          service: svc,
+          dbPath: dbPath,
+          projectId: projectId,
+          onJumpToPage: widget.onJumpToPage,
         );
     }
   }
