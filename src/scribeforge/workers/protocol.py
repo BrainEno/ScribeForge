@@ -1,10 +1,106 @@
 from __future__ import annotations
 
+import json
+import os
 import subprocess
 import sys
-from typing import Any
+from collections.abc import Callable
+from typing import Any, BinaryIO
 
 SUPPORTED_SCHEMA_VERSIONS = (1, 2)
+
+
+def write_json_line(payload: dict[str, Any], stream: BinaryIO | None = None) -> None:
+    """Write one UTF-8 JSON line to ``stream`` (defaulting to ``sys.stdout.buffer``)."""
+
+    target = stream if stream is not None else sys.stdout.buffer
+    target.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
+    target.flush()
+
+
+def isolate_protocol_stdout() -> BinaryIO:
+    """Reserve the original stdout pipe for JSONL and route stray output to stderr.
+
+    In-process OCR/layout libraries (ONNX Runtime, loguru, PyTorch, Paddle)
+    occasionally print diagnostics directly to ``sys.stdout`` or OS file
+    descriptor 1. Duplicating FD 1 into a private binary stream and pointing
+    FD 1 and ``sys.stdout`` at ``sys.stderr`` guarantees those logs never
+    corrupt the worker's JSONL protocol.
+    """
+
+    if os.environ.get("SCRIBEFORGE_WORKER_KEEP_FD1", "").strip() != "1":
+        try:
+            stdout_fd = sys.stdout.fileno()
+            stderr_fd = sys.stderr.fileno()
+        except Exception:  # noqa: BLE001 - test streams without OS fds
+            stdout_fd = -1
+            stderr_fd = -1
+        if stdout_fd >= 0 and stderr_fd >= 0:
+            try:
+                sys.stdout.flush()
+                sys.stderr.flush()
+                protocol_fd = os.dup(stdout_fd)
+                os.dup2(stderr_fd, stdout_fd)
+                sys.stdout = sys.stderr
+                return os.fdopen(protocol_fd, "wb", buffering=0)
+            except OSError:
+                pass
+    return sys.stdout.buffer
+
+
+def serve_jsonl_requests(
+    handler: Callable[[str, int], dict[str, Any]],
+    *,
+    ready_payload: dict[str, Any],
+    stdin: BinaryIO | None = None,
+    protocol_out: BinaryIO | None = None,
+    on_shutdown: Callable[[], None] | None = None,
+) -> None:
+    """Run the shared UTF-8 JSONL persistent-worker loop over stdio.
+
+    Emits ``ready_payload`` once, then serves ``{"image": ..., "page_index": ...}``
+    requests sequentially until ``{"shutdown": true}`` or stdin EOF. Per-page
+    exceptions are isolated into ``{"ok": false, "error": ...}`` responses so
+    a single corrupt page never terminates the warm worker process.
+    """
+
+    in_stream = stdin if stdin is not None else sys.stdin.buffer
+    out_stream = protocol_out if protocol_out is not None else sys.stdout.buffer
+    shutdown_called = False
+
+    def _run_shutdown() -> None:
+        nonlocal shutdown_called
+        if shutdown_called:
+            return
+        shutdown_called = True
+        if on_shutdown is not None:
+            on_shutdown()
+
+    write_json_line(ready_payload, stream=out_stream)
+    try:
+        for raw_line in in_stream:
+            text = raw_line.decode("utf-8", errors="replace").strip()
+            if not text:
+                continue
+            try:
+                request = json.loads(text)
+                if not isinstance(request, dict):
+                    raise TypeError("request must be a JSON object")
+                if request.get("shutdown"):
+                    _run_shutdown()
+                    write_json_line({"ok": True, "shutdown": True}, stream=out_stream)
+                    break
+                image = str(request["image"])
+                page_index = int(request["page_index"])
+                document = handler(image, page_index)
+                write_json_line({"ok": True, "document": document}, stream=out_stream)
+            except Exception as exc:  # noqa: BLE001 - isolate per-page errors in warm loop
+                write_json_line(
+                    {"ok": False, "error": f"{type(exc).__name__}: {exc}"},
+                    stream=out_stream,
+                )
+    finally:
+        _run_shutdown()
 
 
 def run_engine_command(command: list[str] | tuple[str, ...]) -> None:
