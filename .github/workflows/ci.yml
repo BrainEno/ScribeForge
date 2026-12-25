@@ -4,7 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-  workflow_dispatch:
 
 jobs:
   core:
@@ -161,61 +160,16 @@ jobs:
           print("EPUBCheck 5.4.0 positive & negative controls verified via Benchmark 2.0 evaluator.")
           EOF
 
-      - name: Reject manual baseline bootstrap from non-main branches
-        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+      - name: Run Benchmark 2.0 Level 1 CI suite
         run: |
-          echo "::error::Formal Benchmark 2.0 main baseline bootstrap is permitted ONLY on refs/heads/main (got '${{ github.ref }}'). Feature branches cannot publish 'benchmark-v2-main-baseline'."
-          exit 1
-
-      - name: Run Benchmark 2.0 Level 1 CI suite & export versioned baseline manifest
-        run: |
-          EXTRA_FLAGS=""
-          if { [ "${{ github.event_name }}" = "push" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; } && [ "${{ github.ref }}" = "refs/heads/main" ]; then
-            EXTRA_FLAGS="--baseline-establishment"
-          fi
           python -m scribeforge benchmark-v2-run \
             --level level1_ci \
             --dataset benchmark/v2/dataset.json \
             --epubcheck-jar epubcheck-5.4.0/epubcheck.jar \
-            $EXTRA_FLAGS \
             --out-json benchmark-v2-ci.json \
             --out-md benchmark-v2-ci.md \
             --out-baseline-manifest benchmark-v2-baseline-manifest.json \
             --baseline-branch "${{ github.ref_name }}"
-
-      - name: Verify main branch Benchmark 2.0 baseline manifest provenance
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
-        run: |
-          python - << 'EOF'
-          import os
-          from pathlib import Path
-          from scribeforge.benchmark.v2 import SCHEMA_VERSION, verify_baseline_artifact_manifest
-
-          manifest = verify_baseline_artifact_manifest(
-              Path("benchmark-v2-baseline-manifest.json"),
-              expected_branch="main",
-              expected_commit_sha=os.environ["GITHUB_SHA"],
-              expected_level="level1_ci",
-              expected_schema_version=SCHEMA_VERSION,
-          )
-          assert manifest.report.baseline_establishment is True
-          assert manifest.report.is_real_model_accuracy is False
-          assert manifest.report.dimension_statuses["ocr_accuracy"] == "not_measured"
-          print(
-              f"Verified main baseline manifest: commit={manifest.git_commit_sha} "
-              f"dataset={manifest.dataset_id}({manifest.dataset_fingerprint[:12]}) "
-              f"schema={manifest.benchmark_schema_version} evaluator={manifest.evaluator_version}"
-          )
-          EOF
-
-      - name: Upload main branch Benchmark 2.0 baseline artifact
-        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@v4
-        with:
-          name: benchmark-v2-main-baseline
-          path: benchmark-v2-baseline-manifest.json
-          retention-days: 90
-          if-no-files-found: error
 
       - name: Fetch latest main baseline & run PR regression comparison (fail-closed)
         if: github.event_name == 'pull_request'
@@ -235,7 +189,8 @@ jobs:
             --repo "${{ github.repository }}" \
             --out-dir "$BASELINE_DIR" \
             --branch main \
-            --workflow CI \
+            --workflow "Benchmark 2.0 Main Baseline Bootstrap" \
+            --workflow "CI" \
             --expected-level level1_ci \
             --limit 20 \
             --out-meta-json "$META_FILE"
@@ -276,7 +231,7 @@ jobs:
             if [ "$JSON_RC" -ne 0 ]; then exit "$JSON_RC"; fi
             if [ "$MD_RC" -ne 0 ]; then exit "$MD_RC"; fi
           elif [ "$DISCOVER_RC" -eq 5 ]; then
-            echo "::error::No verified main branch 'benchmark-v2-main-baseline' artifact exists yet. Initialize the main baseline (push or workflow_dispatch on main) before PR regression gates can pass."
+            echo "::error::No verified main branch 'benchmark-v2-main-baseline' artifact exists yet. Once Benchmark 2.0 is merged into main, run the dedicated 'Benchmark 2.0 Main Baseline Bootstrap' workflow (.github/workflows/benchmark-v2-bootstrap.yml) on refs/heads/main before PR regression gates can pass."
             rm -rf "$BASELINE_DIR"
             set +e
             python -m scribeforge benchmark-v2-compare \

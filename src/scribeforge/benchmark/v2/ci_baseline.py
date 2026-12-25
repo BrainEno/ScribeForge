@@ -26,7 +26,12 @@ from scribeforge.benchmark.v2.models import SCHEMA_VERSION, BenchmarkBaselineMan
 
 DEFAULT_BASELINE_ARTIFACT_NAME = "benchmark-v2-main-baseline"
 DEFAULT_MANIFEST_FILENAME = "benchmark-v2-baseline-manifest.json"
+DEFAULT_BOOTSTRAP_WORKFLOW_NAME = "Benchmark 2.0 Main Baseline Bootstrap"
 DEFAULT_WORKFLOW_NAME = "CI"
+DEFAULT_WORKFLOW_NAMES: tuple[str, ...] = (
+    DEFAULT_BOOTSTRAP_WORKFLOW_NAME,
+    DEFAULT_WORKFLOW_NAME,
+)
 DEFAULT_BRANCH = "main"
 DEFAULT_SCAN_LIMIT = 20
 
@@ -157,29 +162,44 @@ def classify_run_baseline_artifact(
     return "expired" if saw_expired else "missing"
 
 
-def discover_and_verify_main_baseline(
+def _list_registered_workflows(
+    repo: str,
+    runner: CommandRunner,
+) -> set[str]:
+    """Return registered GitHub Actions workflow names for ``repo`` (fail-closed on API error)."""
+
+    wf_cmd = ["gh", "api", f"repos/{repo}/actions/workflows"]
+    rc, stdout, stderr = runner(wf_cmd)
+    if rc != 0:
+        raise BaselineDiscoveryInfraError(
+            f"GitHub Actions workflows API query failed (exit={rc}) for {repo}: "
+            f"{stderr.strip() or stdout.strip()}"
+        )
+    try:
+        payload = json.loads(stdout)
+    except json.JSONDecodeError as exc:
+        raise BaselineDiscoveryInfraError(
+            f"invalid JSON returned by workflows API for {repo}: {exc}"
+        ) from exc
+    if not isinstance(payload, dict) or not isinstance(payload.get("workflows"), list):
+        raise BaselineDiscoveryInfraError(
+            f"unexpected workflows API response for {repo}: missing 'workflows' list"
+        )
+    return {
+        str(w.get("name") or "").strip()
+        for w in payload["workflows"]
+        if isinstance(w, dict) and str(w.get("name") or "").strip()
+    }
+
+
+def _query_workflow_runs(
     *,
     repo: str,
-    out_dir: Path,
-    branch: str = DEFAULT_BRANCH,
-    workflow: str = DEFAULT_WORKFLOW_NAME,
-    artifact_name: str = DEFAULT_BASELINE_ARTIFACT_NAME,
-    manifest_filename: str = DEFAULT_MANIFEST_FILENAME,
-    expected_level: str = "level1_ci",
-    expected_schema_version: int = SCHEMA_VERSION,
-    limit: int = DEFAULT_SCAN_LIMIT,
-    runner: CommandRunner = _default_command_runner,
-) -> DiscoveredMainBaseline:
-    """Locate, download, and verify the newest valid main-branch Benchmark 2.0 baseline.
-
-    Raises:
-        BaselineDiscoveryInfraError: on any ``gh`` API query, auth/permission, or download failure.
-        BaselineArtifactValidationError: when the newest available artifact is corrupted or fails
-            branch/commit/level/schema provenance checks (never falls back to an older run).
-        MainBaselineNotEstablishedError: when zero non-expired baseline artifacts exist across
-            the scanned successful main runs.
-    """
-
+    branch: str,
+    workflow: str,
+    limit: int,
+    runner: CommandRunner,
+) -> list[MainCIRunCandidate]:
     list_cmd = [
         "gh",
         "run",
@@ -214,10 +234,74 @@ def discover_and_verify_main_baseline(
             f"expected JSON list from gh run list, got {type(raw_runs).__name__}"
         )
 
-    candidates = filter_and_sort_main_runs(
+    return filter_and_sort_main_runs(
         raw_runs,
         expected_branch=branch,
         expected_workflow=workflow,
+    )
+
+
+def discover_and_verify_main_baseline(
+    *,
+    repo: str,
+    out_dir: Path,
+    branch: str = DEFAULT_BRANCH,
+    workflow: str = DEFAULT_WORKFLOW_NAME,
+    workflows: tuple[str, ...] | None = None,
+    artifact_name: str = DEFAULT_BASELINE_ARTIFACT_NAME,
+    manifest_filename: str = DEFAULT_MANIFEST_FILENAME,
+    expected_level: str = "level1_ci",
+    expected_schema_version: int = SCHEMA_VERSION,
+    limit: int = DEFAULT_SCAN_LIMIT,
+    runner: CommandRunner = _default_command_runner,
+) -> DiscoveredMainBaseline:
+    """Locate, download, and verify the newest valid main-branch Benchmark 2.0 baseline.
+
+    When ``workflows`` is supplied, discovers runs across all registered workflows in that
+    tuple (e.g., dedicated ``Benchmark 2.0 Main Baseline Bootstrap`` plus legacy ``CI``),
+    deduplicating by ``run_id`` and sorting strictly newest-first. Unregistered workflows
+    (such as a bootstrap workflow not yet merged to ``main``) are skipped cleanly without
+    masking GitHub API/auth errors.
+
+    Raises:
+        BaselineDiscoveryInfraError: on any ``gh`` API query, auth/permission, or download failure.
+        BaselineArtifactValidationError: when the newest available artifact is corrupted or fails
+            branch/commit/level/schema provenance checks (never falls back to an older run).
+        MainBaselineNotEstablishedError: when zero non-expired baseline artifacts exist across
+            the scanned successful main runs.
+    """
+
+    unregistered_workflows: list[str] = []
+    if workflows is not None:
+        target_workflows = tuple(dict.fromkeys(w.strip() for w in workflows if w.strip()))
+        if not target_workflows:
+            raise ValueError("workflows must contain at least one non-empty workflow name")
+        registered = _list_registered_workflows(repo, runner)
+        active_workflows = [w for w in target_workflows if w in registered]
+        unregistered_workflows = [w for w in target_workflows if w not in registered]
+        if not active_workflows:
+            raise MainBaselineNotEstablishedError(
+                f"none of the target baseline workflows {list(target_workflows)} are registered "
+                f"on '{repo}' yet (branch='{branch}')"
+            )
+    else:
+        active_workflows = [workflow]
+
+    deduped: dict[int, MainCIRunCandidate] = {}
+    for wf in active_workflows:
+        for cand in _query_workflow_runs(
+            repo=repo,
+            branch=branch,
+            workflow=wf,
+            limit=limit,
+            runner=runner,
+        ):
+            deduped.setdefault(cand.run_id, cand)
+
+    candidates = sorted(
+        deduped.values(),
+        key=lambda r: (r.created_at, r.run_id),
+        reverse=True,
     )
 
     skipped_no_artifact = 0
@@ -254,10 +338,14 @@ def discover_and_verify_main_baseline(
         break
 
     if selected_run is None:
+        wf_label = ", ".join(active_workflows)
+        unreg_note = (
+            f", unregistered_workflows={unregistered_workflows}" if unregistered_workflows else ""
+        )
         raise MainBaselineNotEstablishedError(
             f"no non-expired '{artifact_name}' artifact found across {len(candidates)} "
-            f"successful '{workflow}' runs on '{branch}' "
-            f"(no_artifact={skipped_no_artifact}, expired={skipped_expired}, limit={limit})"
+            f"successful runs in [{wf_label}] on '{branch}' "
+            f"(no_artifact={skipped_no_artifact}, expired={skipped_expired}, limit={limit}{unreg_note})"
         )
 
     if out_dir.exists():
@@ -324,7 +412,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo", required=True, help="GitHub repository (owner/name).")
     parser.add_argument("--out-dir", type=Path, required=True, help="Download directory.")
     parser.add_argument("--branch", default=DEFAULT_BRANCH)
-    parser.add_argument("--workflow", default=DEFAULT_WORKFLOW_NAME)
+    parser.add_argument(
+        "--workflow",
+        action="append",
+        dest="workflows",
+        default=None,
+        help=(
+            "GitHub Actions workflow name(s) allowed to publish main baseline artifacts "
+            "(repeatable; defaults to 'Benchmark 2.0 Main Baseline Bootstrap' and 'CI')."
+        ),
+    )
     parser.add_argument("--artifact-name", default=DEFAULT_BASELINE_ARTIFACT_NAME)
     parser.add_argument("--expected-level", default="level1_ci")
     parser.add_argument("--limit", type=int, default=DEFAULT_SCAN_LIMIT)
@@ -335,13 +432,14 @@ def main(argv: list[str] | None = None) -> int:
         help="Optional path to write discovered baseline metadata JSON.",
     )
     args = parser.parse_args(argv)
+    target_workflows = tuple(args.workflows) if args.workflows else DEFAULT_WORKFLOW_NAMES
 
     try:
         found = discover_and_verify_main_baseline(
             repo=args.repo,
             out_dir=args.out_dir,
             branch=args.branch,
-            workflow=args.workflow,
+            workflows=target_workflows,
             artifact_name=args.artifact_name,
             expected_level=args.expected_level,
             limit=args.limit,
@@ -360,6 +458,7 @@ def main(argv: list[str] | None = None) -> int:
         "run_id": found.run.run_id,
         "head_sha": found.run.head_sha,
         "branch": found.run.head_branch,
+        "workflow_name": found.run.workflow_name,
         "created_at": found.run.created_at,
         "url": found.run.url,
         "manifest_path": str(found.manifest_path),

@@ -1667,11 +1667,14 @@ def test_round4_missing_main_baseline_fails_closed_and_ci_forbids_bypass(tmp_pat
 
     # 2. CI workflow MUST NOT pass --allow-missing-baseline or use continue-on-error
     ci_yml = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    bootstrap_yml = (REPO_ROOT / ".github" / "workflows" / "benchmark-v2-bootstrap.yml").read_text(
+        encoding="utf-8"
+    )
     assert "--allow-missing-baseline" not in ci_yml
     assert "--require-manifest" in ci_yml
     assert "--expected-branch main" in ci_yml
     assert "--expected-commit" in ci_yml
-    assert "workflow_dispatch:" in ci_yml
+    assert "workflow_dispatch:" in bootstrap_yml
     assert "continue-on-error: true" not in ci_yml
 
 
@@ -2204,9 +2207,188 @@ def test_round5_ci_baseline_discovery_selection_and_fail_closed_errors(tmp_path:
             runner=_runner_none_found,
         )
 
-    # 7. CI workflow uses scribeforge.benchmark.v2.ci_baseline and forbids non-main bootstrap
+    # 7. CI workflow uses scribeforge.benchmark.v2.ci_baseline; dedicated bootstrap workflow
+    # owns main-only baseline publishing.
     ci_yml = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    bootstrap_yml = (REPO_ROOT / ".github" / "workflows" / "benchmark-v2-bootstrap.yml").read_text(
+        encoding="utf-8"
+    )
     assert "scribeforge.benchmark.v2.ci_baseline" in ci_yml
-    assert "Reject manual baseline bootstrap from non-main branches" in ci_yml
+    assert "benchmark-v2-main-baseline" in bootstrap_yml
+    assert "Enforce main-only branch and optional target commit SHA lock" in bootstrap_yml
     assert "--expected-schema-version" in ci_yml
     assert "2>/dev/null || true" not in ci_yml
+
+
+# ---------------------------------------------------------------------------
+# Round 6: Dedicated Bootstrap Workflow Separation & Multi-Workflow Discovery
+# ---------------------------------------------------------------------------
+
+
+def test_round6_bootstrap_workflow_separation_and_multi_workflow_discovery(
+    tmp_path: Path,
+) -> None:
+    # 1. Verify strict workflow separation between ci.yml (PR gate) and benchmark-v2-bootstrap.yml
+    ci_yml = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    bootstrap_yml = (REPO_ROOT / ".github" / "workflows" / "benchmark-v2-bootstrap.yml").read_text(
+        encoding="utf-8"
+    )
+
+    # ci.yml must never publish main baselines or relax PR fail-closed rules
+    assert "Upload main branch Benchmark 2.0 baseline artifact" not in ci_yml
+    assert "--allow-missing-baseline" not in ci_yml
+    assert "continue-on-error" not in ci_yml
+    assert '--workflow "Benchmark 2.0 Main Baseline Bootstrap"' in ci_yml
+    assert '--workflow "CI"' in ci_yml
+
+    # benchmark-v2-bootstrap.yml must enforce main-only ref, environment gate, SHA pin, audit record
+    assert "name: Benchmark 2.0 Main Baseline Bootstrap" in bootstrap_yml
+    assert "environment: benchmark-v2-main-baseline" in bootstrap_yml
+    assert "target_commit_sha" in bootstrap_yml
+    assert "benchmark-v2-bootstrap-record.json" in bootstrap_yml
+    assert "refs/heads/main" in bootstrap_yml
+    assert "--baseline-establishment" in bootstrap_yml
+    assert "verify_baseline_artifact_manifest" in bootstrap_yml
+
+    # 2. Multi-workflow discovery tolerates unregistered bootstrap workflow pre-merge without
+    # masking GitHub API errors, and selects newest valid run across registered workflows.
+    base_report = run_level1_ci(
+        dataset_manifest=CORE_DATASET,
+        repo_root=REPO_ROOT,
+        baseline_establishment=True,
+    )
+    sha_ci = "5555555555555555555555555555555555555555"
+    sha_boot = "6666666666666666666666666666666666666666"
+    manifest_boot = build_baseline_manifest(
+        replace(base_report, provenance=replace(base_report.provenance, git_commit_sha=sha_boot)),
+        branch="main",
+    )
+
+    # 2a. Pre-merge: only CI is registered; bootstrap workflow is not yet registered -> exit 5 (not 6)
+    def _runner_pre_merge(cmd: list[str]) -> tuple[int, str, str]:
+        if cmd[:2] == ["gh", "api"] and cmd[2].endswith("/actions/workflows"):
+            return 0, json.dumps({"workflows": [{"name": "CI"}]}), ""
+        if cmd[:3] == ["gh", "run", "list"]:
+            wf = cmd[cmd.index("--workflow") + 1]
+            assert wf == "CI"
+            return (
+                0,
+                json.dumps(
+                    [
+                        {
+                            "databaseId": 200,
+                            "headSha": sha_ci,
+                            "headBranch": "main",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "createdAt": "2026-12-25T01:00:00Z",
+                            "workflowName": "CI",
+                            "url": "https://example/200",
+                        }
+                    ]
+                ),
+                "",
+            )
+        if cmd[:2] == ["gh", "api"] and "/200/artifacts" in cmd[2]:
+            return 0, json.dumps({"artifacts": []}), ""
+        raise AssertionError(f"unexpected cmd: {cmd}")
+
+    with pytest.raises(MainBaselineNotEstablishedError, match="unregistered_workflows"):
+        discover_and_verify_main_baseline(
+            repo="BrainEno/ScribeForge",
+            out_dir=tmp_path / "r6_pre",
+            workflows=("Benchmark 2.0 Main Baseline Bootstrap", "CI"),
+            runner=_runner_pre_merge,
+        )
+
+    # 2b. Workflows API 403 -> BaselineDiscoveryInfraError (never disguised as missing baseline)
+    def _runner_wf_api_403(cmd: list[str]) -> tuple[int, str, str]:
+        return 1, "", "HTTP 403: Forbidden"
+
+    with pytest.raises(BaselineDiscoveryInfraError, match="403"):
+        discover_and_verify_main_baseline(
+            repo="BrainEno/ScribeForge",
+            out_dir=tmp_path / "r6_403",
+            workflows=("Benchmark 2.0 Main Baseline Bootstrap", "CI"),
+            runner=_runner_wf_api_403,
+        )
+
+    # 2c. Post-merge: both workflows registered; newer bootstrap run wins over older CI run
+    def _runner_post_merge(cmd: list[str]) -> tuple[int, str, str]:
+        if cmd[:2] == ["gh", "api"] and cmd[2].endswith("/actions/workflows"):
+            return (
+                0,
+                json.dumps(
+                    {
+                        "workflows": [
+                            {"name": "CI"},
+                            {"name": "Benchmark 2.0 Main Baseline Bootstrap"},
+                        ]
+                    }
+                ),
+                "",
+            )
+        if cmd[:3] == ["gh", "run", "list"]:
+            wf = cmd[cmd.index("--workflow") + 1]
+            if wf == "CI":
+                return (
+                    0,
+                    json.dumps(
+                        [
+                            {
+                                "databaseId": 201,
+                                "headSha": sha_ci,
+                                "headBranch": "main",
+                                "status": "completed",
+                                "conclusion": "success",
+                                "createdAt": "2026-12-25T01:00:00Z",
+                                "workflowName": "CI",
+                                "url": "https://example/201",
+                            }
+                        ]
+                    ),
+                    "",
+                )
+            if wf == "Benchmark 2.0 Main Baseline Bootstrap":
+                return (
+                    0,
+                    json.dumps(
+                        [
+                            {
+                                "databaseId": 202,
+                                "headSha": sha_boot,
+                                "headBranch": "main",
+                                "status": "completed",
+                                "conclusion": "success",
+                                "createdAt": "2026-12-25T03:00:00Z",
+                                "workflowName": "Benchmark 2.0 Main Baseline Bootstrap",
+                                "url": "https://example/202",
+                            }
+                        ]
+                    ),
+                    "",
+                )
+        if cmd[:2] == ["gh", "api"] and "/202/artifacts" in cmd[2]:
+            return (
+                0,
+                json.dumps(
+                    {"artifacts": [{"name": "benchmark-v2-main-baseline", "expired": False}]}
+                ),
+                "",
+            )
+        if cmd[:3] == ["gh", "run", "download"]:
+            out_dir = Path(cmd[cmd.index("--dir") + 1])
+            save_baseline_manifest(manifest_boot, out_dir / "benchmark-v2-baseline-manifest.json")
+            return 0, "", ""
+        raise AssertionError(f"unexpected cmd: {cmd}")
+
+    found = discover_and_verify_main_baseline(
+        repo="BrainEno/ScribeForge",
+        out_dir=tmp_path / "r6_post",
+        workflows=("Benchmark 2.0 Main Baseline Bootstrap", "CI"),
+        runner=_runner_post_merge,
+    )
+    assert found.run.run_id == 202
+    assert found.run.workflow_name == "Benchmark 2.0 Main Baseline Bootstrap"
+    assert found.run.head_sha == sha_boot
+    assert found.manifest.git_commit_sha == sha_boot
