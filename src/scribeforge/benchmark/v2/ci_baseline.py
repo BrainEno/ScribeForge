@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -40,17 +41,142 @@ EXIT_VALIDATION_ERROR = 2
 EXIT_BASELINE_NOT_ESTABLISHED = 5
 EXIT_INFRA_ERROR = 6
 
+GATE_STATE_PASSED = "passed"
+GATE_STATE_BASELINE_NOT_ESTABLISHED = "baseline_not_established"
+GATE_STATE_NOT_APPLICABLE = "not_applicable"
+GATE_STATE_INFRASTRUCTURE_ERROR = "infrastructure_error"
+GATE_STATE_ARTIFACT_VALIDATION_ERROR = "artifact_validation_error"
+GATE_STATE_REGRESSION = "regression"
+
+TRANSITION_INITIAL_BOOTSTRAP_PENDING = "initial_bootstrap_pending"
+
+ALLOWED_BOOTSTRAP_REASONS: frozenset[str] = frozenset(
+    {
+        "push-to-main",
+        "initial-bootstrap",
+        "artifact-expired",
+        "schema-upgrade",
+        "dataset-update",
+    }
+)
+
+_SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+_REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_SAFE_BRANCH_RE = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
+_SAFE_WORKFLOW_NAME_RE = re.compile(r"^[A-Za-z0-9 ._/-]{1,120}$")
+_SAFE_ARTIFACT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
+
+
+def validate_git_sha40(value: str, *, field_name: str = "sha") -> str:
+    """Validate an exact 40-character hexadecimal Git SHA (rejecting shell metacharacters)."""
+
+    if not isinstance(value, str) or not _SHA40_RE.fullmatch(value):
+        raise ValueError(
+            f"invalid {field_name}: must be an exact 40-character hexadecimal SHA-1 string"
+        )
+    return value.lower()
+
+
+def validate_repo_slug(repo: str) -> str:
+    if not isinstance(repo, str) or not _REPO_SLUG_RE.fullmatch(repo):
+        raise ValueError(f"invalid GitHub repository slug: {repo!r}")
+    return repo
+
+
+def validate_branch_name(branch: str) -> str:
+    if (
+        not isinstance(branch, str)
+        or not _SAFE_BRANCH_RE.fullmatch(branch)
+        or ".." in branch
+        or branch.startswith("/")
+        or branch.endswith("/")
+    ):
+        raise ValueError(f"invalid branch name: {branch!r}")
+    return branch
+
+
+def validate_workflow_name(workflow: str) -> str:
+    if not isinstance(workflow, str) or not _SAFE_WORKFLOW_NAME_RE.fullmatch(workflow.strip()):
+        raise ValueError(f"invalid workflow name: {workflow!r}")
+    return workflow.strip()
+
+
+def validate_artifact_name(name: str) -> str:
+    if not isinstance(name, str) or not _SAFE_ARTIFACT_NAME_RE.fullmatch(name) or ".." in name:
+        raise ValueError(f"invalid artifact or filename: {name!r}")
+    return name
+
+
+def validate_bootstrap_guard(
+    *,
+    github_ref: str,
+    github_sha: str,
+    target_commit_sha: str = "",
+    bootstrap_reason: str = "push-to-main",
+) -> tuple[str, str]:
+    """Validate main-only bootstrap guard inputs without any shell evaluation.
+
+    Returns ``(normalized_github_sha, validated_reason)`` or raises ``ValueError``.
+    """
+
+    if github_ref != "refs/heads/main":
+        raise ValueError(
+            f"main baseline bootstrap is permitted ONLY on refs/heads/main (got {github_ref!r})"
+        )
+    norm_sha = validate_git_sha40(github_sha, field_name="GITHUB_SHA")
+    if target_commit_sha:
+        norm_target = validate_git_sha40(target_commit_sha, field_name="target_commit_sha")
+        if norm_target != norm_sha:
+            raise ValueError(
+                f"target_commit_sha ({norm_target}) does not match GITHUB_SHA ({norm_sha})"
+            )
+    if bootstrap_reason not in ALLOWED_BOOTSTRAP_REASONS:
+        raise ValueError(
+            f"invalid bootstrap_reason {bootstrap_reason!r}; "
+            f"allowed: {sorted(ALLOWED_BOOTSTRAP_REASONS)}"
+        )
+    return norm_sha, bootstrap_reason
+
 
 class BaselineDiscoveryInfraError(RuntimeError):
     """Raised when GitHub API query, auth/permissions, or artifact download fails."""
+
+    def __init__(self, message: str, *, reason: str = "api_error") -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 class BaselineArtifactValidationError(ValueError):
     """Raised when a downloaded baseline artifact fails provenance/integrity checks."""
 
+    def __init__(self, message: str, *, reason: str = "manifest_validation_error") -> None:
+        super().__init__(message)
+        self.reason = reason
+
 
 class MainBaselineNotEstablishedError(FileNotFoundError):
     """Raised when zero non-expired main baseline artifacts exist across scanned runs."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason: str = "no_baseline_artifact",
+        transition_state: str | None = None,
+        active_workflows: tuple[str, ...] = (),
+        unregistered_workflows: tuple[str, ...] = (),
+        scanned_runs: int = 0,
+        skipped_no_artifact: int = 0,
+        skipped_expired: int = 0,
+    ) -> None:
+        super().__init__(message)
+        self.reason = reason
+        self.transition_state = transition_state
+        self.active_workflows = active_workflows
+        self.unregistered_workflows = unregistered_workflows
+        self.scanned_runs = scanned_runs
+        self.skipped_no_artifact = skipped_no_artifact
+        self.skipped_expired = skipped_expired
 
 
 @dataclass(frozen=True)
@@ -271,21 +397,44 @@ def discover_and_verify_main_baseline(
             the scanned successful main runs.
     """
 
+    repo = validate_repo_slug(repo)
+    branch = validate_branch_name(branch)
+    artifact_name = validate_artifact_name(artifact_name)
+    manifest_filename = validate_artifact_name(manifest_filename)
+    if type(limit) is not int or limit < 1:
+        raise ValueError(f"limit must be a positive integer (got {limit!r})")
+
     unregistered_workflows: list[str] = []
     if workflows is not None:
-        target_workflows = tuple(dict.fromkeys(w.strip() for w in workflows if w.strip()))
+        target_workflows = tuple(
+            dict.fromkeys(validate_workflow_name(w) for w in workflows if w.strip())
+        )
         if not target_workflows:
             raise ValueError("workflows must contain at least one non-empty workflow name")
         registered = _list_registered_workflows(repo, runner)
         active_workflows = [w for w in target_workflows if w in registered]
         unregistered_workflows = [w for w in target_workflows if w not in registered]
         if not active_workflows:
+            bootstrap_unreg = DEFAULT_BOOTSTRAP_WORKFLOW_NAME in unregistered_workflows
             raise MainBaselineNotEstablishedError(
                 f"none of the target baseline workflows {list(target_workflows)} are registered "
-                f"on '{repo}' yet (branch='{branch}')"
+                f"on '{repo}' yet (branch='{branch}', unregistered_workflows={unregistered_workflows})",
+                reason=(
+                    "unregistered_bootstrap_workflow"
+                    if bootstrap_unreg
+                    else "no_registered_workflows"
+                ),
+                transition_state=(
+                    TRANSITION_INITIAL_BOOTSTRAP_PENDING if bootstrap_unreg else None
+                ),
+                active_workflows=(),
+                unregistered_workflows=tuple(unregistered_workflows),
+                scanned_runs=0,
+                skipped_no_artifact=0,
+                skipped_expired=0,
             )
     else:
-        active_workflows = [workflow]
+        active_workflows = [validate_workflow_name(workflow)]
 
     deduped: dict[int, MainCIRunCandidate] = {}
     for wf in active_workflows:
@@ -314,17 +463,20 @@ def discover_and_verify_main_baseline(
         if a_rc != 0:
             raise BaselineDiscoveryInfraError(
                 f"GitHub artifacts API query failed (exit={a_rc}) for run {run.run_id}: "
-                f"{a_err.strip() or a_out.strip()}"
+                f"{a_err.strip() or a_out.strip()}",
+                reason="api_error",
             )
         try:
             art_payload = json.loads(a_out)
         except json.JSONDecodeError as exc:
             raise BaselineDiscoveryInfraError(
-                f"invalid JSON from artifacts API for run {run.run_id}: {exc}"
+                f"invalid JSON from artifacts API for run {run.run_id}: {exc}",
+                reason="api_error",
             ) from exc
         if not isinstance(art_payload, dict):
             raise BaselineDiscoveryInfraError(
-                f"expected JSON object from artifacts API for run {run.run_id}"
+                f"expected JSON object from artifacts API for run {run.run_id}",
+                reason="api_error",
             )
 
         art_state = classify_run_baseline_artifact(art_payload, artifact_name=artifact_name)
@@ -342,10 +494,31 @@ def discover_and_verify_main_baseline(
         unreg_note = (
             f", unregistered_workflows={unregistered_workflows}" if unregistered_workflows else ""
         )
+        bootstrap_unreg = DEFAULT_BOOTSTRAP_WORKFLOW_NAME in unregistered_workflows
+        if skipped_expired > 0:
+            missing_reason = "baseline_artifacts_expired"
+            transition: str | None = None
+        elif bootstrap_unreg:
+            missing_reason = "unregistered_bootstrap_workflow"
+            transition = TRANSITION_INITIAL_BOOTSTRAP_PENDING
+        elif len(candidates) == 0:
+            missing_reason = "bootstrap_workflow_no_successful_runs"
+            transition = None
+        else:
+            missing_reason = "no_baseline_artifact"
+            transition = None
         raise MainBaselineNotEstablishedError(
             f"no non-expired '{artifact_name}' artifact found across {len(candidates)} "
             f"successful runs in [{wf_label}] on '{branch}' "
-            f"(no_artifact={skipped_no_artifact}, expired={skipped_expired}, limit={limit}{unreg_note})"
+            f"(reason={missing_reason}, no_artifact={skipped_no_artifact}, "
+            f"expired={skipped_expired}, limit={limit}{unreg_note})",
+            reason=missing_reason,
+            transition_state=transition,
+            active_workflows=tuple(active_workflows),
+            unregistered_workflows=tuple(unregistered_workflows),
+            scanned_runs=len(candidates),
+            skipped_no_artifact=skipped_no_artifact,
+            skipped_expired=skipped_expired,
         )
 
     if out_dir.exists():
@@ -368,7 +541,8 @@ def discover_and_verify_main_baseline(
     if d_rc != 0:
         raise BaselineDiscoveryInfraError(
             f"failed to download '{artifact_name}' from run {selected_run.run_id} "
-            f"(exit={d_rc}): {d_err.strip() or d_out.strip()}"
+            f"(exit={d_rc}): {d_err.strip() or d_out.strip()}",
+            reason="download_error",
         )
 
     manifest_path = out_dir / manifest_filename
@@ -402,6 +576,16 @@ def discover_and_verify_main_baseline(
     )
 
 
+def _write_json_file(path: Path | None, payload: dict[str, Any]) -> None:
+    if path is None:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
@@ -425,11 +609,19 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--artifact-name", default=DEFAULT_BASELINE_ARTIFACT_NAME)
     parser.add_argument("--expected-level", default="level1_ci")
     parser.add_argument("--limit", type=int, default=DEFAULT_SCAN_LIMIT)
+    parser.add_argument("--pr-base-ref", default="", help="Optional PR base branch for audit logs.")
+    parser.add_argument("--pr-head-ref", default="", help="Optional PR head branch for audit logs.")
     parser.add_argument(
         "--out-meta-json",
         type=Path,
         default=None,
         help="Optional path to write discovered baseline metadata JSON.",
+    )
+    parser.add_argument(
+        "--out-gate-status-json",
+        type=Path,
+        default=None,
+        help="Optional path to write auditable CI gate status JSON for all outcomes.",
     )
     args = parser.parse_args(argv)
     target_workflows = tuple(args.workflows) if args.workflows else DEFAULT_WORKFLOW_NAMES
@@ -445,12 +637,67 @@ def main(argv: list[str] | None = None) -> int:
             limit=args.limit,
         )
     except MainBaselineNotEstablishedError as exc:
+        gate_status: dict[str, Any] = {
+            "gate_state": GATE_STATE_BASELINE_NOT_ESTABLISHED,
+            "baseline_reason": exc.reason,
+            "transition_state": exc.transition_state,
+            "exit_code": EXIT_BASELINE_NOT_ESTABLISHED,
+            "can_pass_pr_gate": False,
+            "pr_base_ref": args.pr_base_ref,
+            "pr_head_ref": args.pr_head_ref,
+            "bootstrap_workflow_registered": (
+                DEFAULT_BOOTSTRAP_WORKFLOW_NAME not in exc.unregistered_workflows
+            ),
+            "active_workflows": list(exc.active_workflows),
+            "unregistered_workflows": list(exc.unregistered_workflows),
+            "scanned_runs": exc.scanned_runs,
+            "skipped_no_artifact": exc.skipped_no_artifact,
+            "skipped_expired": exc.skipped_expired,
+            "message": str(exc),
+            "next_required_action": (
+                "Merge Benchmark 2.0 into refs/heads/main so 'Benchmark 2.0 Main Baseline "
+                "Bootstrap' (.github/workflows/benchmark-v2-bootstrap.yml) registers and publishes "
+                "the first verified 'benchmark-v2-main-baseline' artifact."
+                if exc.transition_state == TRANSITION_INITIAL_BOOTSTRAP_PENDING
+                else (
+                    "Trigger 'Benchmark 2.0 Main Baseline Bootstrap' on refs/heads/main to "
+                    "establish or refresh 'benchmark-v2-main-baseline'."
+                )
+            ),
+        }
+        _write_json_file(args.out_gate_status_json, gate_status)
         print(f"::error::{exc}", file=sys.stderr)
         return EXIT_BASELINE_NOT_ESTABLISHED
     except BaselineDiscoveryInfraError as exc:
+        _write_json_file(
+            args.out_gate_status_json,
+            {
+                "gate_state": GATE_STATE_INFRASTRUCTURE_ERROR,
+                "baseline_reason": exc.reason,
+                "transition_state": None,
+                "exit_code": EXIT_INFRA_ERROR,
+                "can_pass_pr_gate": False,
+                "pr_base_ref": args.pr_base_ref,
+                "pr_head_ref": args.pr_head_ref,
+                "message": str(exc),
+            },
+        )
         print(f"::error::CI baseline discovery infrastructure error: {exc}", file=sys.stderr)
         return EXIT_INFRA_ERROR
-    except BaselineArtifactValidationError as exc:
+    except (BaselineArtifactValidationError, ValueError) as exc:
+        _write_json_file(
+            args.out_gate_status_json,
+            {
+                "gate_state": GATE_STATE_ARTIFACT_VALIDATION_ERROR,
+                "baseline_reason": getattr(exc, "reason", "invalid_parameters"),
+                "transition_state": None,
+                "exit_code": EXIT_VALIDATION_ERROR,
+                "can_pass_pr_gate": False,
+                "pr_base_ref": args.pr_base_ref,
+                "pr_head_ref": args.pr_head_ref,
+                "message": str(exc),
+            },
+        )
         print(f"::error::CI baseline artifact validation error: {exc}", file=sys.stderr)
         return EXIT_VALIDATION_ERROR
 
@@ -470,12 +717,23 @@ def main(argv: list[str] | None = None) -> int:
         "skipped_no_artifact": found.skipped_no_artifact,
         "skipped_expired": found.skipped_expired,
     }
-    if args.out_meta_json is not None:
-        args.out_meta_json.parent.mkdir(parents=True, exist_ok=True)
-        args.out_meta_json.write_text(
-            json.dumps(meta, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
+    _write_json_file(args.out_meta_json, meta)
+    _write_json_file(
+        args.out_gate_status_json,
+        {
+            "gate_state": GATE_STATE_PASSED,
+            "baseline_reason": "verified_main_baseline",
+            "transition_state": None,
+            "exit_code": EXIT_OK,
+            "can_pass_pr_gate": True,
+            "pr_base_ref": args.pr_base_ref,
+            "pr_head_ref": args.pr_head_ref,
+            "bootstrap_workflow_registered": True,
+            "baseline_run_id": found.run.run_id,
+            "baseline_head_sha": found.run.head_sha,
+            "baseline_workflow_name": found.run.workflow_name,
+        },
+    )
     print(json.dumps(meta, ensure_ascii=False, indent=2))
     return EXIT_OK
 

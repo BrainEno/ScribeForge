@@ -2392,3 +2392,608 @@ def test_round6_bootstrap_workflow_separation_and_multi_workflow_discovery(
     assert found.run.workflow_name == "Benchmark 2.0 Main Baseline Bootstrap"
     assert found.run.head_sha == sha_boot
     assert found.manifest.git_commit_sha == sha_boot
+
+
+# ---------------------------------------------------------------------------
+# Round 7: Workflow Shell Security Audit, Transition States & Discovery Edges
+# ---------------------------------------------------------------------------
+
+
+def _extract_workflow_run_blocks(workflow_path: Path) -> list[tuple[str, str]]:
+    """Extract (step_name, run_script) pairs from a GitHub Actions workflow YAML."""
+
+    lines = workflow_path.read_text(encoding="utf-8").splitlines()
+    blocks: list[tuple[str, str]] = []
+    current_step = "<unnamed>"
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        stripped = line.strip()
+        if stripped.startswith("- name:"):
+            current_step = stripped.split(":", 1)[1].strip()
+        elif stripped.startswith("run:"):
+            indent = len(line) - len(line.lstrip(" "))
+            after = stripped.split(":", 1)[1].strip()
+            if after in ("|", ">-", ">", "|-"):
+                script_lines: list[str] = []
+                i += 1
+                while i < len(lines):
+                    nxt = lines[i]
+                    if nxt.strip() == "":
+                        script_lines.append("")
+                        i += 1
+                        continue
+                    nxt_indent = len(nxt) - len(nxt.lstrip(" "))
+                    if nxt_indent <= indent:
+                        break
+                    script_lines.append(nxt)
+                    i += 1
+                blocks.append((current_step, "\n".join(script_lines)))
+                continue
+            blocks.append((current_step, after))
+        i += 1
+    return blocks
+
+
+def test_round7_workflow_shell_injection_audit_and_malicious_inputs() -> None:
+    import os
+    import shutil
+    import subprocess
+    import textwrap
+
+    from scribeforge.benchmark.v2.ci_baseline import (
+        validate_artifact_name,
+        validate_bootstrap_guard,
+        validate_branch_name,
+        validate_git_sha40,
+        validate_repo_slug,
+        validate_workflow_name,
+    )
+
+    # 1. Static audit: ZERO ${{ ... }} expressions allowed inside any `run:` block
+    for wf_rel in (
+        ".github/workflows/benchmark-v2-bootstrap.yml",
+        ".github/workflows/ci.yml",
+    ):
+        wf_path = REPO_ROOT / wf_rel
+        run_blocks = _extract_workflow_run_blocks(wf_path)
+        assert run_blocks, f"expected run blocks in {wf_rel}"
+        for step_name, script in run_blocks:
+            assert "${{" not in script, (
+                f"GitHub Actions expression interpolation found inside run: script "
+                f"in {wf_rel} step {step_name!r}"
+            )
+
+    # 2. Python validator rejects malicious shell-injection payloads across all input types
+    valid_sha = "4b85d22380b6dfdc243e3df738e515c4bdb51ea7"
+    malicious_payloads = [
+        '"$(echo PWNED)"',
+        "'; rm -rf /; '",
+        f"{valid_sha}; echo PWNED",
+        f"{valid_sha}\necho PWNED",
+        "`id`",
+        "$(touch /tmp/pwn)",
+        f"{valid_sha} | cat /etc/passwd",
+        f"{valid_sha} && echo PWNED",
+        "a" * 39,
+        "a" * 41,
+        "g" * 40,
+    ]
+    for payload in malicious_payloads:
+        with pytest.raises(ValueError):
+            validate_git_sha40(payload)
+        with pytest.raises(ValueError):
+            validate_bootstrap_guard(
+                github_ref="refs/heads/main",
+                github_sha=valid_sha,
+                target_commit_sha=payload,
+                bootstrap_reason="initial-bootstrap",
+            )
+
+    for bad_branch in (
+        "feat/$(id)",
+        "feat/foo;echo PWNED",
+        "feat/foo\nbar",
+        "../main",
+        "feat/'quoted'",
+    ):
+        with pytest.raises(ValueError):
+            validate_branch_name(bad_branch)
+
+    for bad_repo in ("owner/repo;id", "owner/$(id)", "no-slash", "a/b/c"):
+        with pytest.raises(ValueError):
+            validate_repo_slug(bad_repo)
+
+    for bad_wf in ("CI; echo PWNED", "CI\nid", "$(id)", ""):
+        with pytest.raises(ValueError):
+            validate_workflow_name(bad_wf)
+
+    for bad_art in ("../secret", "art;id", "art\nname"):
+        with pytest.raises(ValueError):
+            validate_artifact_name(bad_art)
+
+    # Valid main guard passes; non-main ref or mismatched SHA or invalid reason fails closed
+    assert validate_bootstrap_guard(
+        github_ref="refs/heads/main",
+        github_sha=valid_sha,
+        target_commit_sha=valid_sha.upper(),
+        bootstrap_reason="initial-bootstrap",
+    ) == (valid_sha, "initial-bootstrap")
+
+    with pytest.raises(ValueError, match="refs/heads/main"):
+        validate_bootstrap_guard(
+            github_ref="refs/heads/feat/benchmark-v2-quality-evaluation-suite",
+            github_sha=valid_sha,
+        )
+    with pytest.raises(ValueError, match="does not match"):
+        validate_bootstrap_guard(
+            github_ref="refs/heads/main",
+            github_sha=valid_sha,
+            target_commit_sha="0" * 40,
+        )
+    with pytest.raises(ValueError, match="bootstrap_reason"):
+        validate_bootstrap_guard(
+            github_ref="refs/heads/main",
+            github_sha=valid_sha,
+            bootstrap_reason="initial-bootstrap; echo PWNED",
+        )
+
+    # 3. Execute the actual bash guard script from benchmark-v2-bootstrap.yml when bash is present
+    bash_bin = shutil.which("bash")
+    if bash_bin is not None:
+        blocks = dict(
+            _extract_workflow_run_blocks(
+                REPO_ROOT / ".github" / "workflows" / "benchmark-v2-bootstrap.yml"
+            )
+        )
+        guard_script = textwrap.dedent(
+            blocks["Enforce main-only branch and optional target commit SHA lock"]
+        )
+        for payload in (
+            '"; echo PWNED #',
+            "$(echo PWNED)",
+            f"{valid_sha}; echo PWNED",
+            f"{valid_sha}\necho PWNED",
+            "' ; echo PWNED ; '",
+        ):
+            proc = subprocess.run(
+                [bash_bin, "-c", guard_script],
+                env={
+                    "PATH": os.environ.get("PATH", ""),
+                    "GITHUB_REF": "refs/heads/main",
+                    "GITHUB_SHA": valid_sha,
+                    "GITHUB_EVENT_NAME": "workflow_dispatch",
+                    "TARGET_COMMIT_SHA": payload,
+                    "BOOTSTRAP_REASON": "initial-bootstrap",
+                },
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=False,
+            )
+            assert proc.returncode != 0, f"bash guard accepted malicious payload: {payload!r}"
+            assert "PWNED" not in proc.stdout
+            assert "PWNED" not in proc.stderr
+
+
+def test_round7_multi_workflow_discovery_edge_cases_and_gate_states(tmp_path: Path) -> None:
+    from scribeforge.benchmark.v2.ci_baseline import (
+        GATE_STATE_ARTIFACT_VALIDATION_ERROR,
+        GATE_STATE_BASELINE_NOT_ESTABLISHED,
+        GATE_STATE_INFRASTRUCTURE_ERROR,
+        GATE_STATE_PASSED,
+        TRANSITION_INITIAL_BOOTSTRAP_PENDING,
+    )
+    from scribeforge.benchmark.v2.ci_baseline import main as ci_baseline_main
+
+    base_report = run_level1_ci(
+        dataset_manifest=CORE_DATASET,
+        repo_root=REPO_ROOT,
+        baseline_establishment=True,
+    )
+    sha_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    sha_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    sha_c = "cccccccccccccccccccccccccccccccccccccccc"
+    manifest_b = build_baseline_manifest(
+        replace(base_report, provenance=replace(base_report.provenance, git_commit_sha=sha_b)),
+        branch="main",
+    )
+    manifest_c = build_baseline_manifest(
+        replace(base_report, provenance=replace(base_report.provenance, git_commit_sha=sha_c)),
+        branch="main",
+    )
+    wf_boot = "Benchmark 2.0 Main Baseline Bootstrap"
+    wf_ci = "CI"
+    both_wfs = (wf_boot, wf_ci)
+
+    # 1. Bootstrap workflow not registered yet -> initial_bootstrap_pending (exit 5, fail-closed)
+    def _r_unreg(cmd: list[str]) -> tuple[int, str, str]:
+        if cmd[:2] == ["gh", "api"] and cmd[2].endswith("/actions/workflows"):
+            return 0, json.dumps({"workflows": [{"name": wf_ci}]}), ""
+        if cmd[:3] == ["gh", "run", "list"]:
+            return (
+                0,
+                json.dumps(
+                    [
+                        {
+                            "databaseId": 301,
+                            "headSha": sha_a,
+                            "headBranch": "main",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "createdAt": "2026-12-25T01:00:00Z",
+                            "workflowName": wf_ci,
+                            "url": "https://example/301",
+                        }
+                    ]
+                ),
+                "",
+            )
+        if cmd[:2] == ["gh", "api"] and "/301/artifacts" in cmd[2]:
+            return 0, json.dumps({"artifacts": []}), ""
+        raise AssertionError(cmd)
+
+    with pytest.raises(MainBaselineNotEstablishedError) as exc_unreg:
+        discover_and_verify_main_baseline(
+            repo="BrainEno/ScribeForge",
+            out_dir=tmp_path / "e1",
+            workflows=both_wfs,
+            runner=_r_unreg,
+        )
+    assert exc_unreg.value.reason == "unregistered_bootstrap_workflow"
+    assert exc_unreg.value.transition_state == TRANSITION_INITIAL_BOOTSTRAP_PENDING
+
+    # 2. Bootstrap workflow registered but 0 successful runs -> bootstrap_workflow_no_successful_runs
+    def _r_zero_runs(cmd: list[str]) -> tuple[int, str, str]:
+        if cmd[:2] == ["gh", "api"] and cmd[2].endswith("/actions/workflows"):
+            return 0, json.dumps({"workflows": [{"name": wf_boot}, {"name": wf_ci}]}), ""
+        if cmd[:3] == ["gh", "run", "list"]:
+            return 0, json.dumps([]), ""
+        raise AssertionError(cmd)
+
+    with pytest.raises(MainBaselineNotEstablishedError) as exc_zero:
+        discover_and_verify_main_baseline(
+            repo="BrainEno/ScribeForge",
+            out_dir=tmp_path / "e2",
+            workflows=both_wfs,
+            runner=_r_zero_runs,
+        )
+    assert exc_zero.value.reason == "bootstrap_workflow_no_successful_runs"
+    assert exc_zero.value.transition_state is None
+
+    # 3. Bootstrap workflow only has failed/cancelled runs -> filtered out -> no successful runs
+    def _r_failed_runs(cmd: list[str]) -> tuple[int, str, str]:
+        if cmd[:2] == ["gh", "api"] and cmd[2].endswith("/actions/workflows"):
+            return 0, json.dumps({"workflows": [{"name": wf_boot}]}), ""
+        if cmd[:3] == ["gh", "run", "list"]:
+            return (
+                0,
+                json.dumps(
+                    [
+                        {
+                            "databaseId": 302,
+                            "headSha": sha_a,
+                            "headBranch": "main",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "createdAt": "2026-12-25T02:00:00Z",
+                            "workflowName": wf_boot,
+                            "url": "https://example/302",
+                        },
+                        {
+                            "databaseId": 303,
+                            "headSha": sha_b,
+                            "headBranch": "main",
+                            "status": "completed",
+                            "conclusion": "cancelled",
+                            "createdAt": "2026-12-25T03:00:00Z",
+                            "workflowName": wf_boot,
+                            "url": "https://example/303",
+                        },
+                    ]
+                ),
+                "",
+            )
+        raise AssertionError(cmd)
+
+    with pytest.raises(MainBaselineNotEstablishedError) as exc_fail_runs:
+        discover_and_verify_main_baseline(
+            repo="BrainEno/ScribeForge",
+            out_dir=tmp_path / "e3",
+            workflows=(wf_boot,),
+            runner=_r_failed_runs,
+        )
+    assert exc_fail_runs.value.reason == "bootstrap_workflow_no_successful_runs"
+
+    # 4. Registered bootstrap workflow has successful run with no artifact -> no_baseline_artifact
+    def _r_no_art(cmd: list[str]) -> tuple[int, str, str]:
+        if cmd[:2] == ["gh", "api"] and cmd[2].endswith("/actions/workflows"):
+            return 0, json.dumps({"workflows": [{"name": wf_boot}]}), ""
+        if cmd[:3] == ["gh", "run", "list"]:
+            return (
+                0,
+                json.dumps(
+                    [
+                        {
+                            "databaseId": 304,
+                            "headSha": sha_a,
+                            "headBranch": "main",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "createdAt": "2026-12-25T04:00:00Z",
+                            "workflowName": wf_boot,
+                            "url": "https://example/304",
+                        }
+                    ]
+                ),
+                "",
+            )
+        if cmd[:2] == ["gh", "api"] and "/304/artifacts" in cmd[2]:
+            return 0, json.dumps({"artifacts": []}), ""
+        raise AssertionError(cmd)
+
+    with pytest.raises(MainBaselineNotEstablishedError) as exc_no_art:
+        discover_and_verify_main_baseline(
+            repo="BrainEno/ScribeForge",
+            out_dir=tmp_path / "e4",
+            workflows=(wf_boot,),
+            runner=_r_no_art,
+        )
+    assert exc_no_art.value.reason == "no_baseline_artifact"
+    assert exc_no_art.value.transition_state is None
+
+    # 5. Expired artifact -> baseline_artifacts_expired (distinct from no_baseline_artifact)
+    def _r_expired(cmd: list[str]) -> tuple[int, str, str]:
+        if cmd[:2] == ["gh", "api"] and cmd[2].endswith("/actions/workflows"):
+            return 0, json.dumps({"workflows": [{"name": wf_boot}]}), ""
+        if cmd[:3] == ["gh", "run", "list"]:
+            return (
+                0,
+                json.dumps(
+                    [
+                        {
+                            "databaseId": 305,
+                            "headSha": sha_a,
+                            "headBranch": "main",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "createdAt": "2026-12-25T05:00:00Z",
+                            "workflowName": wf_boot,
+                            "url": "https://example/305",
+                        }
+                    ]
+                ),
+                "",
+            )
+        if cmd[:2] == ["gh", "api"] and "/305/artifacts" in cmd[2]:
+            return (
+                0,
+                json.dumps(
+                    {"artifacts": [{"name": "benchmark-v2-main-baseline", "expired": True}]}
+                ),
+                "",
+            )
+        raise AssertionError(cmd)
+
+    with pytest.raises(MainBaselineNotEstablishedError) as exc_exp:
+        discover_and_verify_main_baseline(
+            repo="BrainEno/ScribeForge",
+            out_dir=tmp_path / "e5",
+            workflows=(wf_boot,),
+            runner=_r_expired,
+        )
+    assert exc_exp.value.reason == "baseline_artifacts_expired"
+    assert exc_exp.value.skipped_expired == 1
+    assert exc_exp.value.transition_state is None
+
+    # 6. API 403 / 404 / 500 / 502 errors -> BaselineDiscoveryInfraError (never missing baseline)
+    for err_msg in (
+        "HTTP 403: Forbidden",
+        "HTTP 404: Not Found",
+        "HTTP 500: Internal Server Error",
+        "HTTP 502: Bad Gateway",
+    ):
+        with pytest.raises(BaselineDiscoveryInfraError) as exc_api:
+            discover_and_verify_main_baseline(
+                repo="BrainEno/ScribeForge",
+                out_dir=tmp_path / "e6",
+                workflows=both_wfs,
+                runner=lambda _cmd, msg=err_msg: (1, "", msg),
+            )
+        assert exc_api.value.reason == "api_error"
+
+    # 7. Newer run's artifact is corrupted / schema wrong -> NEVER falls back to older valid run
+    downloaded_ids: list[str] = []
+
+    def _r_newer_corrupt_older_valid(cmd: list[str]) -> tuple[int, str, str]:
+        if cmd[:2] == ["gh", "api"] and cmd[2].endswith("/actions/workflows"):
+            return 0, json.dumps({"workflows": [{"name": wf_boot}, {"name": wf_ci}]}), ""
+        if cmd[:3] == ["gh", "run", "list"]:
+            wf = cmd[cmd.index("--workflow") + 1]
+            if wf == wf_boot:
+                return (
+                    0,
+                    json.dumps(
+                        [
+                            {
+                                "databaseId": 402,
+                                "headSha": sha_c,
+                                "headBranch": "main",
+                                "status": "completed",
+                                "conclusion": "success",
+                                "createdAt": "2026-12-25T10:00:00Z",
+                                "workflowName": wf_boot,
+                                "url": "https://example/402",
+                            }
+                        ]
+                    ),
+                    "",
+                )
+            return (
+                0,
+                json.dumps(
+                    [
+                        {
+                            "databaseId": 401,
+                            "headSha": sha_b,
+                            "headBranch": "main",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "createdAt": "2026-12-25T09:00:00Z",
+                            "workflowName": wf_ci,
+                            "url": "https://example/401",
+                        }
+                    ]
+                ),
+                "",
+            )
+        if cmd[:2] == ["gh", "api"] and "/artifacts" in cmd[2]:
+            return (
+                0,
+                json.dumps(
+                    {"artifacts": [{"name": "benchmark-v2-main-baseline", "expired": False}]}
+                ),
+                "",
+            )
+        if cmd[:3] == ["gh", "run", "download"]:
+            downloaded_ids.append(cmd[3])
+            out_dir = Path(cmd[cmd.index("--dir") + 1])
+            bad = manifest_c.to_dict()
+            bad["benchmark_schema_version"] = 999
+            (out_dir / "benchmark-v2-baseline-manifest.json").write_text(
+                json.dumps(bad), encoding="utf-8"
+            )
+            return 0, "", ""
+        raise AssertionError(cmd)
+
+    with pytest.raises(BaselineArtifactValidationError):
+        discover_and_verify_main_baseline(
+            repo="BrainEno/ScribeForge",
+            out_dir=tmp_path / "e7",
+            workflows=both_wfs,
+            runner=_r_newer_corrupt_older_valid,
+        )
+    assert downloaded_ids == ["402"]  # never fell back to 401
+
+    # 8. Same run_id deduplication + unsorted pagination + multi-workflow newest-first selection
+    art_calls: list[str] = []
+    seen_limits: list[str] = []
+
+    def _r_dedup_and_sort(cmd: list[str]) -> tuple[int, str, str]:
+        if cmd[:2] == ["gh", "api"] and cmd[2].endswith("/actions/workflows"):
+            return 0, json.dumps({"workflows": [{"name": wf_boot}, {"name": wf_ci}]}), ""
+        if cmd[:3] == ["gh", "run", "list"]:
+            seen_limits.append(cmd[cmd.index("--limit") + 1])
+            wf = cmd[cmd.index("--workflow") + 1]
+            # Deliberately return runs out of chronological order and duplicate run_id 502
+            if wf == wf_boot:
+                return (
+                    0,
+                    json.dumps(
+                        [
+                            {
+                                "databaseId": 501,
+                                "headSha": sha_a,
+                                "headBranch": "main",
+                                "status": "completed",
+                                "conclusion": "success",
+                                "createdAt": "2026-12-24T01:00:00Z",
+                                "workflowName": wf_boot,
+                                "url": "https://example/501",
+                            },
+                            {
+                                "databaseId": 502,
+                                "headSha": sha_b,
+                                "headBranch": "main",
+                                "status": "completed",
+                                "conclusion": "success",
+                                "createdAt": "2026-12-25T12:00:00Z",
+                                "workflowName": wf_boot,
+                                "url": "https://example/502",
+                            },
+                        ]
+                    ),
+                    "",
+                )
+            return (
+                0,
+                json.dumps(
+                    [
+                        {
+                            "databaseId": 502,
+                            "headSha": sha_b,
+                            "headBranch": "main",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "createdAt": "2026-12-25T12:00:00Z",
+                            "workflowName": wf_ci,
+                            "url": "https://example/502",
+                        }
+                    ]
+                ),
+                "",
+            )
+        if cmd[:2] == ["gh", "api"] and "/artifacts" in cmd[2]:
+            art_calls.append(cmd[2])
+            return (
+                0,
+                json.dumps(
+                    {"artifacts": [{"name": "benchmark-v2-main-baseline", "expired": False}]}
+                ),
+                "",
+            )
+        if cmd[:3] == ["gh", "run", "download"]:
+            out_dir = Path(cmd[cmd.index("--dir") + 1])
+            save_baseline_manifest(manifest_b, out_dir / "benchmark-v2-baseline-manifest.json")
+            return 0, "", ""
+        raise AssertionError(cmd)
+
+    found_dedup = discover_and_verify_main_baseline(
+        repo="BrainEno/ScribeForge",
+        out_dir=tmp_path / "e8",
+        workflows=both_wfs,
+        limit=15,
+        runner=_r_dedup_and_sort,
+    )
+    assert found_dedup.run.run_id == 502
+    assert found_dedup.scanned_runs == 2  # 501 + deduplicated 502
+    assert seen_limits == ["15", "15"]
+    assert art_calls == ["repos/BrainEno/ScribeForge/actions/runs/502/artifacts"]
+
+    # Invalid scan limit rejected
+    with pytest.raises(ValueError, match="limit"):
+        discover_and_verify_main_baseline(
+            repo="BrainEno/ScribeForge",
+            out_dir=tmp_path / "e9",
+            limit=0,
+            runner=_r_dedup_and_sort,
+        )
+
+    # 9. CLI gate-status JSON writer emits distinct structured states on validation error
+    gate_json = tmp_path / "gate_status.json"
+    rc_bad = ci_baseline_main(
+        [
+            "--repo",
+            "bad-repo;id",
+            "--out-dir",
+            str(tmp_path / "cli_bad"),
+            "--out-gate-status-json",
+            str(gate_json),
+        ]
+    )
+    assert rc_bad == 2
+    gate_payload = json.loads(gate_json.read_text(encoding="utf-8"))
+    assert gate_payload["gate_state"] == GATE_STATE_ARTIFACT_VALIDATION_ERROR
+    assert gate_payload["can_pass_pr_gate"] is False
+    # Verify distinct state constants exist
+    assert (
+        len(
+            {
+                GATE_STATE_PASSED,
+                GATE_STATE_BASELINE_NOT_ESTABLISHED,
+                GATE_STATE_INFRASTRUCTURE_ERROR,
+                GATE_STATE_ARTIFACT_VALIDATION_ERROR,
+            }
+        )
+        == 4
+    )

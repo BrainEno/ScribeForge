@@ -35,17 +35,40 @@ jobs:
       actions: read
     steps:
       - name: Enforce main-only branch and optional target commit SHA lock
+        env:
+          TARGET_COMMIT_SHA: ${{ github.event.inputs.target_commit_sha }}
+          BOOTSTRAP_REASON: ${{ github.event.inputs.bootstrap_reason || 'push-to-main' }}
         run: |
-          if [ "${{ github.ref }}" != "refs/heads/main" ]; then
-            echo "::error::Formal Benchmark 2.0 main baseline bootstrap is permitted ONLY on refs/heads/main (got '${{ github.ref }}'). Feature branches cannot publish 'benchmark-v2-main-baseline'."
+          set -euo pipefail
+          if [ "${GITHUB_REF:-}" != "refs/heads/main" ]; then
+            echo "::error::Formal Benchmark 2.0 main baseline bootstrap is permitted ONLY on refs/heads/main."
             exit 1
           fi
-          TARGET_SHA="${{ github.event.inputs.target_commit_sha }}"
-          if [ -n "$TARGET_SHA" ] && [ "$TARGET_SHA" != "${{ github.sha }}" ]; then
-            echo "::error::Requested target_commit_sha ($TARGET_SHA) does not match checked-out main HEAD (${{ github.sha }}). Refusing to bootstrap."
+          if ! [[ "${GITHUB_SHA:-}" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo "::error::Invalid GITHUB_SHA format; expected exact 40-character hexadecimal SHA."
             exit 1
           fi
-          echo "Bootstrap guard passed: ref=${{ github.ref }} sha=${{ github.sha }} event=${{ github.event_name }}"
+          NORM_HEAD_SHA="$(printf '%s' "$GITHUB_SHA" | tr '[:upper:]' '[:lower:]')"
+          if [ -n "${TARGET_COMMIT_SHA:-}" ]; then
+            if ! [[ "$TARGET_COMMIT_SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then
+              echo "::error::Invalid target_commit_sha input; must be an exact 40-character hexadecimal SHA."
+              exit 1
+            fi
+            NORM_TARGET_SHA="$(printf '%s' "$TARGET_COMMIT_SHA" | tr '[:upper:]' '[:lower:]')"
+            if [ "$NORM_TARGET_SHA" != "$NORM_HEAD_SHA" ]; then
+              echo "::error::Requested target_commit_sha ($NORM_TARGET_SHA) does not match checked-out main HEAD ($NORM_HEAD_SHA). Refusing to bootstrap."
+              exit 1
+            fi
+          fi
+          case "${BOOTSTRAP_REASON:-}" in
+            push-to-main|initial-bootstrap|artifact-expired|schema-upgrade|dataset-update) ;;
+            *)
+              echo "::error::Invalid bootstrap_reason input; refusing to bootstrap."
+              exit 1
+              ;;
+          esac
+          printf 'Bootstrap guard passed: ref=%s sha=%s event=%s reason=%s\n' \
+            "$GITHUB_REF" "$NORM_HEAD_SHA" "${GITHUB_EVENT_NAME:-unknown}" "$BOOTSTRAP_REASON"
 
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -92,6 +115,7 @@ jobs:
 
       - name: Verify main baseline manifest provenance & write auditable bootstrap record
         env:
+          TARGET_COMMIT_SHA: ${{ github.event.inputs.target_commit_sha }}
           BOOTSTRAP_REASON: ${{ github.event.inputs.bootstrap_reason || 'push-to-main' }}
         run: |
           python - << 'EOF'
@@ -100,11 +124,19 @@ jobs:
           from datetime import datetime, timezone
           from pathlib import Path
           from scribeforge.benchmark.v2 import SCHEMA_VERSION, verify_baseline_artifact_manifest
+          from scribeforge.benchmark.v2.ci_baseline import validate_bootstrap_guard
+
+          norm_sha, validated_reason = validate_bootstrap_guard(
+              github_ref=os.environ.get("GITHUB_REF", ""),
+              github_sha=os.environ.get("GITHUB_SHA", ""),
+              target_commit_sha=os.environ.get("TARGET_COMMIT_SHA", ""),
+              bootstrap_reason=os.environ.get("BOOTSTRAP_REASON", "push-to-main"),
+          )
 
           manifest = verify_baseline_artifact_manifest(
               Path("benchmark-v2-baseline-manifest.json"),
               expected_branch="main",
-              expected_commit_sha=os.environ["GITHUB_SHA"],
+              expected_commit_sha=norm_sha,
               expected_level="level1_ci",
               expected_schema_version=SCHEMA_VERSION,
           )
@@ -124,7 +156,7 @@ jobs:
               "actor": os.environ.get("GITHUB_ACTOR", ""),
               "branch": manifest.branch,
               "git_commit_sha": manifest.git_commit_sha,
-              "bootstrap_reason": os.environ.get("BOOTSTRAP_REASON", "push-to-main"),
+              "bootstrap_reason": validated_reason,
               "artifact_name": "benchmark-v2-main-baseline",
               "dataset_id": manifest.dataset_id,
               "dataset_fingerprint": manifest.dataset_fingerprint,

@@ -161,7 +161,16 @@ jobs:
           EOF
 
       - name: Run Benchmark 2.0 Level 1 CI suite
+        env:
+          CURRENT_REF_NAME: ${{ github.ref_name }}
         run: |
+          set -euo pipefail
+          python - << 'EOF'
+          import os
+          from scribeforge.benchmark.v2.ci_baseline import validate_branch_name
+
+          validate_branch_name(os.environ.get("CURRENT_REF_NAME", ""))
+          EOF
           python -m scribeforge benchmark-v2-run \
             --level level1_ci \
             --dataset benchmark/v2/dataset.json \
@@ -169,31 +178,83 @@ jobs:
             --out-json benchmark-v2-ci.json \
             --out-md benchmark-v2-ci.md \
             --out-baseline-manifest benchmark-v2-baseline-manifest.json \
-            --baseline-branch "${{ github.ref_name }}"
+            --baseline-branch "$CURRENT_REF_NAME"
+
+      - name: Record non-PR gate status (not_applicable)
+        if: github.event_name != 'pull_request'
+        env:
+          CURRENT_EVENT_NAME: ${{ github.event_name }}
+          CURRENT_REF_NAME: ${{ github.ref_name }}
+        run: |
+          python - << 'EOF'
+          import json
+          import os
+          from pathlib import Path
+          from scribeforge.benchmark.v2.ci_baseline import GATE_STATE_NOT_APPLICABLE
+
+          Path("benchmark-v2-gate-status.json").write_text(
+              json.dumps(
+                  {
+                      "gate_state": GATE_STATE_NOT_APPLICABLE,
+                      "baseline_reason": "non_pr_event",
+                      "transition_state": None,
+                      "exit_code": 0,
+                      "can_pass_pr_gate": True,
+                      "event_name": os.environ.get("CURRENT_EVENT_NAME", ""),
+                      "ref_name": os.environ.get("CURRENT_REF_NAME", ""),
+                      "message": "PR regression comparison applies only to pull_request events.",
+                  },
+                  ensure_ascii=False,
+                  indent=2,
+              )
+              + "\n",
+              encoding="utf-8",
+          )
+          EOF
 
       - name: Fetch latest main baseline & run PR regression comparison (fail-closed)
         if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
+          TARGET_REPO: ${{ github.repository }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          PR_HEAD_REF: ${{ github.head_ref }}
         run: |
-          if [ "${{ github.base_ref }}" != "main" ]; then
-            echo "::notice::PR base branch is '${{ github.base_ref }}' (not 'main'). Benchmark 2.0 PR gate still enforces the canonical 'main' baseline and will never substitute feature-branch artifacts."
+          set -euo pipefail
+          python - << 'EOF'
+          import os
+          from scribeforge.benchmark.v2.ci_baseline import (
+              validate_branch_name,
+              validate_repo_slug,
+          )
+
+          validate_repo_slug(os.environ.get("TARGET_REPO", ""))
+          validate_branch_name(os.environ.get("PR_BASE_REF", ""))
+          validate_branch_name(os.environ.get("PR_HEAD_REF", ""))
+          EOF
+
+          if [ "$PR_BASE_REF" != "main" ]; then
+            printf '::notice::PR base branch is %s (not main). Benchmark 2.0 PR gate still enforces the canonical main baseline and will never substitute feature-branch artifacts.\n' "$PR_BASE_REF"
           fi
 
           BASELINE_DIR="main-baseline"
           BASELINE_FILE="$BASELINE_DIR/benchmark-v2-baseline-manifest.json"
           META_FILE="main-baseline-meta.json"
+          GATE_STATUS_FILE="benchmark-v2-gate-status.json"
 
           set +e
           python -m scribeforge.benchmark.v2.ci_baseline \
-            --repo "${{ github.repository }}" \
+            --repo "$TARGET_REPO" \
             --out-dir "$BASELINE_DIR" \
             --branch main \
             --workflow "Benchmark 2.0 Main Baseline Bootstrap" \
             --workflow "CI" \
             --expected-level level1_ci \
             --limit 20 \
-            --out-meta-json "$META_FILE"
+            --pr-base-ref "$PR_BASE_REF" \
+            --pr-head-ref "$PR_HEAD_REF" \
+            --out-meta-json "$META_FILE" \
+            --out-gate-status-json "$GATE_STATUS_FILE"
           DISCOVER_RC=$?
           set -e
 
@@ -228,8 +289,24 @@ jobs:
               --fail-on-incomparable
             MD_RC=$?
             set -e
-            if [ "$JSON_RC" -ne 0 ]; then exit "$JSON_RC"; fi
-            if [ "$MD_RC" -ne 0 ]; then exit "$MD_RC"; fi
+            if [ "$JSON_RC" -ne 0 ] || [ "$MD_RC" -ne 0 ]; then
+              CMP_RC="$JSON_RC"
+              if [ "$CMP_RC" -eq 0 ]; then CMP_RC="$MD_RC"; fi
+              CMP_RC="$CMP_RC" python - << 'EOF'
+          import json
+          import os
+          from pathlib import Path
+          from scribeforge.benchmark.v2.ci_baseline import GATE_STATE_REGRESSION
+
+          p = Path("benchmark-v2-gate-status.json")
+          data = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+          data["gate_state"] = GATE_STATE_REGRESSION
+          data["exit_code"] = int(os.environ["CMP_RC"])
+          data["can_pass_pr_gate"] = False
+          p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+          EOF
+              exit "$CMP_RC"
+            fi
           elif [ "$DISCOVER_RC" -eq 5 ]; then
             echo "::error::No verified main branch 'benchmark-v2-main-baseline' artifact exists yet. Once Benchmark 2.0 is merged into main, run the dedicated 'Benchmark 2.0 Main Baseline Bootstrap' workflow (.github/workflows/benchmark-v2-bootstrap.yml) on refs/heads/main before PR regression gates can pass."
             rm -rf "$BASELINE_DIR"
@@ -265,4 +342,5 @@ jobs:
             benchmark-v2-baseline-manifest.json
             benchmark-v2-comparison.json
             benchmark-v2-comparison.md
+            benchmark-v2-gate-status.json
           if-no-files-found: warn
