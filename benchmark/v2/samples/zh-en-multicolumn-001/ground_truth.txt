@@ -1,0 +1,13 @@
+双栏排版与中英混排阅读顺序测试
+
+左栏：阅读顺序规范
+
+左栏第一段：双栏文献必须严格按照先左栏后右栏的阅读顺序重组，不得按物理水平行跨栏拼接。
+
+Left column second paragraph: Bilingual OCR benchmarks must preserve English tokens alongside Chinese clauses.
+
+右栏：结构边界校验
+
+右栏第一段：当左栏全部段落读取完毕后，引擎应切换至右栏顶端继续输出后续正文。
+
+Right column second paragraph: Reading order evaluation compares extracted block order against Ground Truth.

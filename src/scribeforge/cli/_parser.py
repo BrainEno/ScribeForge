@@ -1011,6 +1011,8 @@ def build_parser() -> argparse.ArgumentParser:
     _register_export_parsers(subparsers)
     _register_benchmark_parsers(subparsers)
     from scribeforge.cli._analysis import register_analysis_parsers
+    from scribeforge.cli._benchmark_v2 import register_benchmark_v2_parsers
 
     register_analysis_parsers(subparsers)
+    register_benchmark_v2_parsers(subparsers)
     return parser
