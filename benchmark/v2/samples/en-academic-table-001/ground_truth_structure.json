@@ -1,0 +1,29 @@
+{
+  "headings": [
+    "1. Empirical Evaluation Methodology"
+  ],
+  "chapter_hierarchy": [
+    {
+      "level": 1,
+      "title": "1. Empirical Evaluation Methodology"
+    }
+  ],
+  "paragraphs": [
+    "Accurate digitization requires separating page processing success rate from character error rate (CER) and structural fidelity."
+  ],
+  "headers_footers": [],
+  "footnotes": [],
+  "tables": [
+    "Table 1: Engine Comparison | MinerU | PaddleOCR"
+  ],
+  "figures": [
+    "Figure 1: Dual-engine alignment workflow diagram."
+  ],
+  "cross_page_paragraphs": [],
+  "multicolumn_order": [],
+  "special_chars": [
+    "(",
+    ")",
+    ":"
+  ]
+}

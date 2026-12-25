@@ -1,0 +1,7 @@
+1. Empirical Evaluation Methodology
+
+Accurate digitization requires separating page processing success rate from character error rate (CER) and structural fidelity.
+
+Table 1: Engine Comparison | MinerU | PaddleOCR
+
+Figure 1: Dual-engine alignment workflow diagram.
