@@ -10,20 +10,25 @@ from pathlib import Path
 from scribeforge.benchmark.v2 import (
     DatasetValidationError,
     append_history_jsonl,
-    compare_reports,
+    build_baseline_manifest,
+    compare_with_baseline_path,
     compute_dataset_sha256,
     init_sample_scaffold,
     load_dataset_manifest,
-    load_report_json,
+    load_report_or_baseline_json,
     render_comparison_markdown,
     render_report_markdown,
     run_level1_ci,
     run_level2_hardware,
     run_level3_quality,
+    save_baseline_manifest,
     save_report_json,
     validate_dataset_files,
 )
 from scribeforge.cli._common import EXIT_FATAL, EXIT_OK
+
+EXIT_INCOMPLETE = 4
+EXIT_BASELINE_MISSING = 5
 
 
 def _cmd_benchmark_v2_run(args: argparse.Namespace) -> int:
@@ -59,6 +64,7 @@ def _cmd_benchmark_v2_run(args: argparse.Namespace) -> int:
                 dataset_manifest=args.dataset,
                 predictions_dir=args.predictions_dir,
                 evaluation_mode=args.evaluation_mode,
+                proofing_records_path=args.proofing_records,
                 epub_path=args.epub,
                 second_epub_path=args.second_epub,
                 epubcheck_jar=args.epubcheck_jar,
@@ -70,6 +76,9 @@ def _cmd_benchmark_v2_run(args: argparse.Namespace) -> int:
 
     if args.out_json is not None:
         save_report_json(report, args.out_json)
+    if args.out_baseline_manifest is not None:
+        manifest = build_baseline_manifest(report, branch=args.baseline_branch)
+        save_baseline_manifest(manifest, args.out_baseline_manifest)
     if args.history is not None:
         append_history_jsonl(report, args.history)
 
@@ -80,10 +89,25 @@ def _cmd_benchmark_v2_run(args: argparse.Namespace) -> int:
     else:
         print(rendered)
 
-    if report.errors:
+    if report.errors or report.report_status == "failed":
         for err in report.errors:
             print(f"error: {err}", file=sys.stderr)
+        if not report.errors:
+            print("error: benchmark report status is 'failed'", file=sys.stderr)
         return EXIT_FATAL
+    if report.report_status == "incomplete":
+        print(
+            "error: benchmark report status is 'incomplete' (missing or empty predictions); "
+            "failing closed",
+            file=sys.stderr,
+        )
+        return EXIT_INCOMPLETE
+    if report.report_status == "not_measured" and report.evaluation_mode != "oracle_self_check":
+        print(
+            "error: benchmark report status is 'not_measured' (no real measurements collected)",
+            file=sys.stderr,
+        )
+        return EXIT_INCOMPLETE
     if (
         report.stability is not None
         and report.stability.passed_count < report.stability.total_count
@@ -94,13 +118,17 @@ def _cmd_benchmark_v2_run(args: argparse.Namespace) -> int:
 
 def _cmd_benchmark_v2_compare(args: argparse.Namespace) -> int:
     try:
-        baseline = load_report_json(args.baseline)
-        current = load_report_json(args.current)
-    except (OSError, ValueError) as exc:
-        print(f"error: cannot load benchmark v2 report: {exc}", file=sys.stderr)
+        current = load_report_or_baseline_json(args.current)
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"error: cannot load current benchmark v2 report: {exc}", file=sys.stderr)
         return EXIT_FATAL
 
-    comp = compare_reports(baseline, current)
+    try:
+        comp = compare_with_baseline_path(args.baseline, current)
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"error: cannot load baseline benchmark v2 report: {exc}", file=sys.stderr)
+        return EXIT_FATAL
+
     rendered = (
         json.dumps(comp.to_dict(), ensure_ascii=False, indent=2)
         if args.json
@@ -112,9 +140,20 @@ def _cmd_benchmark_v2_compare(args: argparse.Namespace) -> int:
     else:
         print(rendered)
 
+    if not comp.baseline_established:
+        if not args.allow_missing_baseline:
+            print(
+                "error: baseline not established (missing baseline file); failing closed",
+                file=sys.stderr,
+            )
+            return EXIT_BASELINE_MISSING
+        return EXIT_OK
     if args.fail_on_incomparable and not comp.comparable:
         return 2
-    if args.fail_on_regression and (comp.regressed or comp.quality_cost_tradeoffs):
+    if args.fail_on_regression and comp.comparison_status in {
+        "regressed",
+        "quality_cost_tradeoff",
+    }:
         return 3
     return EXIT_OK
 
@@ -191,6 +230,12 @@ def register_benchmark_v2_parsers(
     run_p.add_argument("--engine-profile", default="dual-persistent")
     run_p.add_argument("--predictions-dir", type=Path, default=None)
     run_p.add_argument(
+        "--proofing-records",
+        type=Path,
+        default=None,
+        help="Offline JSON or JSONL file containing real ProofingEvaluationInput records.",
+    )
+    run_p.add_argument(
         "--evaluation-mode",
         choices=("real_predictions", "oracle_self_check", "simulated_predictions"),
         default="real_predictions",
@@ -210,6 +255,17 @@ def register_benchmark_v2_parsers(
     run_p.add_argument("--second-epub", type=Path, default=None)
     run_p.add_argument("--epubcheck-jar", type=Path, default=None)
     run_p.add_argument("--out-json", type=Path, default=None)
+    run_p.add_argument(
+        "--out-baseline-manifest",
+        type=Path,
+        default=None,
+        help="Write a versioned BenchmarkBaselineManifest JSON file for CI regression tracking.",
+    )
+    run_p.add_argument(
+        "--baseline-branch",
+        default="main",
+        help="Git branch label stored in the exported baseline manifest.",
+    )
     run_p.add_argument("--out-md", type=Path, default=None)
     run_p.add_argument("--history", type=Path, default=None)
     run_p.add_argument("--json", action="store_true")
@@ -217,7 +273,7 @@ def register_benchmark_v2_parsers(
 
     cmp_p = subparsers.add_parser(
         "benchmark-v2-compare",
-        help="Compare two Benchmark 2.0 JSON reports with strict comparability checks.",
+        help="Compare two Benchmark 2.0 JSON reports or baseline manifests with strict comparability checks.",
     )
     cmp_p.add_argument("baseline", type=Path)
     cmp_p.add_argument("current", type=Path)
@@ -225,6 +281,11 @@ def register_benchmark_v2_parsers(
     cmp_p.add_argument("--json", action="store_true")
     cmp_p.add_argument("--fail-on-regression", action="store_true")
     cmp_p.add_argument("--fail-on-incomparable", action="store_true")
+    cmp_p.add_argument(
+        "--allow-missing-baseline",
+        action="store_true",
+        help="Emit baseline_not_established and exit 0 instead of failing closed when baseline is missing.",
+    )
     cmp_p.set_defaults(func=_cmd_benchmark_v2_compare)
 
     ds_p = subparsers.add_parser(

@@ -24,6 +24,8 @@ from typing import Any, Literal
 
 SCHEMA_VERSION = 3
 SUPPORTED_SCHEMA_VERSIONS: tuple[int, ...] = (2, 3)
+EVALUATOR_VERSION = "2.1.0"
+BASELINE_MANIFEST_VERSION = 1
 
 BenchmarkLevel = Literal["level1_ci", "level2_hardware", "level3_quality"]
 VALID_LEVELS: tuple[BenchmarkLevel, ...] = (
@@ -43,6 +45,38 @@ VALID_EVALUATION_MODES: tuple[EvaluationMode, ...] = (
     "oracle_self_check",
     "simulated_predictions",
     "hardware_telemetry",
+)
+
+ReportStatus = Literal["passed", "failed", "incomplete", "not_measured"]
+VALID_REPORT_STATUSES: tuple[ReportStatus, ...] = (
+    "passed",
+    "failed",
+    "incomplete",
+    "not_measured",
+)
+
+DimensionStatus = Literal["measured", "not_measured", "incomplete", "failed"]
+VALID_DIMENSION_STATUSES: tuple[DimensionStatus, ...] = (
+    "measured",
+    "not_measured",
+    "incomplete",
+    "failed",
+)
+
+ALL_DIMENSION_KEYS: tuple[str, ...] = (
+    "ocr_accuracy",
+    "structure",
+    "proofing_risk",
+    "epub_quality",
+    "performance",
+    "stability",
+)
+
+ProofingDataSource = Literal["real_proofing_records", "synthetic_self_check", "missing"]
+VALID_PROOFING_DATA_SOURCES: tuple[ProofingDataSource, ...] = (
+    "real_proofing_records",
+    "synthetic_self_check",
+    "missing",
 )
 
 ResourceReleaseStatus = Literal["verified", "failed", "not_measured"]
@@ -104,6 +138,7 @@ class ProvenanceMetadata:
     dataset_sha256: str
     hardware: HardwareProfile
     parameters: dict[str, Any] = field(default_factory=dict)
+    evaluator_version: str = EVALUATOR_VERSION
 
 
 @dataclass(frozen=True)
@@ -122,6 +157,8 @@ class OCRAccuracyMetrics:
     sample_count: int
     evaluated_sample_count: int = 0
     missing_sample_count: int = 0
+    empty_prediction_count: int = 0
+    invalid_prediction_count: int = 0
     incomplete_predictions: bool = False
     worst_sample_cer: float | None = None
     prediction_mode: EvaluationMode = "real_predictions"
@@ -146,6 +183,12 @@ class StructureMetrics:
     multicolumn_reading_order_accuracy: float | None = None
     overall_structure_accuracy: float | None = None
     evaluated_categories: tuple[str, ...] = ()
+    status: DimensionStatus = "not_measured"
+    evaluated_sample_count: int = 0
+    missing_sample_count: int = 0
+    empty_sample_count: int = 0
+    invalid_sample_count: int = 0
+    per_sample: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -172,6 +215,9 @@ class ProofingRiskMetrics:
     false_acceptance_rate_of_all_items: float | None = None
     wrong_auto_accepted_pairs: int = 0
     risk_gaming_warning: str | None = None
+    data_source: ProofingDataSource = "missing"
+    status: DimensionStatus = "not_measured"
+    average_review_duration_seconds: float | None = None
 
 
 @dataclass(frozen=True)
@@ -239,6 +285,60 @@ class StabilityRecoveryMetrics:
 
 
 @dataclass(frozen=True)
+class ResourceSnapshot:
+    """Single point-in-time RAM, GPU VRAM, and ScribeForge process snapshot."""
+
+    phase: Literal["before", "after", "single"]
+    timestamp_utc: str
+    system_ram_used_gb: float | None
+    system_ram_total_gb: float | None
+    probe_method_ram: str
+    probe_method_process: str
+    probe_method_gpu: str
+    gpu_device_id: str | None = None
+    gpu_name: str | None = None
+    gpu_vram_used_mib: int | None = None
+    gpu_vram_total_mib: int | None = None
+    scribeforge_vram_mib: int | None = None
+    other_processes_vram_mib: int | None = None
+    gpu_compute_processes: tuple[dict[str, Any], ...] = ()
+    main_processes: tuple[dict[str, Any], ...] = ()
+    mineru_worker_processes: tuple[dict[str, Any], ...] = ()
+    paddle_worker_processes: tuple[dict[str, Any], ...] = ()
+    tracked_worker_pids: tuple[int, ...] = ()
+    tracked_workers_alive: tuple[int, ...] = ()
+    leftover_worker_processes: int | None = None
+    probe_errors: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class ResourceReleaseEvidence:
+    """Paired before/after RAM, VRAM, and worker-process release verification chain."""
+
+    before: ResourceSnapshot | None
+    after: ResourceSnapshot | None
+    same_device_verified: bool
+    same_probe_method_verified: bool
+    tracked_worker_pids: tuple[int, ...] = ()
+    tracked_workers_all_exited: bool | None = None
+    ram_delta_gb: float | None = None
+    total_vram_delta_mib: int | None = None
+    scribeforge_vram_before_mib: int | None = None
+    scribeforge_vram_after_mib: int | None = None
+    other_processes_vram_before_mib: int | None = None
+    other_processes_vram_after_mib: int | None = None
+    resource_release_status: ResourceReleaseStatus = "not_measured"
+    vram_release_status: ResourceReleaseStatus = "not_measured"
+    probe_failure_reasons: tuple[str, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
 class BenchmarkV2Report:
     """Unified Benchmark 2.0 report emitted by all three benchmark tiers (schema v3)."""
 
@@ -248,6 +348,9 @@ class BenchmarkV2Report:
     evaluation_mode: EvaluationMode = "oracle_self_check"
     is_real_model_accuracy: bool = False
     baseline_establishment: bool = False
+    report_status: ReportStatus = "passed"
+    dimension_statuses: dict[str, DimensionStatus] = field(default_factory=dict)
+    dimension_sources: dict[str, str] = field(default_factory=dict)
     ocr_accuracy: OCRAccuracyMetrics | None = None
     structure: StructureMetrics | None = None
     proofing_risk: ProofingRiskMetrics | None = None
@@ -309,6 +412,7 @@ class BenchmarkV2Report:
             dataset_sha256=str(prov_raw["dataset_sha256"]),
             hardware=hardware,
             parameters=dict(prov_raw.get("parameters", {})),
+            evaluator_version=str(prov_raw.get("evaluator_version", EVALUATOR_VERSION)),
         )
 
         def _opt_ocr(raw: dict[str, Any] | None) -> OCRAccuracyMetrics | None:
@@ -330,6 +434,8 @@ class BenchmarkV2Report:
                 sample_count=int(raw["sample_count"]),
                 evaluated_sample_count=int(raw.get("evaluated_sample_count", raw["sample_count"])),
                 missing_sample_count=int(raw.get("missing_sample_count", 0)),
+                empty_prediction_count=int(raw.get("empty_prediction_count", 0)),
+                invalid_prediction_count=int(raw.get("invalid_prediction_count", 0)),
                 incomplete_predictions=bool(raw.get("incomplete_predictions", False)),
                 worst_sample_cer=raw.get("worst_sample_cer"),
                 prediction_mode=pmode,
@@ -349,6 +455,9 @@ class BenchmarkV2Report:
         def _opt_struct(raw: dict[str, Any] | None) -> StructureMetrics | None:
             if raw is None:
                 return None
+            st_status = raw.get("status", "not_measured")
+            if st_status not in VALID_DIMENSION_STATUSES:
+                st_status = "not_measured"
             return StructureMetrics(
                 heading_f1=raw.get("heading_f1"),
                 chapter_hierarchy_accuracy=raw.get("chapter_hierarchy_accuracy"),
@@ -361,6 +470,12 @@ class BenchmarkV2Report:
                 multicolumn_reading_order_accuracy=raw.get("multicolumn_reading_order_accuracy"),
                 overall_structure_accuracy=raw.get("overall_structure_accuracy"),
                 evaluated_categories=tuple(raw.get("evaluated_categories", ())),
+                status=st_status,
+                evaluated_sample_count=int(raw.get("evaluated_sample_count", 0)),
+                missing_sample_count=int(raw.get("missing_sample_count", 0)),
+                empty_sample_count=int(raw.get("empty_sample_count", 0)),
+                invalid_sample_count=int(raw.get("invalid_sample_count", 0)),
+                per_sample=tuple(raw.get("per_sample", ())),
             )
 
         def _opt_proof(raw: dict[str, Any] | None) -> ProofingRiskMetrics | None:
@@ -369,6 +484,12 @@ class BenchmarkV2Report:
             far_all = raw.get(
                 "false_acceptance_rate_of_all_items", raw.get("false_acceptance_rate")
             )
+            p_src = raw.get("data_source", "missing")
+            if p_src not in VALID_PROOFING_DATA_SOURCES:
+                p_src = "missing"
+            p_status = raw.get("status", "not_measured")
+            if p_status not in VALID_DIMENSION_STATUSES:
+                p_status = "not_measured"
             return ProofingRiskMetrics(
                 auto_accept_accuracy=raw.get("auto_accept_accuracy"),
                 high_risk_error_recall=raw.get("high_risk_error_recall"),
@@ -387,6 +508,9 @@ class BenchmarkV2Report:
                 false_acceptance_rate_of_all_items=far_all,
                 wrong_auto_accepted_pairs=int(raw.get("wrong_auto_accepted_pairs", 0)),
                 risk_gaming_warning=raw.get("risk_gaming_warning"),
+                data_source=p_src,
+                status=p_status,
+                average_review_duration_seconds=raw.get("average_review_duration_seconds"),
             )
 
         def _opt_epub(raw: dict[str, Any] | None) -> EpubQualityMetrics | None:
@@ -460,6 +584,61 @@ class BenchmarkV2Report:
                 crash_recovery_verified=bool(raw["crash_recovery_verified"]),
             )
 
+        ocr_obj = _opt_ocr(migrated.get("ocr_accuracy"))
+        struct_obj = _opt_struct(migrated.get("structure"))
+        proof_obj = _opt_proof(migrated.get("proofing_risk"))
+        epub_obj = _opt_epub(migrated.get("epub_quality"))
+        perf_obj = _opt_perf(migrated.get("performance"))
+        stab_obj = _opt_stab(migrated.get("stability"))
+        err_tuple = tuple(migrated.get("errors", ()))
+
+        raw_dim_statuses = migrated.get("dimension_statuses")
+        dim_statuses: dict[str, DimensionStatus] = {}
+        if isinstance(raw_dim_statuses, dict) and raw_dim_statuses:
+            for k, v in raw_dim_statuses.items():
+                if v in VALID_DIMENSION_STATUSES:
+                    dim_statuses[str(k)] = v
+        else:
+            for key in ALL_DIMENSION_KEYS:
+                dim_statuses[key] = "not_measured"
+            if ocr_obj is not None and ocr_obj.is_real_model_accuracy:
+                dim_statuses["ocr_accuracy"] = (
+                    "incomplete" if ocr_obj.incomplete_predictions else "measured"
+                )
+            if struct_obj is not None and struct_obj.status in VALID_DIMENSION_STATUSES:
+                dim_statuses["structure"] = struct_obj.status
+            if proof_obj is not None and proof_obj.data_source == "real_proofing_records":
+                dim_statuses["proofing_risk"] = "measured"
+            if epub_obj is not None:
+                dim_statuses["epub_quality"] = (
+                    "failed" if epub_obj.epubcheck_status == "failed" else "measured"
+                )
+            if perf_obj is not None and level == "level2_hardware":
+                dim_statuses["performance"] = "measured"
+            if stab_obj is not None:
+                dim_statuses["stability"] = "measured" if stab_obj.pass_rate >= 1.0 else "failed"
+
+        raw_dim_sources = migrated.get("dimension_sources")
+        dim_sources = (
+            {str(k): str(v) for k, v in raw_dim_sources.items()}
+            if isinstance(raw_dim_sources, dict)
+            else {}
+        )
+
+        raw_rstatus = migrated.get("report_status")
+        if raw_rstatus in VALID_REPORT_STATUSES:
+            report_status: ReportStatus = raw_rstatus
+        elif err_tuple or any(s == "failed" for s in dim_statuses.values()):
+            report_status = "failed"
+        elif any(s == "incomplete" for s in dim_statuses.values()) or (
+            ocr_obj is not None and ocr_obj.incomplete_predictions
+        ):
+            report_status = "incomplete"
+        elif all(s == "not_measured" for s in dim_statuses.values()):
+            report_status = "not_measured"
+        else:
+            report_status = "passed"
+
         return cls(
             schema_version=SCHEMA_VERSION,
             level=level,
@@ -467,15 +646,148 @@ class BenchmarkV2Report:
             evaluation_mode=eval_mode,
             is_real_model_accuracy=bool(migrated.get("is_real_model_accuracy", False)),
             baseline_establishment=bool(migrated.get("baseline_establishment", False)),
-            ocr_accuracy=_opt_ocr(migrated.get("ocr_accuracy")),
-            structure=_opt_struct(migrated.get("structure")),
-            proofing_risk=_opt_proof(migrated.get("proofing_risk")),
-            epub_quality=_opt_epub(migrated.get("epub_quality")),
-            performance=_opt_perf(migrated.get("performance")),
-            stability=_opt_stab(migrated.get("stability")),
-            errors=tuple(migrated.get("errors", ())),
+            report_status=report_status,
+            dimension_statuses=dim_statuses,
+            dimension_sources=dim_sources,
+            ocr_accuracy=ocr_obj,
+            structure=struct_obj,
+            proofing_risk=proof_obj,
+            epub_quality=epub_obj,
+            performance=perf_obj,
+            stability=stab_obj,
+            errors=err_tuple,
             notes=tuple(migrated.get("notes", ())),
         )
+
+
+@dataclass(frozen=True)
+class BenchmarkBaselineManifest:
+    """Versioned JSON manifest wrapping a verified main-branch Benchmark 2.0 baseline."""
+
+    manifest_version: int
+    benchmark_schema_version: int
+    dataset_id: str
+    dataset_fingerprint: str
+    evaluator_version: str
+    git_commit_sha: str
+    branch: str
+    evaluation_mode: EvaluationMode
+    is_real_model_accuracy: bool
+    hardware: HardwareProfile
+    created_at_utc: str
+    report: BenchmarkV2Report
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "manifest_version": self.manifest_version,
+            "benchmark_schema_version": self.benchmark_schema_version,
+            "dataset_id": self.dataset_id,
+            "dataset_fingerprint": self.dataset_fingerprint,
+            "evaluator_version": self.evaluator_version,
+            "git_commit_sha": self.git_commit_sha,
+            "branch": self.branch,
+            "evaluation_mode": self.evaluation_mode,
+            "is_real_model_accuracy": self.is_real_model_accuracy,
+            "hardware": asdict(self.hardware),
+            "created_at_utc": self.created_at_utc,
+            "report": self.report.to_dict(),
+        }
+
+    def to_json(self, *, indent: int = 2) -> str:
+        return json.dumps(self.to_dict(), ensure_ascii=False, indent=indent)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> BenchmarkBaselineManifest:
+        if payload.get("manifest_version") != BASELINE_MANIFEST_VERSION:
+            raise ValueError(
+                f"unsupported baseline manifest_version: {payload.get('manifest_version')!r}"
+            )
+        report_raw = payload.get("report")
+        if not isinstance(report_raw, dict):
+            raise TypeError("baseline manifest missing 'report' object")
+        report = BenchmarkV2Report.from_dict(report_raw)
+        eval_mode = payload.get("evaluation_mode", report.evaluation_mode)
+        if eval_mode not in VALID_EVALUATION_MODES:
+            raise ValueError(f"unsupported baseline evaluation_mode: {eval_mode!r}")
+        return cls(
+            manifest_version=BASELINE_MANIFEST_VERSION,
+            benchmark_schema_version=int(
+                payload.get("benchmark_schema_version", report.schema_version)
+            ),
+            dataset_id=str(payload.get("dataset_id", report.provenance.dataset_id)),
+            dataset_fingerprint=str(
+                payload.get("dataset_fingerprint", report.provenance.dataset_sha256)
+            ),
+            evaluator_version=str(
+                payload.get("evaluator_version", report.provenance.evaluator_version)
+            ),
+            git_commit_sha=str(payload.get("git_commit_sha", report.provenance.git_commit_sha)),
+            branch=str(payload.get("branch", "main")),
+            evaluation_mode=eval_mode,
+            is_real_model_accuracy=bool(
+                payload.get("is_real_model_accuracy", report.is_real_model_accuracy)
+            ),
+            hardware=report.provenance.hardware,
+            created_at_utc=str(payload.get("created_at_utc", report.provenance.timestamp_utc)),
+            report=report,
+        )
+
+
+def build_baseline_manifest(
+    report: BenchmarkV2Report,
+    *,
+    branch: str = "main",
+) -> BenchmarkBaselineManifest:
+    """Wrap a verified BenchmarkV2Report in a versioned baseline manifest."""
+
+    return BenchmarkBaselineManifest(
+        manifest_version=BASELINE_MANIFEST_VERSION,
+        benchmark_schema_version=report.schema_version,
+        dataset_id=report.provenance.dataset_id,
+        dataset_fingerprint=report.provenance.dataset_sha256,
+        evaluator_version=report.provenance.evaluator_version,
+        git_commit_sha=report.provenance.git_commit_sha,
+        branch=branch,
+        evaluation_mode=report.evaluation_mode,
+        is_real_model_accuracy=report.is_real_model_accuracy,
+        hardware=report.provenance.hardware,
+        created_at_utc=datetime.now(timezone.utc).isoformat(),
+        report=report,
+    )
+
+
+def save_baseline_manifest(manifest: BenchmarkBaselineManifest, path: Path) -> None:
+    """Write a versioned Benchmark 2.0 baseline manifest as UTF-8 JSON."""
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(manifest.to_json(indent=2) + "\n", encoding="utf-8")
+
+
+def load_baseline_manifest(path: Path) -> BenchmarkBaselineManifest:
+    """Load a BenchmarkBaselineManifest from JSON."""
+
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise TypeError(f"baseline manifest must be a JSON object: {path}")
+    return BenchmarkBaselineManifest.from_dict(payload)
+
+
+def load_report_or_baseline_json(path: Path) -> BenchmarkV2Report:
+    """Load either a versioned BenchmarkBaselineManifest or a raw BenchmarkV2Report JSON."""
+
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise TypeError(f"benchmark v2 JSON must be an object: {path}")
+    if "manifest_version" in payload and "report" in payload:
+        manifest = BenchmarkBaselineManifest.from_dict(payload)
+        # Preserve manifest-declared schema/evaluator/fingerprint on loaded report
+        if (
+            manifest.dataset_fingerprint != manifest.report.provenance.dataset_sha256
+            or manifest.evaluator_version != manifest.report.provenance.evaluator_version
+        ):
+            raise ValueError("baseline manifest metadata disagrees with embedded report provenance")
+        return manifest.report
+    return BenchmarkV2Report.from_dict(payload)
 
 
 def migrate_report_dict(payload: dict[str, Any]) -> dict[str, Any]:
@@ -699,6 +1011,7 @@ def build_provenance(
     parameters: dict[str, Any] | None = None,
     repo_root: Path | None = None,
     probe_gpu: bool = True,
+    evaluator_version: str = EVALUATOR_VERSION,
 ) -> ProvenanceMetadata:
     return ProvenanceMetadata(
         run_id=uuid.uuid4().hex[:12],
@@ -712,4 +1025,5 @@ def build_provenance(
         dataset_sha256=dataset_sha256,
         hardware=detect_hardware_profile(probe_gpu=probe_gpu),
         parameters=dict(parameters or {}),
+        evaluator_version=evaluator_version,
     )

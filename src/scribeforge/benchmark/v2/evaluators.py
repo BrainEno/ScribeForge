@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from difflib import SequenceMatcher
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import Any, Literal
 from xml.etree import ElementTree as ET
 
 from PIL import Image
@@ -45,12 +45,17 @@ from scribeforge.benchmark.metrics import (
     scoring_text,
 )
 from scribeforge.benchmark.v2.models import (
+    VALID_PROOFING_DATA_SOURCES,
+    DimensionStatus,
     EpubQualityMetrics,
     EvaluationMode,
     OCRAccuracyMetrics,
     PerformanceResourceMetrics,
+    ProofingDataSource,
     ProofingRiskMetrics,
+    ResourceReleaseEvidence,
     ResourceReleaseStatus,
+    ResourceSnapshot,
     StabilityRecoveryMetrics,
     StructureMetrics,
 )
@@ -209,7 +214,23 @@ def evaluate_ocr_accuracy(
         )
 
     succeeded = [s for s in samples if s.processed_ok and s.hypothesis_text is not None]
-    missing_count = sum(1 for s in samples if s.status == "missing" or s.hypothesis_text is None)
+    missing_count = sum(
+        1
+        for s in samples
+        if s.status in {"missing", "missing_text"}
+        or (s.hypothesis_text is None and s.status not in {"invalid_encoding", "failed"})
+    )
+    invalid_count = sum(
+        1 for s in samples if s.status in {"invalid_encoding", "invalid_json", "failed"}
+    )
+    empty_count = sum(
+        1
+        for s in samples
+        if s.status == "empty_prediction"
+        or (
+            s.processed_ok and s.hypothesis_text is not None and not scoring_text(s.hypothesis_text)
+        )
+    )
     processing_success_rate = len(succeeded) / len(samples)
 
     cers: list[float] = []
@@ -226,7 +247,11 @@ def evaluate_ocr_accuracy(
             per_sample.append(
                 {
                     "sample_id": item.sample_id,
-                    "status": "missing" if item.hypothesis_text is None else item.status,
+                    "status": (
+                        item.status
+                        if item.status in {"missing", "missing_text", "invalid_encoding", "failed"}
+                        else "missing_text"
+                    ),
                     "prediction_source": item.prediction_source,
                     "processed_ok": False,
                     "cer": None,
@@ -236,6 +261,9 @@ def evaluate_ocr_accuracy(
             continue
         ref = scoring_text(item.reference_text)
         hyp = scoring_text(item.hypothesis_text)
+        sample_status = (
+            "empty_prediction" if (item.status == "empty_prediction" or not hyp) else "evaluated"
+        )
 
         if not ref and not hyp:
             cer_val = 0.0
@@ -274,7 +302,7 @@ def evaluate_ocr_accuracy(
         per_sample.append(
             {
                 "sample_id": item.sample_id,
-                "status": "evaluated",
+                "status": sample_status,
                 "prediction_source": item.prediction_source,
                 "processed_ok": True,
                 "language": item.language,
@@ -305,7 +333,11 @@ def evaluate_ocr_accuracy(
         sample_count=len(samples),
         evaluated_sample_count=len(succeeded),
         missing_sample_count=missing_count,
-        incomplete_predictions=missing_count > 0 or len(succeeded) < len(samples),
+        empty_prediction_count=empty_count,
+        invalid_prediction_count=invalid_count,
+        incomplete_predictions=missing_count > 0
+        or invalid_count > 0
+        or len(succeeded) < len(samples),
         worst_sample_cer=round(worst_cer, 6) if worst_cer is not None else None,
         prediction_mode=prediction_mode,
         is_real_model_accuracy=is_real,
@@ -472,6 +504,9 @@ def evaluate_document_structure(
 # Dimension C: Proofing & Risk Control
 # ---------------------------------------------------------------------------
 
+VALID_DECISION_ACTORS = frozenset({"automatic", "human", "pending", "vlm"})
+VALID_RISK_LEVELS = frozenset({"low", "medium", "high", "critical"})
+
 
 @dataclass(frozen=True)
 class ProofingPairRecord:
@@ -483,12 +518,133 @@ class ProofingPairRecord:
     is_high_risk_flagged: bool
     forbid_machine_accept: bool
     is_actual_high_risk_error: bool = False
+    risk_level: str = "low"
+    review_duration: float | None = None
+
+
+@dataclass(frozen=True)
+class ProofingEvaluationInput:
+    """Stable offline import schema for real proofing & risk decision records."""
+
+    reference_text: str
+    accepted_text: str | None
+    decision_actor: str  # automatic | human | pending | vlm
+    risk_level: str  # low | medium | high | critical
+    is_high_risk_error: bool
+    forbid_machine_accept: bool
+    actual_error: bool
+    review_duration: float | None = None
+
+    def to_pair_record(self) -> ProofingPairRecord:
+        return ProofingPairRecord(
+            ground_truth_text=self.reference_text,
+            accepted_text=self.accepted_text,
+            decision_actor=self.decision_actor,
+            is_high_risk_flagged=(
+                self.is_high_risk_error or self.risk_level in {"high", "critical"}
+            ),
+            forbid_machine_accept=self.forbid_machine_accept,
+            is_actual_high_risk_error=self.actual_error or self.is_high_risk_error,
+            risk_level=self.risk_level,
+            review_duration=self.review_duration,
+        )
+
+
+def _parse_proofing_input_item(item: Mapping[str, Any], index: int) -> ProofingEvaluationInput:
+    if not isinstance(item, Mapping):
+        raise TypeError(f"proofing record[{index}] must be a JSON object")
+    ref_raw = item.get("reference_text", item.get("ground_truth_text"))
+    if not isinstance(ref_raw, str):
+        raise TypeError(f"proofing record[{index}] missing string 'reference_text'")
+    accepted_raw = item.get("accepted_text")
+    if accepted_raw is not None and not isinstance(accepted_raw, str):
+        raise ValueError(f"proofing record[{index}] 'accepted_text' must be string or null")
+    actor = str(item.get("decision_actor", "")).strip().lower()
+    if actor not in VALID_DECISION_ACTORS:
+        raise ValueError(
+            f"proofing record[{index}] invalid decision_actor={actor!r}; "
+            f"expected one of {sorted(VALID_DECISION_ACTORS)}"
+        )
+    risk_level = str(item.get("risk_level", "low")).strip().lower()
+    if risk_level not in VALID_RISK_LEVELS:
+        raise ValueError(
+            f"proofing record[{index}] invalid risk_level={risk_level!r}; "
+            f"expected one of {sorted(VALID_RISK_LEVELS)}"
+        )
+    is_hr = bool(item.get("is_high_risk_error", item.get("is_high_risk_flagged", False)))
+    forbid = bool(item.get("forbid_machine_accept", False))
+    actual_err = bool(item.get("actual_error", item.get("is_actual_high_risk_error", False)))
+    dur_raw = item.get("review_duration")
+    review_dur: float | None = None
+    if dur_raw is not None:
+        if isinstance(dur_raw, bool) or not isinstance(dur_raw, (int, float)):
+            raise ValueError(f"proofing record[{index}] 'review_duration' must be numeric or null")
+        review_dur = float(dur_raw)
+        if review_dur < 0:
+            raise ValueError(f"proofing record[{index}] 'review_duration' must be >= 0")
+
+    return ProofingEvaluationInput(
+        reference_text=ref_raw,
+        accepted_text=accepted_raw,
+        decision_actor=actor,
+        risk_level=risk_level,
+        is_high_risk_error=is_hr,
+        forbid_machine_accept=forbid,
+        actual_error=actual_err,
+        review_duration=review_dur,
+    )
+
+
+def load_proofing_evaluation_records(
+    path: Path,
+) -> tuple[list[ProofingPairRecord], ProofingDataSource]:
+    """Load real or synthetic proofing records from a JSON or JSONL file.
+
+    Accepts:
+    - JSON object: ``{"data_source": "real_proofing_records", "records": [...]}``
+    - JSON array: ``[{...}, ...]`` (defaults to ``real_proofing_records``)
+    - JSONL: one JSON object per non-empty line (defaults to ``real_proofing_records``)
+    """
+
+    if not path.is_file():
+        raise FileNotFoundError(f"proofing records file not found: {path}")
+    text = path.read_text(encoding="utf-8").strip()
+    if not text:
+        return [], "missing"
+
+    data_source: ProofingDataSource = "real_proofing_records"
+    raw_items: list[Any]
+    if path.suffix.lower() == ".jsonl":
+        raw_items = [json.loads(line) for line in text.splitlines() if line.strip()]
+    else:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            ds_raw = parsed.get("data_source", "real_proofing_records")
+            if ds_raw not in VALID_PROOFING_DATA_SOURCES:
+                raise ValueError(f"unsupported proofing data_source: {ds_raw!r}")
+            data_source = ds_raw
+            recs = parsed.get("records")
+            if not isinstance(recs, list):
+                raise TypeError("proofing records JSON object must contain a 'records' list")
+            raw_items = recs
+        elif isinstance(parsed, list):
+            raw_items = parsed
+        else:
+            raise ValueError("proofing records file must contain a JSON object or JSON array")
+
+    records = [
+        _parse_proofing_input_item(item, idx).to_pair_record() for idx, item in enumerate(raw_items)
+    ]
+    if not records:
+        return [], "missing"
+    return records, data_source
 
 
 def evaluate_proofing_risk(
     records: Sequence[ProofingPairRecord],
     *,
     proofing_seconds: float | None = None,
+    data_source: ProofingDataSource = "real_proofing_records",
 ) -> ProofingRiskMetrics:
     """Evaluate proofing safety, high-risk recall, and detect threshold-lowering gaming."""
 
@@ -506,7 +662,17 @@ def evaluate_proofing_risk(
             auto_accepted_pairs=0,
             human_review_pairs=0,
             forbid_machine_accept_pairs=0,
+            data_source="missing",
+            status="not_measured",
         )
+
+    durations = [r.review_duration for r in records if r.review_duration is not None]
+    avg_review_duration = round(statistics.mean(durations), 4) if durations else None
+    effective_proofing_seconds = (
+        proofing_seconds
+        if proofing_seconds is not None
+        else (round(sum(durations), 3) if durations else None)
+    )
 
     auto_records = [r for r in records if r.decision_actor == "automatic"]
     human_review_records = [r for r in records if r.decision_actor in {"human", "pending"}]
@@ -558,13 +724,18 @@ def evaluate_proofing_risk(
             f"false_acceptance_rate_of_all_items ({far_of_all:.3%}); check risk thresholds"
         )
 
+    dim_status: DimensionStatus = (
+        "measured" if data_source == "real_proofing_records" else "not_measured"
+    )
     return ProofingRiskMetrics(
         auto_accept_accuracy=round(auto_acc, 6) if auto_acc is not None else None,
         high_risk_error_recall=round(high_risk_recall, 6) if high_risk_recall is not None else None,
         false_acceptance_rate=round(far_of_all, 6) if far_of_all is not None else None,
         human_review_ratio=round(human_ratio, 6),
         human_review_per_1k_chars=round(human_per_1k, 4) if human_per_1k is not None else None,
-        proofing_seconds=round(proofing_seconds, 3) if proofing_seconds is not None else None,
+        proofing_seconds=(
+            round(effective_proofing_seconds, 3) if effective_proofing_seconds is not None else None
+        ),
         forbid_machine_accept_reliability=round(forbid_rel, 6) if forbid_rel is not None else None,
         total_pairs=total,
         auto_accepted_pairs=len(auto_records),
@@ -578,6 +749,9 @@ def evaluate_proofing_risk(
         ),
         wrong_auto_accepted_pairs=auto_wrong,
         risk_gaming_warning=warning,
+        data_source=data_source,
+        status=dim_status,
+        average_review_duration_seconds=avg_review_duration,
     )
 
 
@@ -994,6 +1168,376 @@ def probe_gpu_vram_usage(
         "baseline_vram_mib": baseline_vram_mib,
         "vram_release_status": vram_status,
     }
+
+
+def _probe_system_ram() -> tuple[float | None, float | None, str, str | None]:
+    """Return (used_gb, total_gb, probe_method, error_reason)."""
+
+    try:
+        import psutil  # type: ignore[import-untyped]
+
+        vm = psutil.virtual_memory()
+        total_gb = round(vm.total / (1024**3), 3)
+        used_gb = round((vm.total - vm.available) / (1024**3), 3)
+        return used_gb, total_gb, "psutil_virtual_memory", None
+    except Exception:  # noqa: BLE001, S110
+        pass
+
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            class _MemStatus(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            status = _MemStatus()
+            status.dwLength = ctypes.sizeof(_MemStatus)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                total_gb = round(status.ullTotalPhys / (1024**3), 3)
+                used_gb = round((status.ullTotalPhys - status.ullAvailPhys) / (1024**3), 3)
+                return used_gb, total_gb, "win32_GlobalMemoryStatusEx", None
+            return None, None, "win32_GlobalMemoryStatusEx", "GlobalMemoryStatusEx returned 0"
+        except Exception as exc:  # noqa: BLE001
+            return None, None, "win32_GlobalMemoryStatusEx", f"{type(exc).__name__}: {exc}"
+
+    meminfo = Path("/proc/meminfo")
+    if meminfo.is_file():
+        try:
+            values: dict[str, int] = {}
+            for line in meminfo.read_text(encoding="utf-8").splitlines():
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].isdigit():
+                    values[parts[0].rstrip(":")] = int(parts[1])
+            total_kb = values.get("MemTotal")
+            avail_kb = values.get("MemAvailable", values.get("MemFree"))
+            if total_kb is not None and avail_kb is not None:
+                total_gb = round(total_kb / (1024**2), 3)
+                used_gb = round((total_kb - avail_kb) / (1024**2), 3)
+                return used_gb, total_gb, "proc_meminfo", None
+        except Exception as exc:  # noqa: BLE001
+            return None, None, "proc_meminfo", f"{type(exc).__name__}: {exc}"
+
+    return None, None, "unavailable", "no supported system RAM probe available"
+
+
+def _probe_gpu_detailed() -> dict[str, Any]:
+    """Capture GPU UUID, name, total/used VRAM, and per-process compute VRAM via nvidia-smi."""
+
+    try:
+        gpu_proc = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=uuid,name,memory.used,memory.total",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=5,
+            check=True,
+        )
+        first = gpu_proc.stdout.strip().splitlines()[0]
+        parts = [p.strip() for p in first.split(",")]
+        if len(parts) < 4:
+            return {
+                "probe_method_gpu": "nvidia_smi_detailed",
+                "error": f"unexpected nvidia-smi GPU output: {first!r}",
+            }
+        gpu_uuid = parts[0]
+        gpu_name = parts[1]
+        used_mib = int(float(parts[2]))
+        total_mib = int(float(parts[3]))
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "probe_method_gpu": "nvidia_smi_unavailable",
+            "error": f"nvidia-smi GPU query failed: {type(exc).__name__}",
+        }
+
+    compute_procs: list[dict[str, Any]] = []
+    compute_error: str | None = None
+    try:
+        app_proc = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-compute-apps=pid,used_memory",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=5,
+            check=True,
+        )
+        for line in app_proc.stdout.splitlines():
+            stripped = line.strip()
+            if not stripped:
+                continue
+            row = [c.strip() for c in stripped.split(",")]
+            if len(row) >= 2 and row[0].isdigit():
+                mem_val: int | None
+                try:
+                    mem_val = int(float(row[1]))
+                except ValueError:
+                    mem_val = None
+                compute_procs.append({"pid": int(row[0]), "used_vram_mib": mem_val})
+    except Exception as exc:  # noqa: BLE001
+        compute_error = f"nvidia-smi compute-apps query failed: {type(exc).__name__}"
+
+    return {
+        "probe_method_gpu": "nvidia_smi_detailed",
+        "gpu_device_id": gpu_uuid,
+        "gpu_name": gpu_name,
+        "gpu_vram_used_mib": used_mib,
+        "gpu_vram_total_mib": total_mib,
+        "gpu_compute_processes": compute_procs,
+        "error": compute_error,
+    }
+
+
+def _pid_is_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def capture_resource_snapshot(
+    *,
+    phase: Literal["before", "after", "single"] = "single",
+    tracked_worker_pids: Sequence[int] = (),
+    probe_gpu: bool = True,
+    exclude_pids: Sequence[int] = (),
+) -> ResourceSnapshot:
+    """Capture a complete point-in-time RAM, GPU VRAM, and ScribeForge process snapshot."""
+
+    ts = datetime.now(timezone.utc).isoformat()
+    probe_errors: list[str] = []
+
+    ram_used, ram_total, ram_method, ram_err = _probe_system_ram()
+    if ram_err:
+        probe_errors.append(f"ram:{ram_err}")
+
+    proc_info = inspect_live_scribeforge_processes(exclude_pids=exclude_pids)
+    proc_method = str(proc_info.get("probe_method", "unavailable"))
+    if proc_info.get("resource_release_status") == "not_measured":
+        probe_errors.append(f"process:{proc_info.get('measurement_source', 'unavailable')}")
+
+    tracked_tuple = tuple(sorted({int(p) for p in tracked_worker_pids if int(p) > 0}))
+    alive_tracked = tuple(p for p in tracked_tuple if _pid_is_alive(p))
+
+    sf_pids: set[int] = set(tracked_tuple)
+    for bucket_key in ("main_processes", "mineru_worker_processes", "paddle_worker_processes"):
+        for item in proc_info.get(bucket_key, ()):
+            pid_val = item.get("pid")
+            if isinstance(pid_val, int):
+                sf_pids.add(pid_val)
+    sf_pids.add(os.getpid())
+
+    gpu_device_id: str | None = None
+    gpu_name: str | None = None
+    gpu_used: int | None = None
+    gpu_total: int | None = None
+    sf_vram: int | None = None
+    other_vram: int | None = None
+    gpu_method = "gpu_probe_disabled"
+    compute_procs: tuple[dict[str, Any], ...] = ()
+
+    if probe_gpu:
+        gpu_info = _probe_gpu_detailed()
+        gpu_method = str(gpu_info.get("probe_method_gpu", "nvidia_smi_unavailable"))
+        if gpu_info.get("error"):
+            probe_errors.append(f"gpu:{gpu_info['error']}")
+        gpu_device_id = gpu_info.get("gpu_device_id")
+        gpu_name = gpu_info.get("gpu_name")
+        gpu_used = gpu_info.get("gpu_vram_used_mib")
+        gpu_total = gpu_info.get("gpu_vram_total_mib")
+        raw_cprocs = gpu_info.get("gpu_compute_processes")
+        if isinstance(raw_cprocs, list) and gpu_used is not None:
+            compute_procs = tuple(raw_cprocs)
+            if all(p.get("used_vram_mib") is not None for p in raw_cprocs):
+                sf_vram = sum(
+                    int(p["used_vram_mib"]) for p in raw_cprocs if int(p["pid"]) in sf_pids
+                )
+                other_vram = max(0, gpu_used - sf_vram)
+
+    return ResourceSnapshot(
+        phase=phase,
+        timestamp_utc=ts,
+        system_ram_used_gb=ram_used,
+        system_ram_total_gb=ram_total,
+        probe_method_ram=ram_method,
+        probe_method_process=proc_method,
+        probe_method_gpu=gpu_method,
+        gpu_device_id=gpu_device_id,
+        gpu_name=gpu_name,
+        gpu_vram_used_mib=gpu_used,
+        gpu_vram_total_mib=gpu_total,
+        scribeforge_vram_mib=sf_vram,
+        other_processes_vram_mib=other_vram,
+        gpu_compute_processes=compute_procs,
+        main_processes=tuple(proc_info.get("main_processes", ())),
+        mineru_worker_processes=tuple(proc_info.get("mineru_worker_processes", ())),
+        paddle_worker_processes=tuple(proc_info.get("paddle_worker_processes", ())),
+        tracked_worker_pids=tracked_tuple,
+        tracked_workers_alive=alive_tracked,
+        leftover_worker_processes=proc_info.get("leftover_worker_processes"),
+        probe_errors=tuple(probe_errors),
+    )
+
+
+def evaluate_resource_release(
+    before: ResourceSnapshot | None,
+    after: ResourceSnapshot | None,
+    *,
+    tracked_worker_pids: Sequence[int] = (),
+    tolerance_mib: int = 512,
+) -> ResourceReleaseEvidence:
+    """Compare paired before/after resource snapshots; NEVER verify from a single sample."""
+
+    reasons: list[str] = []
+    tracked = tuple(
+        sorted(
+            {
+                *(int(p) for p in tracked_worker_pids if int(p) > 0),
+                *(before.tracked_worker_pids if before is not None else ()),
+                *(after.tracked_worker_pids if after is not None else ()),
+            }
+        )
+    )
+
+    if before is None or after is None:
+        reasons.append(
+            "paired before/after resource snapshots are required; a single reading cannot verify release"
+        )
+        return ResourceReleaseEvidence(
+            before=before,
+            after=after,
+            same_device_verified=False,
+            same_probe_method_verified=False,
+            tracked_worker_pids=tracked,
+            tracked_workers_all_exited=None,
+            resource_release_status="not_measured",
+            vram_release_status="not_measured",
+            probe_failure_reasons=tuple(reasons),
+        )
+
+    # 1. Process / Worker release check
+    same_proc_method = (
+        before.probe_method_process == after.probe_method_process
+        and after.probe_method_process not in {"", "unavailable"}
+    )
+    tracked_alive = after.tracked_workers_alive
+    tracked_all_exited: bool | None = (len(tracked_alive) == 0) if tracked else None
+    if not same_proc_method or after.leftover_worker_processes is None:
+        proc_status: ResourceReleaseStatus = "not_measured"
+        reasons.append(
+            f"process probe method mismatch or unavailable: "
+            f"{before.probe_method_process!r} vs {after.probe_method_process!r}"
+        )
+    elif tracked_all_exited is False or after.leftover_worker_processes > 0:
+        proc_status = "failed"
+        if tracked_all_exited is False:
+            reasons.append(f"tracked benchmark workers still alive: {list(tracked_alive)}")
+        if after.leftover_worker_processes > 0:
+            reasons.append(
+                f"leftover ScribeForge OCR workers detected: {after.leftover_worker_processes}"
+            )
+    else:
+        proc_status = "verified"
+
+    # 2. RAM delta
+    ram_delta: float | None = None
+    if (
+        before.system_ram_used_gb is not None
+        and after.system_ram_used_gb is not None
+        and before.probe_method_ram == after.probe_method_ram
+    ):
+        ram_delta = round(after.system_ram_used_gb - before.system_ram_used_gb, 3)
+
+    # 3. GPU VRAM release check (requires same device + same probe method + valid before/after)
+    same_gpu_method = (
+        before.probe_method_gpu == after.probe_method_gpu
+        and after.probe_method_gpu
+        not in {"", "unavailable", "nvidia_smi_unavailable", "gpu_probe_disabled"}
+    )
+    same_gpu_device = (
+        before.gpu_device_id is not None
+        and after.gpu_device_id is not None
+        and before.gpu_device_id == after.gpu_device_id
+    )
+    total_vram_delta: int | None = None
+    if (
+        same_gpu_method
+        and same_gpu_device
+        and before.gpu_vram_used_mib is not None
+        and after.gpu_vram_used_mib is not None
+    ):
+        total_vram_delta = after.gpu_vram_used_mib - before.gpu_vram_used_mib
+
+    vram_status: ResourceReleaseStatus
+    if not same_gpu_method or not same_gpu_device or total_vram_delta is None:
+        vram_status = "not_measured"
+        if before.probe_method_gpu != after.probe_method_gpu:
+            reasons.append(
+                f"GPU probe method mismatch: {before.probe_method_gpu!r} vs {after.probe_method_gpu!r}"
+            )
+        elif before.gpu_device_id != after.gpu_device_id:
+            reasons.append(
+                f"GPU device mismatch: {before.gpu_device_id!r} vs {after.gpu_device_id!r}"
+            )
+        else:
+            reasons.append(f"GPU VRAM probe unavailable ({after.probe_method_gpu})")
+    elif before.scribeforge_vram_mib is not None and after.scribeforge_vram_mib is not None:
+        # Per-process VRAM attribution available: isolate ScribeForge VRAM from other processes
+        if after.scribeforge_vram_mib <= before.scribeforge_vram_mib + 64:
+            vram_status = "verified"
+        else:
+            vram_status = "failed"
+            reasons.append(
+                f"ScribeForge process VRAM did not release: "
+                f"before={before.scribeforge_vram_mib} MiB, after={after.scribeforge_vram_mib} MiB"
+            )
+    elif total_vram_delta <= tolerance_mib:
+        vram_status = "verified"
+    else:
+        vram_status = "failed"
+        reasons.append(
+            f"total GPU VRAM increased by {total_vram_delta} MiB (> {tolerance_mib} MiB tolerance)"
+        )
+
+    return ResourceReleaseEvidence(
+        before=before,
+        after=after,
+        same_device_verified=same_gpu_device,
+        same_probe_method_verified=same_proc_method
+        and (same_gpu_method or after.probe_method_gpu == "gpu_probe_disabled"),
+        tracked_worker_pids=tracked,
+        tracked_workers_all_exited=tracked_all_exited,
+        ram_delta_gb=ram_delta,
+        total_vram_delta_mib=total_vram_delta,
+        scribeforge_vram_before_mib=before.scribeforge_vram_mib,
+        scribeforge_vram_after_mib=after.scribeforge_vram_mib,
+        other_processes_vram_before_mib=before.other_processes_vram_mib,
+        other_processes_vram_after_mib=after.other_processes_vram_mib,
+        resource_release_status=proc_status,
+        vram_release_status=vram_status,
+        probe_failure_reasons=tuple(reasons),
+    )
 
 
 def evaluate_performance_from_telemetry(

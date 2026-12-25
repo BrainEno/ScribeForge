@@ -13,15 +13,21 @@ import pytest
 
 from scribeforge.adapters.epub import write_epub
 from scribeforge.benchmark.v2 import (
+    ALL_DIMENSION_KEYS,
+    EVALUATOR_VERSION,
     MIN_REPEATS_FOR_PERF_CLAIM,
     SCHEMA_VERSION,
+    DatasetV2Sample,
     DatasetValidationError,
     OCRSampleEvaluationInput,
     ProofingPairRecord,
+    ResourceSnapshot,
     aggregate_repeated_performance,
     append_history_jsonl,
+    build_baseline_manifest,
     character_omission_rate,
     compare_reports,
+    compare_with_baseline_path,
     compute_dataset_fingerprint,
     compute_dataset_sha256,
     evaluate_document_structure,
@@ -29,11 +35,14 @@ from scribeforge.benchmark.v2 import (
     evaluate_ocr_accuracy,
     evaluate_performance_from_telemetry,
     evaluate_proofing_risk,
+    evaluate_resource_release,
     init_sample_scaffold,
     inspect_live_scribeforge_processes,
+    load_baseline_manifest,
     load_dataset_manifest,
     load_history_jsonl,
     load_report_json,
+    load_report_or_baseline_json,
     migrate_report_dict,
     paragraph_completeness_score,
     render_comparison_markdown,
@@ -42,6 +51,7 @@ from scribeforge.benchmark.v2 import (
     run_level2_hardware,
     run_level3_quality,
     run_stability_recovery_suite,
+    save_baseline_manifest,
     save_report_json,
     validate_dataset_files,
     validate_sample_fixture_authenticity,
@@ -737,3 +747,877 @@ def test_level2_and_level3_runners_and_oracle_guard(tmp_path: Path) -> None:
     assert l3_partial.ocr_accuracy.missing_sample_count == len(manifest.samples) - 1
     assert l3_partial.ocr_accuracy.incomplete_predictions is True
     assert l3_partial.ocr_accuracy.cer is not None and l3_partial.ocr_accuracy.cer > 0.0
+
+
+# ---------------------------------------------------------------------------
+# Round 3 Acceptance Closure: Fail-Closed Level 3, PDF Structural Authenticity,
+# Main->PR Baseline Regression Loop, 6-Dimension Honesty & Pre/Post Resource Evidence
+# ---------------------------------------------------------------------------
+
+
+def _populate_complete_predictions(pred_dir: Path) -> None:
+    """Write complete real prediction text + structure files matching the core dataset."""
+
+    pred_dir.mkdir(parents=True, exist_ok=True)
+    manifest = load_dataset_manifest(CORE_DATASET)
+    for sample in manifest.samples:
+        gt_text = (CORE_DATASET.parent / sample.ground_truth_text_path).read_text(encoding="utf-8")
+        (pred_dir / f"{sample.sample_id}.txt").write_text(gt_text, encoding="utf-8")
+        if sample.ground_truth_structure_path:
+            gt_st = (CORE_DATASET.parent / sample.ground_truth_structure_path).read_text(
+                encoding="utf-8"
+            )
+            (pred_dir / f"{sample.sample_id}.structure.json").write_text(gt_st, encoding="utf-8")
+
+
+def test_level3_fail_closed_and_prediction_status_semantics(tmp_path: Path) -> None:
+    manifest = load_dataset_manifest(CORE_DATASET)
+    first_id = manifest.samples[0].sample_id
+
+    # 1. All predictions present -> passed, CLI exit 0
+    full_dir = tmp_path / "full_preds"
+    _populate_complete_predictions(full_dir)
+    rep_full = run_level3_quality(
+        dataset_manifest=CORE_DATASET,
+        predictions_dir=full_dir,
+        evaluation_mode="real_predictions",
+        repo_root=REPO_ROOT,
+    )
+    assert rep_full.report_status == "passed"
+    assert rep_full.dimension_statuses["ocr_accuracy"] == "measured"
+    assert rep_full.dimension_statuses["structure"] == "measured"
+    assert (
+        cli_main(
+            [
+                "benchmark-v2-run",
+                "--level",
+                "level3_quality",
+                "--dataset",
+                str(CORE_DATASET),
+                "--predictions-dir",
+                str(full_dir),
+                "--out-json",
+                str(tmp_path / "full.json"),
+            ]
+        )
+        == 0
+    )
+
+    # 2. One missing text prediction -> preserves partial metrics, report_status=incomplete, CLI != 0
+    missing_one_dir = tmp_path / "missing_one_text"
+    _populate_complete_predictions(missing_one_dir)
+    (missing_one_dir / f"{first_id}.txt").unlink()
+    rep_part = run_level3_quality(
+        dataset_manifest=CORE_DATASET,
+        predictions_dir=missing_one_dir,
+        evaluation_mode="real_predictions",
+        repo_root=REPO_ROOT,
+    )
+    assert rep_part.report_status == "incomplete"
+    assert rep_part.dimension_statuses["ocr_accuracy"] == "incomplete"
+    assert rep_part.ocr_accuracy is not None
+    assert rep_part.ocr_accuracy.evaluated_sample_count == len(manifest.samples) - 1
+    assert rep_part.ocr_accuracy.missing_sample_count == 1
+    assert any(
+        s["sample_id"] == first_id and s["status"] == "missing_text"
+        for s in rep_part.ocr_accuracy.per_sample
+    )
+    assert (
+        cli_main(
+            [
+                "benchmark-v2-run",
+                "--level",
+                "level3_quality",
+                "--dataset",
+                str(CORE_DATASET),
+                "--predictions-dir",
+                str(missing_one_dir),
+            ]
+        )
+        == 4
+    )
+
+    # 3. All text predictions missing -> incomplete, CLI != 0
+    empty_pred_dir = tmp_path / "all_missing"
+    empty_pred_dir.mkdir()
+    rep_none = run_level3_quality(
+        dataset_manifest=CORE_DATASET,
+        predictions_dir=empty_pred_dir,
+        evaluation_mode="real_predictions",
+        repo_root=REPO_ROOT,
+    )
+    assert rep_none.report_status == "incomplete"
+    assert rep_none.ocr_accuracy is not None and rep_none.ocr_accuracy.evaluated_sample_count == 0
+    assert (
+        cli_main(
+            [
+                "benchmark-v2-run",
+                "--level",
+                "level3_quality",
+                "--dataset",
+                str(CORE_DATASET),
+                "--predictions-dir",
+                str(empty_pred_dir),
+            ]
+        )
+        == 4
+    )
+
+    # 4. Missing structure prediction -> structure=incomplete, report_status=incomplete, CLI != 0
+    missing_st_dir = tmp_path / "missing_struct"
+    _populate_complete_predictions(missing_st_dir)
+    (missing_st_dir / f"{first_id}.structure.json").unlink()
+    rep_ms = run_level3_quality(
+        dataset_manifest=CORE_DATASET,
+        predictions_dir=missing_st_dir,
+        evaluation_mode="real_predictions",
+        repo_root=REPO_ROOT,
+    )
+    assert rep_ms.report_status == "incomplete"
+    assert rep_ms.dimension_statuses["structure"] == "incomplete"
+    assert rep_ms.structure is not None and rep_ms.structure.missing_sample_count == 1
+    assert (
+        cli_main(
+            [
+                "benchmark-v2-run",
+                "--level",
+                "level3_quality",
+                "--dataset",
+                str(CORE_DATASET),
+                "--predictions-dir",
+                str(missing_st_dir),
+            ]
+        )
+        == 4
+    )
+
+    # 5. Empty structure {} -> NOT treated as valid zero structure; status=empty_structure, incomplete
+    empty_st_dir = tmp_path / "empty_struct"
+    _populate_complete_predictions(empty_st_dir)
+    (empty_st_dir / f"{first_id}.structure.json").write_text("{}", encoding="utf-8")
+    rep_es = run_level3_quality(
+        dataset_manifest=CORE_DATASET,
+        predictions_dir=empty_st_dir,
+        evaluation_mode="real_predictions",
+        repo_root=REPO_ROOT,
+    )
+    assert rep_es.report_status == "incomplete"
+    assert rep_es.dimension_statuses["structure"] == "incomplete"
+    assert rep_es.structure is not None and rep_es.structure.empty_sample_count == 1
+    assert any(
+        s["sample_id"] == first_id and s["status"] == "empty_structure"
+        for s in rep_es.structure.per_sample
+    )
+    assert (
+        cli_main(
+            [
+                "benchmark-v2-run",
+                "--level",
+                "level3_quality",
+                "--dataset",
+                str(CORE_DATASET),
+                "--predictions-dir",
+                str(empty_st_dir),
+            ]
+        )
+        == 4
+    )
+
+    # 6. Invalid JSON structure file -> failed, CLI exit 1
+    bad_json_dir = tmp_path / "bad_json_struct"
+    _populate_complete_predictions(bad_json_dir)
+    (bad_json_dir / f"{first_id}.structure.json").write_text("{broken json", encoding="utf-8")
+    rep_bj = run_level3_quality(
+        dataset_manifest=CORE_DATASET,
+        predictions_dir=bad_json_dir,
+        evaluation_mode="real_predictions",
+        repo_root=REPO_ROOT,
+    )
+    assert rep_bj.report_status == "failed"
+    assert rep_bj.dimension_statuses["structure"] == "failed"
+    assert rep_bj.structure is not None and rep_bj.structure.invalid_sample_count == 1
+    assert any(
+        s["sample_id"] == first_id and s["status"] == "invalid_json"
+        for s in rep_bj.structure.per_sample
+    )
+    assert (
+        cli_main(
+            [
+                "benchmark-v2-run",
+                "--level",
+                "level3_quality",
+                "--dataset",
+                str(CORE_DATASET),
+                "--predictions-dir",
+                str(bad_json_dir),
+            ]
+        )
+        == 2
+    )
+
+    # 7. Unparseable structure schema -> failed, CLI exit 1
+    bad_schema_dir = tmp_path / "bad_schema_struct"
+    _populate_complete_predictions(bad_schema_dir)
+    (bad_schema_dir / f"{first_id}.structure.json").write_text(
+        json.dumps({"headings": "should-be-a-list"}),
+        encoding="utf-8",
+    )
+    rep_bs = run_level3_quality(
+        dataset_manifest=CORE_DATASET,
+        predictions_dir=bad_schema_dir,
+        evaluation_mode="real_predictions",
+        repo_root=REPO_ROOT,
+    )
+    assert rep_bs.report_status == "failed"
+    assert any(
+        s["sample_id"] == first_id and s["status"] == "unparseable_structure"
+        for s in (rep_bs.structure.per_sample if rep_bs.structure else ())
+    )
+
+    # 8. Empty text prediction file -> explicitly distinguished as empty_prediction (not missing_text)
+    empty_txt_dir = tmp_path / "empty_txt"
+    _populate_complete_predictions(empty_txt_dir)
+    (empty_txt_dir / f"{first_id}.txt").write_text("   \n", encoding="utf-8")
+    rep_et = run_level3_quality(
+        dataset_manifest=CORE_DATASET,
+        predictions_dir=empty_txt_dir,
+        evaluation_mode="real_predictions",
+        repo_root=REPO_ROOT,
+    )
+    assert rep_et.ocr_accuracy is not None
+    assert rep_et.ocr_accuracy.empty_prediction_count == 1
+    assert rep_et.ocr_accuracy.missing_sample_count == 0
+    assert any(
+        s["sample_id"] == first_id and s["status"] == "empty_prediction"
+        for s in rep_et.ocr_accuracy.per_sample
+    )
+
+    # 9. Oracle self-check mode -> non-real accuracy, ocr_accuracy/structure=not_measured
+    rep_oracle = run_level3_quality(
+        dataset_manifest=CORE_DATASET,
+        evaluation_mode="oracle_self_check",
+        repo_root=REPO_ROOT,
+    )
+    assert rep_oracle.is_real_model_accuracy is False
+    assert rep_oracle.dimension_statuses["ocr_accuracy"] == "not_measured"
+    assert rep_oracle.dimension_statuses["structure"] == "not_measured"
+    assert rep_oracle.report_status == "not_measured"
+
+
+def _write_minimal_positioned_pdf(
+    path: Path,
+    pages: list[list[tuple[float, float, str]]],
+) -> None:
+    """Write a valid multi-page PDF with exact (x, y) Helvetica text objects (zero extra deps)."""
+
+    def _pdf_escape(text: str) -> str:
+        return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+    objects: list[bytes] = []
+    # Obj 1: Catalog, Obj 2: Pages, Obj 3: Font
+    objects.append(b"<< /Type /Catalog /Pages 2 0 R >>")
+    objects.append(b"")  # placeholder for Pages
+    objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+
+    page_obj_nums: list[int] = []
+    for page_items in pages:
+        content_lines = ["BT", "/F1 11 Tf"]
+        for x, y, text in page_items:
+            content_lines.append(f"1 0 0 1 {x:.2f} {y:.2f} Tm ({_pdf_escape(text)}) Tj")
+        content_lines.append("ET")
+        stream_bytes = ("\n".join(content_lines) + "\n").encode("latin-1")
+        content_obj_num = len(objects) + 1
+        objects.append(
+            f"<< /Length {len(stream_bytes)} >>\nstream\n".encode("ascii")
+            + stream_bytes
+            + b"endstream"
+        )
+        page_obj_num = len(objects) + 1
+        page_obj_nums.append(page_obj_num)
+        objects.append(
+            (
+                f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+                f"/Resources << /Font << /F1 3 0 R >> >> /Contents {content_obj_num} 0 R >>"
+            ).encode("ascii")
+        )
+
+    kids_str = " ".join(f"{n} 0 R" for n in page_obj_nums)
+    objects[1] = f"<< /Type /Pages /Kids [{kids_str}] /Count {len(page_obj_nums)} >>".encode(
+        "ascii"
+    )
+
+    out = bytearray(b"%PDF-1.4\n")
+    offsets: list[int] = [0]
+    for idx, body in enumerate(objects, start=1):
+        offsets.append(len(out))
+        out.extend(f"{idx} 0 obj\n".encode("ascii"))
+        out.extend(body)
+        out.extend(b"\nendobj\n")
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(objects) + 1}\n".encode("ascii"))
+    out.extend(b"0000000000 65535 f \n")
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    out.extend(
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode(
+            "ascii"
+        )
+    )
+    path.write_bytes(bytes(out))
+
+
+def test_pdf_fixture_authenticity_multicolumn_pages_and_table_geometry(tmp_path: Path) -> None:
+    # --- A. Multicolumn negative fixture: left & right exist, reading order reversed -> MUST FAIL ---
+    mc_dir = tmp_path / "mc_reversed"
+    mc_dir.mkdir()
+    mc_pdf = mc_dir / "source.pdf"
+    # Draw RIGHT column first in PDF text stream, LEFT column second (reversed text-layer order)
+    _write_minimal_positioned_pdf(
+        mc_pdf,
+        [
+            [
+                (330, 700, "Right Column First Entry Alpha"),
+                (330, 660, "Right Column Second Entry Beta"),
+                (50, 700, "Left Column First Entry Gamma"),
+                (50, 660, "Left Column Second Entry Delta"),
+            ]
+        ],
+    )
+
+    (mc_dir / "ground_truth.txt").write_text(
+        "Left Column First Entry Gamma\nLeft Column Second Entry Delta\n"
+        "Right Column First Entry Alpha\nRight Column Second Entry Beta\n",
+        encoding="utf-8",
+    )
+    (mc_dir / "ground_truth_structure.json").write_text(
+        json.dumps(
+            {
+                "headings": [],
+                "paragraphs": [],
+                "footnotes": [],
+                "tables": [],
+                "figures": [],
+                "cross_page_paragraphs": [],
+                "multicolumn_order": [
+                    "Left Column First Entry Gamma",
+                    "Left Column Second Entry Delta",
+                    "Right Column First Entry Alpha",
+                    "Right Column Second Entry Beta",
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    mc_sample = DatasetV2Sample(
+        sample_id="neg-mc-reversed",
+        source_path="mc_reversed/source.pdf",
+        source_sha256="0" * 64,
+        page_range="1-1",
+        document_type="multi-column",
+        language="en",
+        direction="horizontal-lr",
+        ground_truth_text_path="mc_reversed/ground_truth.txt",
+        ground_truth_structure_path="mc_reversed/ground_truth_structure.json",
+        ground_truth_origin="author-deterministic",
+    )
+    mc_problems = validate_sample_fixture_authenticity(mc_sample, tmp_path)
+    assert any("reading order" in p.lower() or "text-layer" in p.lower() for p in mc_problems), (
+        mc_problems
+    )
+
+    # --- B. Exact page count rejects extra page on author-deterministic; min_pages allows slice ---
+    extra_dir = tmp_path / "extra_page"
+    extra_dir.mkdir()
+    extra_pdf = extra_dir / "source.pdf"
+    _write_minimal_positioned_pdf(
+        extra_pdf,
+        [
+            [(50, 720, "Primary page verified text line.")],
+            [(50, 720, "Unexpected extra page two.")],
+        ],
+    )
+    (extra_dir / "ground_truth.txt").write_text(
+        "Primary page verified text line.\n", encoding="utf-8"
+    )
+
+    exact_sample = DatasetV2Sample(
+        sample_id="neg-extra-page",
+        source_path="extra_page/source.pdf",
+        source_sha256="0" * 64,
+        page_range="1-1",
+        document_type="modern-novel",
+        language="en",
+        direction="horizontal-lr",
+        ground_truth_text_path="extra_page/ground_truth.txt",
+        ground_truth_origin="author-deterministic",
+        page_count_policy="auto",  # defaults to exact for author-deterministic
+    )
+    exact_problems = validate_sample_fixture_authenticity(exact_sample, tmp_path)
+    assert any(
+        "policy=exact" in p.lower() and "requires exactly" in p.lower() for p in exact_problems
+    ), exact_problems
+
+    slice_sample = replace(
+        exact_sample,
+        sample_id="pos-book-slice",
+        ground_truth_origin="human-verified",
+        page_count_policy="min_pages",
+    )
+    slice_problems = validate_sample_fixture_authenticity(slice_sample, tmp_path)
+    assert slice_problems == [], slice_problems
+
+    # --- C. Table authenticity: plain prose masquerading as table & swapped rows MUST FAIL ---
+    prose_dir = tmp_path / "prose_table"
+    prose_dir.mkdir()
+    prose_pdf = prose_dir / "source.pdf"
+    # Continuous single-line prose containing all cell tokens (NO 2D table geometry!)
+    _write_minimal_positioned_pdf(
+        prose_pdf,
+        [[(50, 700, "Engine Mode Latency Paddle CUDA 1.2s MinerU DirectML 0.8s")]],
+    )
+    (prose_dir / "ground_truth.txt").write_text(
+        "Engine Mode Latency\nPaddle CUDA 1.2s\nMinerU DirectML 0.8s\n",
+        encoding="utf-8",
+    )
+    (prose_dir / "ground_truth_structure.json").write_text(
+        json.dumps(
+            {
+                "tables": [
+                    "Engine | Mode | Latency",
+                    "Paddle | CUDA | 1.2s",
+                    "MinerU | DirectML | 0.8s",
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    prose_table_sample = DatasetV2Sample(
+        sample_id="neg-prose-table",
+        source_path="prose_table/source.pdf",
+        source_sha256="0" * 64,
+        page_range="1-1",
+        document_type="table-heavy",
+        language="en",
+        direction="horizontal-lr",
+        ground_truth_text_path="prose_table/ground_truth.txt",
+        ground_truth_structure_path="prose_table/ground_truth_structure.json",
+        ground_truth_origin="author-deterministic",
+    )
+    prose_problems = validate_sample_fixture_authenticity(prose_table_sample, tmp_path)
+    assert any("table" in p.lower() for p in prose_problems), prose_problems
+
+    # Authentic 2D grid table -> MUST PASS; swapped rows in GT -> MUST FAIL
+    grid_dir = tmp_path / "grid_table"
+    grid_dir.mkdir()
+    grid_pdf = grid_dir / "source.pdf"
+    rows = [
+        ("Engine", "Mode", "Latency"),
+        ("Paddle", "CUDA", "1.2s"),
+        ("MinerU", "DirectML", "0.8s"),
+    ]
+    xs = (60.0, 200.0, 340.0)
+    ys = (700.0, 670.0, 640.0)
+    grid_items: list[tuple[float, float, str]] = []
+    for r_idx, row in enumerate(rows):
+        for c_idx, cell in enumerate(row):
+            grid_items.append((xs[c_idx], ys[r_idx], cell))
+    _write_minimal_positioned_pdf(grid_pdf, [grid_items])
+    (grid_dir / "ground_truth.txt").write_text(
+        "Engine Mode Latency\nPaddle CUDA 1.2s\nMinerU DirectML 0.8s\n",
+        encoding="utf-8",
+    )
+    (grid_dir / "ground_truth_structure.json").write_text(
+        json.dumps(
+            {
+                "tables": [
+                    "Engine | Mode | Latency",
+                    "Paddle | CUDA | 1.2s",
+                    "MinerU | DirectML | 0.8s",
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    grid_sample = DatasetV2Sample(
+        sample_id="pos-grid-table",
+        source_path="grid_table/source.pdf",
+        source_sha256="0" * 64,
+        page_range="1-1",
+        document_type="table-heavy",
+        language="en",
+        direction="horizontal-lr",
+        ground_truth_text_path="grid_table/ground_truth.txt",
+        ground_truth_structure_path="grid_table/ground_truth_structure.json",
+        ground_truth_origin="author-deterministic",
+    )
+    assert validate_sample_fixture_authenticity(grid_sample, tmp_path) == []
+
+    # Swap row 1 and row 2 in GT -> MUST FAIL row order verification
+    (grid_dir / "ground_truth_structure.json").write_text(
+        json.dumps(
+            {
+                "tables": [
+                    "Engine | Mode | Latency",
+                    "MinerU | DirectML | 0.8s",
+                    "Paddle | CUDA | 1.2s",
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    swapped_problems = validate_sample_fixture_authenticity(grid_sample, tmp_path)
+    assert any("row" in p.lower() and "order" in p.lower() for p in swapped_problems), (
+        swapped_problems
+    )
+
+
+def test_main_to_pr_baseline_manifest_and_regression_loop(tmp_path: Path) -> None:
+    pred_dir = tmp_path / "preds"
+    _populate_complete_predictions(pred_dir)
+    base_report = run_level3_quality(
+        dataset_manifest=CORE_DATASET,
+        predictions_dir=pred_dir,
+        evaluation_mode="real_predictions",
+        repo_root=REPO_ROOT,
+    )
+    assert base_report.report_status == "passed"
+
+    manifest = build_baseline_manifest(base_report, branch="main")
+    manifest_path = tmp_path / "main-baseline-manifest.json"
+    save_baseline_manifest(manifest, manifest_path)
+    reloaded_manifest = load_baseline_manifest(manifest_path)
+    assert reloaded_manifest.branch == "main"
+    assert reloaded_manifest.evaluator_version == EVALUATOR_VERSION
+    assert reloaded_manifest.dataset_fingerprint == base_report.provenance.dataset_sha256
+    assert (
+        load_report_or_baseline_json(manifest_path).provenance.run_id
+        == base_report.provenance.run_id
+    )
+
+    curr_path = tmp_path / "pr-report.json"
+    save_report_json(base_report, curr_path)
+
+    # 1. Valid main baseline comparison passes (CLI exit 0)
+    comp_ok = compare_with_baseline_path(manifest_path, base_report)
+    assert comp_ok.comparison_status == "passed"
+    assert comp_ok.baseline_established is True
+    assert (
+        cli_main(
+            [
+                "benchmark-v2-compare",
+                str(manifest_path),
+                str(curr_path),
+                "--fail-on-regression",
+                "--fail-on-incomparable",
+            ]
+        )
+        == 0
+    )
+
+    # 2. Missing baseline MUST NOT pass by default (baseline_not_established, CLI exit 5)
+    missing_path = tmp_path / "does-not-exist-baseline.json"
+    comp_missing = compare_with_baseline_path(missing_path, base_report)
+    assert comp_missing.comparison_status == "baseline_not_established"
+    assert comp_missing.baseline_established is False
+    assert cli_main(["benchmark-v2-compare", str(missing_path), str(curr_path)]) == 5
+    # With --allow-missing-baseline, explicitly writes baseline_not_established and exits 0
+    out_cmp = tmp_path / "missing-cmp.json"
+    assert (
+        cli_main(
+            [
+                "benchmark-v2-compare",
+                str(missing_path),
+                str(curr_path),
+                "--json",
+                "--out",
+                str(out_cmp),
+                "--allow-missing-baseline",
+            ]
+        )
+        == 0
+    )
+    assert (
+        json.loads(out_cmp.read_text(encoding="utf-8"))["comparison_status"]
+        == "baseline_not_established"
+    )
+
+    # 3. Dataset fingerprint mismatch -> incomparable (CLI exit 2)
+    diff_ds = replace(
+        base_report,
+        provenance=replace(base_report.provenance, dataset_sha256="a" * 64),
+    )
+    diff_ds_path = tmp_path / "diff-ds.json"
+    save_report_json(diff_ds, diff_ds_path)
+    assert compare_reports(base_report, diff_ds).comparison_status == "incomparable"
+    assert (
+        cli_main(
+            [
+                "benchmark-v2-compare",
+                str(manifest_path),
+                str(diff_ds_path),
+                "--fail-on-incomparable",
+            ]
+        )
+        == 2
+    )
+
+    # 4. Evaluator / schema version mismatch -> incomparable
+    diff_eval = replace(
+        base_report,
+        provenance=replace(base_report.provenance, evaluator_version="9.9.9"),
+    )
+    comp_eval = compare_reports(base_report, diff_eval)
+    assert comp_eval.comparison_status == "incomparable"
+    assert any("evaluator_version" in r for r in comp_eval.incomparability_reasons)
+
+    # 5. Oracle baseline MUST be rejected for real OCR accuracy comparison
+    oracle_report = run_level3_quality(
+        dataset_manifest=CORE_DATASET,
+        evaluation_mode="oracle_self_check",
+        repo_root=REPO_ROOT,
+    )
+    comp_oracle = compare_reports(oracle_report, base_report)
+    assert comp_oracle.comparison_status == "incomparable"
+    assert any("oracle_self_check" in r for r in comp_oracle.incomparability_reasons)
+
+    # 6. OCR quality drop detected independently -> regressed (CLI exit 3)
+    assert base_report.ocr_accuracy is not None and base_report.performance is not None
+    worse_ocr = replace(
+        base_report,
+        ocr_accuracy=replace(base_report.ocr_accuracy, cer=0.08, text_recognition_accuracy=0.92),
+    )
+    worse_ocr_path = tmp_path / "worse-ocr.json"
+    save_report_json(worse_ocr, worse_ocr_path)
+    comp_reg = compare_reports(base_report, worse_ocr)
+    assert comp_reg.comparison_status == "regressed"
+    assert any(e.metric == "cer" for e in comp_reg.quality_regressions)
+    assert (
+        cli_main(
+            [
+                "benchmark-v2-compare",
+                str(manifest_path),
+                str(worse_ocr_path),
+                "--fail-on-regression",
+            ]
+        )
+        == 3
+    )
+
+    # 7. Performance gain (>= 3 repeats) + OCR drop -> quality_cost_tradeoff (CLI exit 3)
+    base_rep = replace(
+        base_report,
+        performance=replace(
+            base_report.performance,
+            run_mode="repeated",
+            repeat_count=3,
+            effective_runs=3,
+            total_elapsed_seconds=40.0,
+            warm_page_p50_seconds=2.0,
+            warm_page_stdev_seconds=0.05,
+        ),
+    )
+    faster_worse = replace(
+        base_rep,
+        ocr_accuracy=replace(base_report.ocr_accuracy, cer=0.06, text_recognition_accuracy=0.94),
+        performance=replace(
+            base_rep.performance,
+            total_elapsed_seconds=20.0,
+            warm_page_p50_seconds=1.0,
+            warm_page_stdev_seconds=0.04,
+        ),
+    )
+    comp_trade = compare_reports(base_rep, faster_worse)
+    assert comp_trade.comparison_status == "quality_cost_tradeoff"
+    assert comp_trade.quality_cost_tradeoffs
+
+
+def test_six_dimensions_status_and_offline_proofing_records(tmp_path: Path) -> None:
+    pred_dir = tmp_path / "preds"
+    _populate_complete_predictions(pred_dir)
+
+    # 1. Real offline ProofingEvaluationInput JSON file wired into Level 3
+    proofing_file = tmp_path / "proofing_records.json"
+    proofing_file.write_text(
+        json.dumps(
+            {
+                "data_source": "real_proofing_records",
+                "records": [
+                    {
+                        "item_id": "p1",
+                        "reference_text": "Hello world",
+                        "accepted_text": "Hello world",
+                        "decision_actor": "automatic",
+                        "risk_level": "low",
+                        "is_high_risk_error": False,
+                        "forbid_machine_accept": False,
+                        "actual_error": False,
+                    },
+                    {
+                        "item_id": "p2",
+                        "reference_text": "1984-01-01",
+                        "accepted_text": "1984-01-01",
+                        "decision_actor": "human",
+                        "risk_level": "high",
+                        "is_high_risk_error": True,
+                        "forbid_machine_accept": True,
+                        "actual_error": True,
+                        "review_duration": 4.5,
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    rep = run_level3_quality(
+        dataset_manifest=CORE_DATASET,
+        predictions_dir=pred_dir,
+        proofing_records_path=proofing_file,
+        evaluation_mode="real_predictions",
+        repo_root=REPO_ROOT,
+    )
+    assert set(rep.dimension_statuses.keys()) == set(ALL_DIMENSION_KEYS)
+    assert rep.proofing_risk is not None
+    assert rep.proofing_risk.data_source == "real_proofing_records"
+    assert rep.proofing_risk.status == "measured"
+    assert rep.proofing_risk.average_review_duration_seconds == 4.5
+    assert rep.dimension_statuses["proofing_risk"] == "measured"
+    assert rep.dimension_sources["proofing_risk"] == "real_proofing_records"
+    assert rep.dimension_statuses["epub_quality"] == "not_measured"
+    assert rep.dimension_statuses["stability"] == "not_measured"
+    md = render_report_markdown(rep)
+    assert "Six-Dimension Measurement Status" in md
+    assert "`real_proofing_records`" in md
+
+    # 2. Synthetic self-check proofing records -> explicitly not_measured (not real proofing)
+    synth_file = tmp_path / "synthetic_proofing.json"
+    synth_file.write_text(
+        json.dumps(
+            {
+                "data_source": "synthetic_self_check",
+                "records": [
+                    {
+                        "item_id": "s1",
+                        "reference_text": "abc",
+                        "accepted_text": "abc",
+                        "decision_actor": "automatic",
+                        "risk_level": "low",
+                        "is_high_risk_error": False,
+                        "forbid_machine_accept": False,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    rep_synth = run_level3_quality(
+        dataset_manifest=CORE_DATASET,
+        predictions_dir=pred_dir,
+        proofing_records_path=synth_file,
+        evaluation_mode="real_predictions",
+        repo_root=REPO_ROOT,
+    )
+    assert rep_synth.proofing_risk is not None
+    assert rep_synth.proofing_risk.data_source == "synthetic_self_check"
+    assert rep_synth.dimension_statuses["proofing_risk"] == "not_measured"
+
+    # 3. Malformed proofing records file -> failed, report_status=failed
+    bad_proofing = tmp_path / "bad_proofing.json"
+    bad_proofing.write_text("{not valid json", encoding="utf-8")
+    rep_bad = run_level3_quality(
+        dataset_manifest=CORE_DATASET,
+        predictions_dir=pred_dir,
+        proofing_records_path=bad_proofing,
+        evaluation_mode="real_predictions",
+        repo_root=REPO_ROOT,
+    )
+    assert rep_bad.dimension_statuses["proofing_risk"] == "failed"
+    assert rep_bad.report_status == "failed"
+
+
+def test_pre_post_resource_release_evidence_chain(tmp_path: Path) -> None:
+    before_ok = ResourceSnapshot(
+        phase="before",
+        timestamp_utc="2026-12-25T10:00:00Z",
+        system_ram_used_gb=8.0,
+        system_ram_total_gb=24.0,
+        probe_method_ram="psutil.virtual_memory",
+        probe_method_process="psutil.process_iter",
+        probe_method_gpu="nvidia-smi",
+        gpu_device_id="GPU-UUID-5080-001",
+        gpu_name="NVIDIA GeForce RTX 5080",
+        gpu_vram_used_mib=4200,
+        gpu_vram_total_mib=16384,
+        scribeforge_vram_mib=0,
+        other_processes_vram_mib=4200,
+        leftover_worker_processes=0,
+    )
+    after_ok = ResourceSnapshot(
+        phase="after",
+        timestamp_utc="2026-12-25T10:05:00Z",
+        system_ram_used_gb=8.1,
+        system_ram_total_gb=24.0,
+        probe_method_ram="psutil.virtual_memory",
+        probe_method_process="psutil.process_iter",
+        probe_method_gpu="nvidia-smi",
+        gpu_device_id="GPU-UUID-5080-001",
+        gpu_name="NVIDIA GeForce RTX 5080",
+        gpu_vram_used_mib=4250,
+        gpu_vram_total_mib=16384,
+        scribeforge_vram_mib=0,
+        other_processes_vram_mib=4250,
+        leftover_worker_processes=0,
+    )
+
+    # 1. Single post-run reading (before=None) MUST stay not_measured
+    ev_single = evaluate_resource_release(None, after_ok)
+    assert ev_single.before is None
+    assert ev_single.same_device_verified is False
+    assert ev_single.resource_release_status == "not_measured"
+    assert ev_single.vram_release_status == "not_measured"
+
+    # 2. Paired before+after on same GPU + same probe method, 0 leftover & 0 ScribeForge VRAM -> verified
+    # (Even though unrelated desktop processes hold 4250 MiB!)
+    ev_verified = evaluate_resource_release(before_ok, after_ok)
+    assert ev_verified.same_device_verified is True
+    assert ev_verified.same_probe_method_verified is True
+    assert ev_verified.resource_release_status == "verified"
+    assert ev_verified.vram_release_status == "verified"
+    assert ev_verified.scribeforge_vram_after_mib == 0
+    assert ev_verified.other_processes_vram_after_mib == 4250
+
+    # 3. Mismatched GPU UUID between before & after -> VRAM stays not_measured
+    after_diff_gpu = replace(after_ok, gpu_device_id="GPU-UUID-OTHER-999")
+    ev_diff_gpu = evaluate_resource_release(before_ok, after_diff_gpu)
+    assert ev_diff_gpu.same_device_verified is False
+    assert ev_diff_gpu.vram_release_status == "not_measured"
+
+    # 4. Leaked tracked worker PID -> resource_release_status=failed
+    after_leaked_pid = replace(after_ok, tracked_workers_alive=(99999,))
+    ev_leaked_pid = evaluate_resource_release(
+        before_ok, after_leaked_pid, tracked_worker_pids=(99999,)
+    )
+    assert ev_leaked_pid.resource_release_status == "failed"
+
+    # 5. ScribeForge process still holding VRAM after shutdown -> vram_release_status=failed
+    after_leaked_vram = replace(after_ok, scribeforge_vram_mib=1800, gpu_vram_used_mib=6000)
+    ev_leaked_vram = evaluate_resource_release(before_ok, after_leaked_vram)
+    assert ev_leaked_vram.vram_release_status == "failed"
+
+    # 6. Level 2 hardware run with probe_live_resources=True but NO before_snapshot stays not_measured
+    tdir = tmp_path / "hw_single_probe"
+    tdir.mkdir()
+    (tdir / "V.events.jsonl").write_text(
+        json.dumps({"event": "page_finished", "page_index": 0, "elapsed_seconds": 1.5}) + "\n",
+        encoding="utf-8",
+    )
+    l2_single = run_level2_hardware(
+        telemetry_dir=tdir,
+        dataset_id="v-single",
+        dataset_sha256="c" * 64,
+        probe_live_resources=True,
+        repo_root=REPO_ROOT,
+    )
+    assert l2_single.performance is not None
+    assert l2_single.performance.resource_release_status == "not_measured"
+    assert l2_single.performance.vram_release_status == "not_measured"

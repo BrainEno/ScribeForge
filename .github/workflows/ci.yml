@@ -82,6 +82,9 @@ jobs:
   benchmark-v2-ci:
     name: Benchmark 2.0 Level 1 CI Gate
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -157,15 +160,86 @@ jobs:
           print("EPUBCheck 5.4.0 positive & negative controls verified via Benchmark 2.0 evaluator.")
           EOF
 
-      - name: Run Benchmark 2.0 Level 1 CI suite (baseline establishment)
-        run: >-
-          python -m scribeforge benchmark-v2-run
-          --level level1_ci
-          --dataset benchmark/v2/dataset.json
-          --epubcheck-jar epubcheck-5.4.0/epubcheck.jar
-          --baseline-establishment
-          --out-json benchmark-v2-ci.json
-          --out-md benchmark-v2-ci.md
+      - name: Run Benchmark 2.0 Level 1 CI suite & export versioned baseline manifest
+        run: |
+          EXTRA_FLAGS=""
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            EXTRA_FLAGS="--baseline-establishment"
+          fi
+          python -m scribeforge benchmark-v2-run \
+            --level level1_ci \
+            --dataset benchmark/v2/dataset.json \
+            --epubcheck-jar epubcheck-5.4.0/epubcheck.jar \
+            $EXTRA_FLAGS \
+            --out-json benchmark-v2-ci.json \
+            --out-md benchmark-v2-ci.md \
+            --out-baseline-manifest benchmark-v2-baseline-manifest.json \
+            --baseline-branch "${{ github.ref_name }}"
+
+      - name: Upload main branch Benchmark 2.0 baseline artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-v2-main-baseline
+          path: benchmark-v2-baseline-manifest.json
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Fetch latest main baseline & run PR regression comparison
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p main-baseline
+          BASELINE_FILE="main-baseline/benchmark-v2-baseline-manifest.json"
+          RUN_IDS=$(gh run list \
+            --repo "${{ github.repository }}" \
+            --branch main \
+            --workflow CI \
+            --status success \
+            --limit 10 \
+            --json databaseId \
+            --jq '.[].databaseId' 2>/dev/null || true)
+          for rid in $RUN_IDS; do
+            if gh run download "$rid" \
+              --repo "${{ github.repository }}" \
+              --name benchmark-v2-main-baseline \
+              --dir main-baseline 2>/dev/null; then
+              if [ -f "$BASELINE_FILE" ]; then
+                echo "Downloaded main Benchmark 2.0 baseline from run $rid"
+                break
+              fi
+            fi
+          done
+
+          if [ -f "$BASELINE_FILE" ]; then
+            python -m scribeforge benchmark-v2-compare \
+              "$BASELINE_FILE" \
+              benchmark-v2-ci.json \
+              --json \
+              --out benchmark-v2-comparison.json \
+              --fail-on-regression \
+              --fail-on-incomparable
+            python -m scribeforge benchmark-v2-compare \
+              "$BASELINE_FILE" \
+              benchmark-v2-ci.json \
+              --out benchmark-v2-comparison.md \
+              --fail-on-regression \
+              --fail-on-incomparable
+          else
+            echo "No main Benchmark 2.0 baseline artifact exists yet; recording baseline_not_established explicitly."
+            python -m scribeforge benchmark-v2-compare \
+              "$BASELINE_FILE" \
+              benchmark-v2-ci.json \
+              --json \
+              --out benchmark-v2-comparison.json \
+              --allow-missing-baseline
+            python -m scribeforge benchmark-v2-compare \
+              "$BASELINE_FILE" \
+              benchmark-v2-ci.json \
+              --out benchmark-v2-comparison.md \
+              --allow-missing-baseline
+          fi
 
       - name: Upload Benchmark 2.0 CI report artifacts
         if: always()
@@ -175,4 +249,7 @@ jobs:
           path: |
             benchmark-v2-ci.json
             benchmark-v2-ci.md
-          if-no-files-found: error
+            benchmark-v2-baseline-manifest.json
+            benchmark-v2-comparison.json
+            benchmark-v2-comparison.md
+          if-no-files-found: warn

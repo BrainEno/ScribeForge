@@ -14,9 +14,22 @@ Enforces strict comparability & statistical rigor rules:
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from typing import Any
+from pathlib import Path
+from typing import Any, Literal
 
-from scribeforge.benchmark.v2.models import BenchmarkV2Report
+from scribeforge.benchmark.v2.models import (
+    ALL_DIMENSION_KEYS,
+    BenchmarkV2Report,
+    load_report_or_baseline_json,
+)
+
+ComparisonStatus = Literal[
+    "passed",
+    "regressed",
+    "quality_cost_tradeoff",
+    "incomparable",
+    "baseline_not_established",
+]
 
 MIN_REPEATS_FOR_PERF_CLAIM = 3
 
@@ -88,6 +101,8 @@ class BenchmarkV2Comparison:
     quality_regressions: tuple[MetricComparisonEntry, ...] = ()
     performance_improvements: tuple[MetricComparisonEntry, ...] = ()
     resource_changes: tuple[MetricComparisonEntry, ...] = ()
+    comparison_status: ComparisonStatus = "passed"
+    baseline_established: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -97,14 +112,29 @@ def check_comparability(
     baseline: BenchmarkV2Report,
     current: BenchmarkV2Report,
 ) -> tuple[bool, tuple[str, ...]]:
-    """Verify two Benchmark 2.0 reports share level, mode, dataset, models, workers & hardware."""
+    """Verify two Benchmark 2.0 reports share schema, evaluator, level, mode, dataset, models, workers & hardware."""
 
     reasons: list[str] = []
+    if baseline.schema_version != current.schema_version:
+        reasons.append(
+            f"schema_version mismatch: {baseline.schema_version} vs {current.schema_version}"
+        )
+    if baseline.provenance.evaluator_version != current.provenance.evaluator_version:
+        reasons.append(
+            f"evaluator_version mismatch: {baseline.provenance.evaluator_version} vs "
+            f"{current.provenance.evaluator_version}"
+        )
     if baseline.level != current.level:
         reasons.append(f"benchmark level mismatch: {baseline.level} vs {current.level}")
     if baseline.evaluation_mode != current.evaluation_mode:
         reasons.append(
             f"evaluation_mode mismatch: {baseline.evaluation_mode} vs {current.evaluation_mode}"
+        )
+    if baseline.evaluation_mode == "oracle_self_check" and (
+        current.is_real_model_accuracy or baseline.level == "level3_quality"
+    ):
+        reasons.append(
+            "oracle_self_check baseline cannot be used as a real OCR model accuracy baseline"
         )
     if baseline.provenance.dataset_sha256 != current.provenance.dataset_sha256:
         reasons.append(
@@ -308,6 +338,16 @@ def compare_reports(
     if current.proofing_risk and current.proofing_risk.risk_gaming_warning:
         tradeoffs.append(current.proofing_risk.risk_gaming_warning)
 
+    comparison_status: ComparisonStatus
+    if not comparable:
+        comparison_status = "incomparable"
+    elif tradeoffs:
+        comparison_status = "quality_cost_tradeoff"
+    elif regressed:
+        comparison_status = "regressed"
+    else:
+        comparison_status = "passed"
+
     return BenchmarkV2Comparison(
         baseline_commit=baseline.provenance.git_commit_sha,
         current_commit=current.provenance.git_commit_sha,
@@ -321,7 +361,35 @@ def compare_reports(
         quality_regressions=quality_regressions,
         performance_improvements=performance_improvements,
         resource_changes=resource_changes,
+        comparison_status=comparison_status,
+        baseline_established=True,
     )
+
+
+def compare_with_baseline_path(
+    baseline_path: Path | None,
+    current: BenchmarkV2Report,
+) -> BenchmarkV2Comparison:
+    """Compare ``current`` against a baseline report or manifest path; never pass if missing."""
+
+    if baseline_path is None or not baseline_path.exists():
+        return BenchmarkV2Comparison(
+            baseline_commit="none",
+            current_commit=current.provenance.git_commit_sha,
+            comparable=False,
+            incomparability_reasons=(
+                "baseline not established: reference baseline file does not exist",
+            ),
+            improved=(),
+            regressed=(),
+            unchanged=(),
+            insufficient_evidence=(),
+            quality_cost_tradeoffs=(),
+            comparison_status="baseline_not_established",
+            baseline_established=False,
+        )
+    baseline = load_report_or_baseline_json(baseline_path)
+    return compare_reports(baseline, current)
 
 
 def render_report_markdown(report: BenchmarkV2Report) -> str:
@@ -333,7 +401,8 @@ def render_report_markdown(report: BenchmarkV2Report) -> str:
         f"# ScribeForge Benchmark 2.0 Report (`{report.level}`)",
         "",
         "## Provenance & Evaluation Mode",
-        f"- **Schema Version**: `{report.schema_version}`",
+        f"- **Report Status**: `{report.report_status}`",
+        f"- **Schema Version**: `{report.schema_version}` | **Evaluator Version**: `{p.evaluator_version}`",
         f"- **Evaluation Mode**: `{report.evaluation_mode}` (`is_real_model_accuracy={report.is_real_model_accuracy}`)",
         f"- **Baseline Establishment**: `{report.baseline_establishment}`",
         f"- **Run ID**: `{p.run_id}`",
@@ -347,7 +416,16 @@ def render_report_markdown(report: BenchmarkV2Report) -> str:
             f"(driver `{hw.gpu_driver_version or 'n/a'}`, {hw.vram_total_mib or 0} MiB)"
         ),
         "",
+        "## Six-Dimension Measurement Status",
+        "",
+        "| Dimension | Status | Data Source |",
+        "| :--- | :--- | :--- |",
     ]
+    for dim_key in ALL_DIMENSION_KEYS:
+        d_status = report.dimension_statuses.get(dim_key, "not_measured")
+        d_source = report.dimension_sources.get(dim_key, "none")
+        lines.append(f"| `{dim_key}` | `{d_status}` | `{d_source}` |")
+    lines.append("")
 
     if report.ocr_accuracy is not None:
         a = report.ocr_accuracy
@@ -375,9 +453,19 @@ def render_report_markdown(report: BenchmarkV2Report) -> str:
 
     if report.structure is not None:
         s = report.structure
+        s_total = (
+            s.evaluated_sample_count
+            + s.missing_sample_count
+            + s.empty_sample_count
+            + s.invalid_sample_count
+        )
         lines.extend(
             [
                 "## Dimension B — Document Structure",
+                (
+                    f"- **Status**: `{s.status}` | **Coverage**: `{s.evaluated_sample_count}/{s_total}` "
+                    f"(missing={s.missing_sample_count}, empty={s.empty_sample_count}, invalid={s.invalid_sample_count})"
+                ),
                 (
                     f"- Overall Structure Accuracy: `{s.overall_structure_accuracy}` "
                     f"(categories: `{', '.join(s.evaluated_categories) or 'none'}`)"
@@ -397,6 +485,7 @@ def render_report_markdown(report: BenchmarkV2Report) -> str:
         lines.extend(
             [
                 "## Dimension C — Proofing & Risk Control",
+                f"- **Status**: `{r.status}` | **Data Source**: `{r.data_source}`",
                 f"- Auto-Accept Accuracy: `{r.auto_accept_accuracy}` | High-Risk Error Recall: `{r.high_risk_error_recall}`",
                 (
                     f"- FAR (of Auto-Accepted): `{r.false_acceptance_rate_of_auto_accepted}` | "
@@ -448,6 +537,20 @@ def render_report_markdown(report: BenchmarkV2Report) -> str:
                     f"- Resource Release Status: `{e.resource_release_status}` (leftover_workers={e.leftover_worker_processes}) | "
                     f"VRAM Release Status: `{e.vram_release_status}`"
                 ),
+                *(
+                    [
+                        (
+                            f"- Pre/Post Release Evidence: `same_device_verified={e.process_audit.get('same_device_verified')}` | "
+                            f"`same_probe_method_verified={e.process_audit.get('same_probe_method_verified')}` | "
+                            f"RAM delta `{e.process_audit.get('ram_delta_gb')} GB` | "
+                            f"Total VRAM delta `{e.process_audit.get('total_vram_delta_mib')} MiB` "
+                            f"(ScribeForge after=`{e.process_audit.get('scribeforge_vram_after_mib')} MiB`, "
+                            f"other processes after=`{e.process_audit.get('other_processes_vram_after_mib')} MiB`)"
+                        )
+                    ]
+                    if "same_device_verified" in e.process_audit
+                    else []
+                ),
                 "",
             ]
         )
@@ -484,6 +587,8 @@ def render_comparison_markdown(comp: BenchmarkV2Comparison) -> str:
     lines: list[str] = [
         "# ScribeForge Benchmark 2.0 Commit Comparison",
         "",
+        f"- **Comparison Status**: `{comp.comparison_status}`",
+        f"- **Baseline Established**: `{comp.baseline_established}`",
         f"- **Baseline Commit**: `{comp.baseline_commit}`",
         f"- **Current Commit**: `{comp.current_commit}`",
         f"- **Comparable**: `{comp.comparable}`",

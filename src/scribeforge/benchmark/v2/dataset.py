@@ -26,6 +26,7 @@ Canonical Dataset Fingerprint Policy:
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import re
 from dataclasses import asdict, dataclass, field
@@ -68,6 +69,9 @@ VALID_DOCUMENT_TYPES = frozenset(
 )
 
 
+VALID_PAGE_COUNT_POLICIES = frozenset({"auto", "exact", "min_pages"})
+
+
 class DatasetValidationError(ValueError):
     """Raised when a Benchmark 2.0 dataset manifest or sample fails validation."""
 
@@ -89,6 +93,7 @@ class DatasetV2Sample:
     version: str = "1.0.0"
     notes: str = ""
     quality_targets: dict[str, float] = field(default_factory=dict)
+    page_count_policy: str = "auto"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -124,14 +129,27 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _parse_page_range_count(page_range: str) -> int | None:
+def _parse_page_range(page_range: str) -> tuple[int, int] | None:
+    """Parse 1-based inclusive source page range ('N-M' or single page 'N')."""
+
+    single = re.fullmatch(r"\s*(\d+)\s*", page_range)
+    if single:
+        p = int(single.group(1))
+        return (p, p) if p >= 1 else None
     match = re.fullmatch(r"\s*(\d+)\s*-\s*(\d+)\s*", page_range)
     if not match:
         return None
     start, end = int(match.group(1)), int(match.group(2))
     if start < 1 or end < start:
         return None
-    return end - start + 1
+    return start, end
+
+
+def _parse_page_range_count(page_range: str) -> int | None:
+    parsed = _parse_page_range(page_range)
+    if parsed is None:
+        return None
+    return parsed[1] - parsed[0] + 1
 
 
 def _compact_text(text: str) -> str:
@@ -217,6 +235,261 @@ def load_dataset_manifest(manifest_path: Path) -> DatasetV2Manifest:
     )
 
 
+def _search_all_boxes(
+    tp: Any,
+    query: str,
+) -> list[tuple[int, float, float, float, float]]:
+    """Search a pypdfium2 textpage for all occurrences of ``query`` returning (char_idx, x0, y0, x1, y1)."""
+
+    probe = query.strip()
+    if not probe:
+        return []
+    hits: list[tuple[int, float, float, float, float]] = []
+    searcher = tp.search(probe)
+    while True:
+        hit = searcher.get_next()
+        if hit is None:
+            break
+        char_idx, char_cnt = hit
+        rects = [tp.get_rect(i) for i in range(tp.count_rects(char_idx, char_cnt))]
+        if not rects:
+            continue
+        x0 = min(float(r[0]) for r in rects)
+        y0 = min(float(r[1]) for r in rects)
+        x1 = max(float(r[2]) for r in rects)
+        y1 = max(float(r[3]) for r in rects)
+        hits.append((int(char_idx), x0, y0, x1, y1))
+    return hits
+
+
+def _locate_text_probe(
+    tp: Any,
+    text: str,
+) -> tuple[int, float, float, float, float] | None:
+    """Locate a text item on a pypdfium2 textpage, falling back to a clean prefix for wrapped lines."""
+
+    cleaned = re.sub(r"\s+", " ", text).strip()
+    if not cleaned:
+        return None
+    for candidate in (cleaned, cleaned[:24], cleaned[:12], cleaned[:8]):
+        cand = candidate.strip()
+        if len(cand) < 2:
+            continue
+        hits = _search_all_boxes(tp, cand)
+        if hits:
+            return hits[0]
+    return None
+
+
+def _validate_table_geometry(
+    sample_id: str,
+    tp: Any,
+    table_rows: list[list[str]],
+) -> list[str]:
+    """Verify real 2D table row/column geometry using PDF character bounding boxes.
+
+    Rejects:
+    - missing cells
+    - cells within a row not aligned horizontally or out of left-to-right order
+    - rows out of top-to-bottom order
+    - plain continuous paragraphs masquerading as tables (columns not aligned/separated)
+    """
+
+    problems: list[str] = []
+    valid_rows = [row for row in table_rows if len(row) >= 2]
+    if len(valid_rows) < 2:
+        return problems
+
+    col_count = len(valid_rows[0])
+    if any(len(r) != col_count for r in valid_rows):
+        problems.append(f"{sample_id}: table_rows have inconsistent column counts")
+        return problems
+
+    # Gather all candidate bounding boxes per cell
+    cell_candidates: list[list[list[tuple[int, float, float, float, float]]]] = []
+    for r_idx, row in enumerate(valid_rows):
+        row_cands: list[list[tuple[int, float, float, float, float]]] = []
+        for c_idx, cell in enumerate(row):
+            hits = _search_all_boxes(tp, cell)
+            if not hits:
+                problems.append(
+                    f"{sample_id}: table cell [{r_idx},{c_idx}] {cell!r} not found in PDF text layer"
+                )
+            row_cands.append(hits)
+        cell_candidates.append(row_cands)
+    if problems:
+        return problems
+
+    # Resolve each row by selecting a hit per cell on the same horizontal band
+    resolved_rows: list[list[tuple[int, float, float, float, float]]] = []
+    used_row_ys: list[float] = []
+    for r_idx, row_cands in enumerate(cell_candidates):
+        # Anchor using any cell with the fewest hits (ideally 1) to pick the row y-band
+        best_assignment: list[tuple[int, float, float, float, float]] | None = None
+        best_spread = float("inf")
+        for anchor_hit in row_cands[0]:
+            anchor_y = (anchor_hit[2] + anchor_hit[4]) / 2.0
+            chosen = [anchor_hit]
+            ok = True
+            for c_idx in range(1, col_count):
+                nearest = min(
+                    row_cands[c_idx],
+                    key=lambda h: abs(((h[2] + h[4]) / 2.0) - anchor_y),
+                )
+                chosen.append(nearest)
+            ys = [(h[2] + h[4]) / 2.0 for h in chosen]
+            spread = max(ys) - min(ys)
+            # Prefer unused y-bands if multiple identical rows exist
+            if ok and spread < best_spread:
+                best_spread = spread
+                best_assignment = chosen
+
+        assert best_assignment is not None
+        ys = [(h[2] + h[4]) / 2.0 for h in best_assignment]
+        row_y = sum(ys) / len(ys)
+        if max(ys) - min(ys) > 12.0:
+            problems.append(
+                f"{sample_id}: table row {r_idx} cells are not horizontally aligned "
+                f"(y spread={max(ys) - min(ys):.1f}pt > 12.0pt; plain prose cannot masquerade as table)"
+            )
+            continue
+        # Verify strictly left-to-right cell ordering within the row
+        for c_idx in range(col_count - 1):
+            if best_assignment[c_idx][1] >= best_assignment[c_idx + 1][1]:
+                problems.append(
+                    f"{sample_id}: table row {r_idx} columns {c_idx} and {c_idx + 1} "
+                    f"out of left-to-right order (x0={best_assignment[c_idx][1]:.1f}pt >= "
+                    f"{best_assignment[c_idx + 1][1]:.1f}pt)"
+                )
+        resolved_rows.append(best_assignment)
+        used_row_ys.append(row_y)
+
+    if len(resolved_rows) < len(valid_rows):
+        return problems
+
+    # Verify rows progress strictly top-to-bottom (PDF y decreases downward)
+    for r_idx in range(len(used_row_ys) - 1):
+        if used_row_ys[r_idx] <= used_row_ys[r_idx + 1] + 4.0:
+            problems.append(
+                f"{sample_id}: table rows {r_idx} and {r_idx + 1} out of top-to-bottom order "
+                f"(y={used_row_ys[r_idx]:.1f}pt <= {used_row_ys[r_idx + 1]:.1f}pt)"
+            )
+
+    # Verify cross-row column alignment and horizontal column separation
+    col_x0_ranges: list[tuple[float, float]] = []
+    for c_idx in range(col_count):
+        xs = [resolved_rows[r][c_idx][1] for r in range(len(resolved_rows))]
+        if max(xs) - min(xs) > 24.0:
+            problems.append(
+                f"{sample_id}: table column {c_idx} is not vertically aligned across rows "
+                f"(x0 spread={max(xs) - min(xs):.1f}pt > 24.0pt)"
+            )
+        col_x0_ranges.append((min(xs), max(xs)))
+
+    for c_idx in range(col_count - 1):
+        if col_x0_ranges[c_idx][1] + 10.0 >= col_x0_ranges[c_idx + 1][0]:
+            problems.append(
+                f"{sample_id}: table columns {c_idx} and {c_idx + 1} lack horizontal separation "
+                f"(max x0={col_x0_ranges[c_idx][1]:.1f}pt vs min x0={col_x0_ranges[c_idx + 1][0]:.1f}pt)"
+            )
+
+    return problems
+
+
+def _validate_multicolumn_reading_order(
+    sample_id: str,
+    tp0: Any,
+    page_width: float,
+    gt_st: dict[str, Any],
+    direction: str,
+) -> list[str]:
+    """Verify physical left/right columns, within-column top-to-bottom order, and reading order."""
+
+    problems: list[str] = []
+    cols = gt_st.get("multicolumn_columns")
+    if isinstance(cols, dict):
+        for side, expected_side in (("left", "left"), ("right", "right")):
+            for snippet in cols.get(side, ()):
+                located = _locate_text_probe(tp0, str(snippet))
+                if located is None:
+                    problems.append(
+                        f"{sample_id}: multicolumn {side} snippet not found "
+                        f"in PDF text layer: {snippet!r}"
+                    )
+                    continue
+                _cidx, x0, _y0, x1, _y1 = located
+                avg_x = (x0 + x1) / 2.0
+                if expected_side == "left" and avg_x > page_width * 0.52:
+                    problems.append(
+                        f"{sample_id}: left-column snippet {snippet!r} "
+                        f"rendered at x={avg_x:.1f}pt (> 52% of {page_width:.1f}pt)"
+                    )
+                if expected_side == "right" and avg_x < page_width * 0.48:
+                    problems.append(
+                        f"{sample_id}: right-column snippet {snippet!r} "
+                        f"rendered at x={avg_x:.1f}pt (< 48% of {page_width:.1f}pt)"
+                    )
+
+    order_items = [str(item) for item in gt_st.get("multicolumn_order", ()) if str(item).strip()]
+    if not order_items:
+        return problems
+
+    located_items: list[tuple[int, str, int, float, float, float]] = []
+    for idx, item in enumerate(order_items):
+        loc = _locate_text_probe(tp0, item)
+        if loc is None:
+            problems.append(
+                f"{sample_id}: multicolumn_order item missing from PDF text layer: {item[:48]!r}"
+            )
+            continue
+        char_idx, x0, _y0, x1, y1 = loc
+        x_center = (x0 + x1) / 2.0
+        y_top = y1
+        # Classify as full-width/header (spans midline), left column, or right column
+        if x0 < page_width * 0.42 and x1 > page_width * 0.58:
+            col_tag = "full"
+        elif x_center <= page_width * 0.50:
+            col_tag = "left"
+        else:
+            col_tag = "right"
+        located_items.append((idx, col_tag, char_idx, x_center, y_top, x0))
+
+    if len(located_items) < 2:
+        return problems
+
+    # 1. Verify left-then-right column ordering (for horizontal-lr)
+    if direction.strip().lower() != "vertical-rl":
+        seen_right = False
+        for idx, col_tag, _cidx, _xc, _yt, _x0 in located_items:
+            if col_tag == "right":
+                seen_right = True
+            elif col_tag == "left" and seen_right:
+                problems.append(
+                    f"{sample_id}: multicolumn_order places left-column item [{idx}] after "
+                    "right-column item (violates left-then-right reading order)"
+                )
+
+    # 2. Verify top-to-bottom vertical order within each column (PDF y decreases downward)
+    for col_name in ("left", "right"):
+        col_entries = [e for e in located_items if e[1] == col_name]
+        for prev, curr in itertools.pairwise(col_entries):
+            if curr[4] > prev[4] + 2.0:
+                problems.append(
+                    f"{sample_id}: multicolumn {col_name}-column items [{prev[0]}] and [{curr[0]}] "
+                    f"violate top-to-bottom visual order (y_top {prev[4]:.1f}pt -> {curr[4]:.1f}pt)"
+                )
+
+    # 3. Verify PDF text-layer extraction order matches GT multicolumn_order
+    for prev, curr in itertools.pairwise(located_items):
+        if curr[2] < prev[2]:
+            problems.append(
+                f"{sample_id}: PDF text-layer reading order disagrees with GT multicolumn_order "
+                f"at items [{prev[0]}] -> [{curr[0]}] (char_idx {prev[2]} -> {curr[2]})"
+            )
+
+    return problems
+
+
 def validate_sample_fixture_authenticity(
     sample: DatasetV2Sample,
     root: Path,
@@ -224,14 +497,16 @@ def validate_sample_fixture_authenticity(
     """Verify real visible PDF/image fixture properties match declared Ground Truth.
 
     Checks:
-    - Page count matches ``page_range`` and page dimensions are valid.
+    - Page count matches ``page_range`` under explicit ``page_count_policy``
+      (``exact`` for author-deterministic PDFs; ``min_pages`` for source-book slices).
     - For ``author-deterministic`` PDFs:
       - Visible extracted text matches Ground Truth text (no blank/hidden-metadata PDFs).
       - Declared headings, footnotes, tables, and figures exist in visible page text.
+      - Declared tables satisfy 2D row/column bounding-box geometry (rejects plain prose).
       - Declared ``cross_page_paragraphs`` only appear on multi-page PDFs (>= 2 pages)
         and span across pages when ``cross_page_segments`` are provided.
-      - Declared ``multicolumn_columns`` physically separate left-column bounding boxes
-        from right-column bounding boxes, and ``multicolumn_order`` follows reading order.
+      - Declared ``multicolumn_columns`` & ``multicolumn_order`` satisfy physical left/right
+        bounding boxes, within-column top-to-bottom order, and PDF text-layer reading order.
     """
 
     problems: list[str] = []
@@ -239,8 +514,8 @@ def validate_sample_fixture_authenticity(
     if not src.is_file():
         return [f"{sample.sample_id}: missing source file for fixture validation"]
 
-    expected_pages = _parse_page_range_count(sample.page_range)
-    if expected_pages is None:
+    parsed_range = _parse_page_range(sample.page_range)
+    if parsed_range is None:
         problems.append(f"{sample.sample_id}: invalid page_range {sample.page_range!r}")
 
     suffix = src.suffix.lower()
@@ -260,11 +535,31 @@ def validate_sample_fixture_authenticity(
     doc = pdfium.PdfDocument(str(src))
     try:
         actual_pages = len(doc)
-        if expected_pages is not None and actual_pages < expected_pages:
-            problems.append(
-                f"{sample.sample_id}: PDF has {actual_pages} page(s) but page_range "
-                f"{sample.page_range!r} requires at least {expected_pages}"
+        if parsed_range is not None:
+            start_page, end_page = parsed_range
+            effective_policy = (
+                ("exact" if sample.ground_truth_origin == "author-deterministic" else "min_pages")
+                if sample.page_count_policy == "auto"
+                else sample.page_count_policy
             )
+            if effective_policy == "exact":
+                expected_exact = end_page if start_page == 1 else (end_page - start_page + 1)
+                if start_page != 1:
+                    problems.append(
+                        f"{sample.sample_id}: author-deterministic PDF with exact page policy "
+                        f"must start at page 1, got page_range={sample.page_range!r}"
+                    )
+                elif actual_pages != expected_exact:
+                    problems.append(
+                        f"{sample.sample_id}: PDF has {actual_pages} page(s) but page_range "
+                        f"{sample.page_range!r} (policy=exact) requires exactly {expected_exact} page(s)"
+                    )
+            else:
+                if actual_pages < end_page:
+                    problems.append(
+                        f"{sample.sample_id}: PDF has {actual_pages} page(s) but page_range "
+                        f"{sample.page_range!r} (policy=min_pages) requires at least {end_page} page(s)"
+                    )
 
         page_texts: list[str] = []
         page_widths: list[float] = []
@@ -300,7 +595,8 @@ def validate_sample_fixture_authenticity(
             _compact_text(str(p)) for p in gt_st_data.get("cross_page_paragraphs", ())
         }
 
-        # Verify Ground Truth text lines exist in visible PDF text
+        # Verify Ground Truth text lines exist in visible PDF text & collect pipe-delimited table rows
+        pipe_table_rows: list[list[str]] = []
         if sample.ground_truth_text_path:
             gt_txt_path = (root / sample.ground_truth_text_path).resolve()
             if gt_txt_path.is_file():
@@ -313,6 +609,10 @@ def validate_sample_fixture_authenticity(
                     if _compact_text(line) in cross_page_compact:
                         # Verified below per-page via cross_page_segments
                         continue
+                    if "|" in line:
+                        cells = [p.strip() for p in line.split("|") if p.strip()]
+                        if len(cells) >= 2:
+                            pipe_table_rows.append(cells)
                     # Allow pipe-delimited table rows in GT text to match cell tokens
                     parts = [p.strip() for p in line.split("|") if p.strip()]
                     for part in parts:
@@ -333,12 +633,37 @@ def validate_sample_fixture_authenticity(
                             f"{sample.sample_id}: declared {key} item not found in PDF: "
                             f"{str(item)[:48]!r}"
                         )
+            gt_pipe_table_rows: list[list[str]] = []
             for tbl_item in gt_st.get("tables", ()):
-                for token in str(tbl_item).split():
+                tbl_str = str(tbl_item)
+                if "|" in tbl_str:
+                    cells = [c.strip() for c in tbl_str.split("|") if c.strip()]
+                    if len(cells) >= 2:
+                        gt_pipe_table_rows.append(cells)
+                for token in tbl_str.replace("|", " ").split():
                     if _compact_text(token) not in combined_compact:
                         problems.append(
                             f"{sample.sample_id}: declared table token not found in PDF: {token!r}"
                         )
+
+            # Verify real 2D table row/column geometry when tables are declared
+            declared_table_rows = gt_st.get("table_rows")
+            rows_to_check: list[list[str]] = []
+            if isinstance(declared_table_rows, list) and declared_table_rows:
+                rows_to_check = [
+                    [str(c).strip() for c in r]
+                    for r in declared_table_rows
+                    if isinstance(r, list) and r
+                ]
+            elif gt_pipe_table_rows:
+                rows_to_check = gt_pipe_table_rows
+            elif gt_st.get("tables") and pipe_table_rows:
+                rows_to_check = pipe_table_rows
+
+            if rows_to_check and actual_pages >= 1:
+                tp0 = doc[0].get_textpage()
+                problems.extend(_validate_table_geometry(sample.sample_id, tp0, rows_to_check))
+
             cross_paras = gt_st.get("cross_page_paragraphs", ())
             if cross_paras:
                 if actual_pages < 2:
@@ -358,47 +683,20 @@ def validate_sample_fixture_authenticity(
                                 f"{sample.sample_id}: cross_page_segments[1] missing on page 2"
                             )
 
-            # Verify physical two-column bounding boxes when multicolumn_columns is declared
-            cols = gt_st.get("multicolumn_columns")
-            if isinstance(cols, dict) and actual_pages >= 1:
-                p0 = doc[0]
-                w0 = page_widths[0]
-                tp0 = p0.get_textpage()
-                for side, expected_side in (("left", "left"), ("right", "right")):
-                    for snippet in cols.get(side, ()):
-                        searcher = tp0.search(str(snippet))
-                        hit = searcher.get_next()
-                        if hit is None:
-                            problems.append(
-                                f"{sample.sample_id}: multicolumn {side} snippet not found "
-                                f"in PDF text layer: {snippet!r}"
-                            )
-                            continue
-                        char_idx, char_cnt = hit
-                        rects = [
-                            tp0.get_rect(i) for i in range(tp0.count_rects(char_idx, char_cnt))
-                        ]
-                        if not rects:
-                            continue
-                        avg_x = sum((r[0] + r[2]) / 2.0 for r in rects) / len(rects)
-                        if expected_side == "left" and avg_x > w0 * 0.52:
-                            problems.append(
-                                f"{sample.sample_id}: left-column snippet {snippet!r} "
-                                f"rendered at x={avg_x:.1f}pt (> 52% of {w0:.1f}pt)"
-                            )
-                        if expected_side == "right" and avg_x < w0 * 0.48:
-                            problems.append(
-                                f"{sample.sample_id}: right-column snippet {snippet!r} "
-                                f"rendered at x={avg_x:.1f}pt (< 48% of {w0:.1f}pt)"
-                            )
-
-            # Verify multicolumn_order items all exist in PDF
-            for item in gt_st.get("multicolumn_order", ()):
-                if _compact_text(str(item)) not in combined_compact:
-                    problems.append(
-                        f"{sample.sample_id}: multicolumn_order item missing from PDF: "
-                        f"{str(item)[:48]!r}"
+            # Verify physical two-column layout AND reading order via bounding boxes
+            if actual_pages >= 1 and (
+                isinstance(gt_st.get("multicolumn_columns"), dict) or gt_st.get("multicolumn_order")
+            ):
+                tp0 = doc[0].get_textpage()
+                problems.extend(
+                    _validate_multicolumn_reading_order(
+                        sample.sample_id,
+                        tp0,
+                        page_widths[0],
+                        gt_st,
+                        sample.direction,
                     )
+                )
     finally:
         doc.close()
 
