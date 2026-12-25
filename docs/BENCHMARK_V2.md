@@ -33,7 +33,27 @@ All three tiers emit `schema_version = 3` JSON reports (`BenchmarkV2Report`, wit
 - **Comparability Lock & Repeated-Run Gate**: `benchmark-v2-compare` requires matching `level`, `evaluation_mode`, `dataset_sha256`, `model_hashes`, `engine_versions`, `workers`, `engine_profile`, and full `hardware.fingerprint()` (OS + CPU + RAM + GPU + driver + runtime packages). Any performance improvement claim requires `effective_runs >= 3` on both runs and low inter-run dispersion; single-run comparisons are routed to `insufficient_evidence`.
 - **Separate Verdict Buckets**: Comparisons report `quality_regressions`, `performance_improvements`, `resource_changes`, `quality_cost_tradeoffs`, and `insufficient_evidence` separately.
 
-## 4. CLI Usage
+## 4. Comparison Scope & Non-Claims (Level 1 vs. Level 2 vs. Level 3)
+
+Benchmark 2.0 explicitly separates what each tier can and **cannot** prove:
+
+| Tier | What Comparison Proves | What Comparison CANNOT Prove |
+| :--- | :--- | :--- |
+| **Level 1 (`level1_ci`)** | Deterministic dataset & PDF fixture authenticity, EPUBCheck 5.4.0 positive/negative controls, stability & recovery scenarios, and evaluator contract regressions. | **Cannot prove real OCR model accuracy has not regressed.** `ocr_accuracy` and `structure` remain `not_measured` (`is_real_model_accuracy = false`, `real_ocr_accuracy_measured = false`). |
+| **Level 2 (`level2_hardware`)** | Real latency (`cold_start`, `warm_page_p50/p95/p99`) and RAM/VRAM/GPU telemetry regressions under identical hardware, driver, workers, and engine profile (`>= 3` repeated runs for perf claims). | Does not measure real OCR text or structure accuracy (`ocr_accuracy = not_measured`). |
+| **Level 3 (`level3_quality`, `real_predictions`)** | Real OCR engine text and structure accuracy (`CER`, `WER`, `worst_sample_cer`, heading/footnote/table/multicolumn F1) against human-verified Ground Truth. | Non-real modes (`oracle_self_check` and `simulated_predictions`) are **strictly forbidden** from serving as a real OCR model accuracy baseline. |
+
+## 5. Main Branch Baseline Initialization & Fail-Closed PR Enforcement
+
+- **Fail-Closed PR Gate**: In `.github/workflows/ci.yml`, `pull_request` runs **never** pass `--allow-missing-baseline` and never mask comparison failures with `continue-on-error`. If no verified `benchmark-v2-main-baseline` artifact exists on `main`, `benchmark-v2-compare` emits `comparison_status = "baseline_not_established"`, uploads `benchmark-v2-comparison.json` / `benchmark-v2-comparison.md` for inspection, and **exits with code `5` (CI FAIL)**.
+- **Strict Artifact Provenance Verification**: Before comparing, PR CI scans recent successful `CI` runs on branch `main` (continuing to older successful runs if the latest run lacked the artifact) and validates the downloaded file via `verify_baseline_artifact_manifest` (`--require-manifest --expected-branch main --expected-commit <main_head_sha> --expected-level level1_ci`). Raw reports, wrong branches, mismatched commit SHAs, or wrong benchmark levels are rejected with a non-zero exit code.
+- **Formal Main Baseline Initialization Procedure**:
+  1. Merge Benchmark 2.0 to `main` (which triggers `CI` on `push` to `refs/heads/main`), **or** manually trigger `Actions -> CI -> Run workflow` (`workflow_dispatch`) on branch `main`.
+  2. The `Benchmark 2.0 Level 1 CI Gate` job runs `benchmark-v2-run --level level1_ci --baseline-establishment`, exports `benchmark-v2-baseline-manifest.json`, verifies its `branch == "main"`, `git_commit_sha == GITHUB_SHA`, `dataset_fingerprint`, `benchmark_schema_version`, and `evaluator_version`, and uploads `benchmark-v2-main-baseline` (90-day retention).
+  3. Subsequent PRs automatically fetch the newest verified `main` baseline and run fail-closed regression comparisons.
+- **CI Job Conclusion Policy**: Only a GitHub Actions job conclusion of `success` counts as passing (`is_ci_job_passing`). A `cancelled` job (for example, macOS arm64 hosted runner capacity exhaustion) is **never** treated as `passed`.
+
+## 6. CLI Usage
 
 ```bash
 # Validate Benchmark 2.0 core dataset (including pypdfium2 fixture authenticity)

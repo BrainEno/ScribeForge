@@ -8,8 +8,10 @@ from scribeforge.benchmark.v2.compare import (
     check_comparability,
     compare_reports,
     compare_with_baseline_path,
+    is_ci_job_passing,
     render_comparison_markdown,
     render_report_markdown,
+    verify_baseline_artifact_manifest,
 )
 from scribeforge.benchmark.v2.dataset import (
     DATASET_SCHEMA_VERSION,
@@ -162,6 +164,7 @@ __all__ = [
     "evaluate_resource_release",
     "init_sample_scaffold",
     "inspect_live_scribeforge_processes",
+    "is_ci_job_passing",
     "load_baseline_manifest",
     "load_dataset_manifest",
     "load_history_jsonl",
@@ -182,4 +185,5 @@ __all__ = [
     "sha256_file",
     "validate_dataset_files",
     "validate_sample_fixture_authenticity",
+    "verify_baseline_artifact_manifest",
 ]

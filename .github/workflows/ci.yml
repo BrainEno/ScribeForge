@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   core:
@@ -163,7 +164,7 @@ jobs:
       - name: Run Benchmark 2.0 Level 1 CI suite & export versioned baseline manifest
         run: |
           EXTRA_FLAGS=""
-          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
+          if { [ "${{ github.event_name }}" = "push" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; } && [ "${{ github.ref }}" = "refs/heads/main" ]; then
             EXTRA_FLAGS="--baseline-establishment"
           fi
           python -m scribeforge benchmark-v2-run \
@@ -176,8 +177,32 @@ jobs:
             --out-baseline-manifest benchmark-v2-baseline-manifest.json \
             --baseline-branch "${{ github.ref_name }}"
 
+      - name: Verify main branch Benchmark 2.0 baseline manifest provenance
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        run: |
+          python - << 'EOF'
+          import os
+          from pathlib import Path
+          from scribeforge.benchmark.v2 import verify_baseline_artifact_manifest
+
+          manifest = verify_baseline_artifact_manifest(
+              Path("benchmark-v2-baseline-manifest.json"),
+              expected_branch="main",
+              expected_commit_sha=os.environ["GITHUB_SHA"],
+              expected_level="level1_ci",
+          )
+          assert manifest.report.baseline_establishment is True
+          assert manifest.report.is_real_model_accuracy is False
+          assert manifest.report.dimension_statuses["ocr_accuracy"] == "not_measured"
+          print(
+              f"Verified main baseline manifest: commit={manifest.git_commit_sha} "
+              f"dataset={manifest.dataset_id}({manifest.dataset_fingerprint[:12]}) "
+              f"schema={manifest.benchmark_schema_version} evaluator={manifest.evaluator_version}"
+          )
+          EOF
+
       - name: Upload main branch Benchmark 2.0 baseline artifact
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with:
           name: benchmark-v2-main-baseline
@@ -185,60 +210,90 @@ jobs:
           retention-days: 90
           if-no-files-found: error
 
-      - name: Fetch latest main baseline & run PR regression comparison
+      - name: Fetch latest main baseline & run PR regression comparison (fail-closed)
         if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p main-baseline
-          BASELINE_FILE="main-baseline/benchmark-v2-baseline-manifest.json"
-          RUN_IDS=$(gh run list \
+          BASELINE_DIR="main-baseline"
+          BASELINE_FILE="$BASELINE_DIR/benchmark-v2-baseline-manifest.json"
+          BASELINE_RUN_ID=""
+          BASELINE_COMMIT_SHA=""
+
+          RUN_LINES=$(gh run list \
             --repo "${{ github.repository }}" \
             --branch main \
             --workflow CI \
             --status success \
-            --limit 10 \
-            --json databaseId \
-            --jq '.[].databaseId' 2>/dev/null || true)
-          for rid in $RUN_IDS; do
+            --limit 20 \
+            --json databaseId,headSha \
+            --jq '.[] | "\(.databaseId) \(.headSha)"' 2>/dev/null || true)
+
+          while IFS=' ' read -r rid head_sha; do
+            [ -z "$rid" ] && continue
+            rm -rf "$BASELINE_DIR"
+            mkdir -p "$BASELINE_DIR"
             if gh run download "$rid" \
               --repo "${{ github.repository }}" \
               --name benchmark-v2-main-baseline \
-              --dir main-baseline 2>/dev/null; then
+              --dir "$BASELINE_DIR" 2>/dev/null; then
               if [ -f "$BASELINE_FILE" ]; then
-                echo "Downloaded main Benchmark 2.0 baseline from run $rid"
+                BASELINE_RUN_ID="$rid"
+                BASELINE_COMMIT_SHA="$head_sha"
+                echo "Downloaded main Benchmark 2.0 baseline from CI run $rid (commit $head_sha)"
                 break
               fi
             fi
-          done
+          done <<< "$RUN_LINES"
 
-          if [ -f "$BASELINE_FILE" ]; then
+          if [ -f "$BASELINE_FILE" ] && [ -n "$BASELINE_COMMIT_SHA" ]; then
+            echo "Verifying downloaded main baseline manifest (run=$BASELINE_RUN_ID, sha=$BASELINE_COMMIT_SHA) and running fail-closed comparison."
+            set +e
             python -m scribeforge benchmark-v2-compare \
               "$BASELINE_FILE" \
               benchmark-v2-ci.json \
+              --require-manifest \
+              --expected-branch main \
+              --expected-commit "$BASELINE_COMMIT_SHA" \
+              --expected-level level1_ci \
               --json \
               --out benchmark-v2-comparison.json \
               --fail-on-regression \
               --fail-on-incomparable
+            JSON_RC=$?
             python -m scribeforge benchmark-v2-compare \
               "$BASELINE_FILE" \
               benchmark-v2-ci.json \
+              --require-manifest \
+              --expected-branch main \
+              --expected-commit "$BASELINE_COMMIT_SHA" \
+              --expected-level level1_ci \
               --out benchmark-v2-comparison.md \
               --fail-on-regression \
               --fail-on-incomparable
+            MD_RC=$?
+            set -e
+            if [ "$JSON_RC" -ne 0 ]; then exit "$JSON_RC"; fi
+            if [ "$MD_RC" -ne 0 ]; then exit "$MD_RC"; fi
           else
-            echo "No main Benchmark 2.0 baseline artifact exists yet; recording baseline_not_established explicitly."
+            echo "::error::No verified main branch 'benchmark-v2-main-baseline' artifact exists yet. Initialize the main baseline (push or workflow_dispatch on main) before PR regression gates can pass."
+            rm -rf "$BASELINE_DIR"
+            set +e
             python -m scribeforge benchmark-v2-compare \
               "$BASELINE_FILE" \
               benchmark-v2-ci.json \
               --json \
-              --out benchmark-v2-comparison.json \
-              --allow-missing-baseline
+              --out benchmark-v2-comparison.json
+            JSON_RC=$?
             python -m scribeforge benchmark-v2-compare \
               "$BASELINE_FILE" \
               benchmark-v2-ci.json \
-              --out benchmark-v2-comparison.md \
-              --allow-missing-baseline
+              --out benchmark-v2-comparison.md
+            MD_RC=$?
+            set -e
+            if [ "$JSON_RC" -ne 0 ]; then exit "$JSON_RC"; fi
+            if [ "$MD_RC" -ne 0 ]; then exit "$MD_RC"; fi
+            exit 5
           fi
 
       - name: Upload Benchmark 2.0 CI report artifacts

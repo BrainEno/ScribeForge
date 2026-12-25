@@ -19,7 +19,9 @@ from typing import Any, Literal
 
 from scribeforge.benchmark.v2.models import (
     ALL_DIMENSION_KEYS,
+    BenchmarkBaselineManifest,
     BenchmarkV2Report,
+    load_baseline_manifest,
     load_report_or_baseline_json,
 )
 
@@ -103,9 +105,136 @@ class BenchmarkV2Comparison:
     resource_changes: tuple[MetricComparisonEntry, ...] = ()
     comparison_status: ComparisonStatus = "passed"
     baseline_established: bool = True
+    baseline_level: str = "unknown"
+    current_level: str = "unknown"
+    real_ocr_accuracy_measured: bool = False
+    comparison_scope_notice: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def is_ci_job_passing(conclusion: str | None) -> bool:
+    """Return True strictly when a GitHub Actions job conclusion is ``success``.
+
+    Explicitly treats ``cancelled``, ``skipped``, ``failure``, ``timed_out``,
+    ``neutral``, and missing conclusions as non-passing so runner-capacity
+    cancellations (e.g. macOS arm64) are never reported as passed.
+    """
+
+    return (conclusion or "").strip().lower() == "success"
+
+
+def _build_comparison_scope_notice(
+    baseline: BenchmarkV2Report | None,
+    current: BenchmarkV2Report,
+) -> tuple[bool, str]:
+    """Return ``(real_ocr_accuracy_measured, scope_notice)`` for a comparison."""
+
+    if current.level == "level1_ci":
+        return (
+            False,
+            (
+                "Level 1 CI comparison verifies deterministic dataset/fixture authenticity, "
+                "EPUBCheck, stability, and evaluator contracts only; real OCR model accuracy "
+                "is NOT measured (ocr_accuracy=not_measured). Use Level 3 (real_predictions) "
+                "to verify real OCR model accuracy."
+            ),
+        )
+    if current.level == "level2_hardware":
+        return (
+            False,
+            (
+                "Level 2 hardware comparison verifies latency and resource telemetry under "
+                "comparable hardware/driver/workers only; real OCR model accuracy is NOT measured."
+            ),
+        )
+    if (
+        current.level == "level3_quality"
+        and current.evaluation_mode == "real_predictions"
+        and current.is_real_model_accuracy
+        and (
+            baseline is None
+            or (baseline.evaluation_mode == "real_predictions" and baseline.is_real_model_accuracy)
+        )
+    ):
+        return (
+            True,
+            (
+                "Level 3 real quality comparison evaluates real OCR model predictions against "
+                "human-verified Ground Truth text and structure."
+            ),
+        )
+    return (
+        False,
+        (
+            f"Non-real evaluation mode ({current.evaluation_mode}); cannot be used to prove "
+            "real OCR model accuracy has not regressed."
+        ),
+    )
+
+
+def verify_baseline_artifact_manifest(
+    path: Path,
+    *,
+    expected_branch: str | None = None,
+    expected_commit_sha: str | None = None,
+    expected_level: str | None = None,
+) -> BenchmarkBaselineManifest:
+    """Strictly validate a downloaded CI baseline artifact manifest.
+
+    Rejects raw reports, non-manifest JSON, internal metadata/report provenance
+    contradictions, branch mismatches, commit SHA mismatches, level mismatches,
+    and non-real modes claiming real OCR model accuracy.
+    """
+
+    manifest = load_baseline_manifest(path)
+    report = manifest.report
+
+    if manifest.dataset_fingerprint != report.provenance.dataset_sha256:
+        raise ValueError(
+            "baseline manifest dataset_fingerprint disagrees with embedded report provenance"
+        )
+    if manifest.evaluator_version != report.provenance.evaluator_version:
+        raise ValueError(
+            "baseline manifest evaluator_version disagrees with embedded report provenance"
+        )
+    if manifest.git_commit_sha != report.provenance.git_commit_sha:
+        raise ValueError(
+            f"baseline manifest git_commit_sha ({manifest.git_commit_sha}) disagrees with "
+            f"embedded report provenance ({report.provenance.git_commit_sha})"
+        )
+    if manifest.evaluation_mode != report.evaluation_mode:
+        raise ValueError(
+            f"baseline manifest evaluation_mode ({manifest.evaluation_mode}) disagrees with "
+            f"embedded report ({report.evaluation_mode})"
+        )
+    if manifest.evaluation_mode in {"oracle_self_check", "simulated_predictions"} and (
+        manifest.is_real_model_accuracy or report.is_real_model_accuracy
+    ):
+        raise ValueError(
+            f"baseline manifest in {manifest.evaluation_mode} mode cannot claim "
+            "is_real_model_accuracy=True"
+        )
+    if expected_branch is not None and manifest.branch != expected_branch:
+        raise ValueError(
+            f"baseline manifest branch mismatch: expected {expected_branch!r}, "
+            f"got {manifest.branch!r}"
+        )
+    if expected_commit_sha is not None and (
+        manifest.git_commit_sha != expected_commit_sha
+        or report.provenance.git_commit_sha != expected_commit_sha
+    ):
+        raise ValueError(
+            f"baseline manifest commit SHA mismatch: expected {expected_commit_sha!r}, "
+            f"got manifest={manifest.git_commit_sha!r} "
+            f"report={report.provenance.git_commit_sha!r}"
+        )
+    if expected_level is not None and report.level != expected_level:
+        raise ValueError(
+            f"baseline manifest level mismatch: expected {expected_level!r}, got {report.level!r}"
+        )
+    return manifest
 
 
 def check_comparability(
@@ -130,11 +259,14 @@ def check_comparability(
         reasons.append(
             f"evaluation_mode mismatch: {baseline.evaluation_mode} vs {current.evaluation_mode}"
         )
-    if baseline.evaluation_mode == "oracle_self_check" and (
-        current.is_real_model_accuracy or baseline.level == "level3_quality"
+    if baseline.evaluation_mode in {"oracle_self_check", "simulated_predictions"} and (
+        current.is_real_model_accuracy
+        or current.evaluation_mode == "real_predictions"
+        or baseline.level == "level3_quality"
     ):
         reasons.append(
-            "oracle_self_check baseline cannot be used as a real OCR model accuracy baseline"
+            f"{baseline.evaluation_mode} baseline cannot be used as a real OCR model "
+            "accuracy baseline"
         )
     if baseline.provenance.dataset_sha256 != current.provenance.dataset_sha256:
         reasons.append(
@@ -348,6 +480,8 @@ def compare_reports(
     else:
         comparison_status = "passed"
 
+    real_ocr_measured, scope_notice = _build_comparison_scope_notice(baseline, current)
+
     return BenchmarkV2Comparison(
         baseline_commit=baseline.provenance.git_commit_sha,
         current_commit=current.provenance.git_commit_sha,
@@ -363,15 +497,25 @@ def compare_reports(
         resource_changes=resource_changes,
         comparison_status=comparison_status,
         baseline_established=True,
+        baseline_level=baseline.level,
+        current_level=current.level,
+        real_ocr_accuracy_measured=real_ocr_measured,
+        comparison_scope_notice=scope_notice,
     )
 
 
 def compare_with_baseline_path(
     baseline_path: Path | None,
     current: BenchmarkV2Report,
+    *,
+    require_manifest: bool = False,
+    expected_branch: str | None = None,
+    expected_commit_sha: str | None = None,
+    expected_level: str | None = None,
 ) -> BenchmarkV2Comparison:
     """Compare ``current`` against a baseline report or manifest path; never pass if missing."""
 
+    real_ocr_measured, scope_notice = _build_comparison_scope_notice(None, current)
     if baseline_path is None or not baseline_path.exists():
         return BenchmarkV2Comparison(
             baseline_commit="none",
@@ -387,8 +531,26 @@ def compare_with_baseline_path(
             quality_cost_tradeoffs=(),
             comparison_status="baseline_not_established",
             baseline_established=False,
+            baseline_level="none",
+            current_level=current.level,
+            real_ocr_accuracy_measured=real_ocr_measured,
+            comparison_scope_notice=scope_notice,
         )
-    baseline = load_report_or_baseline_json(baseline_path)
+    if (
+        require_manifest
+        or expected_branch is not None
+        or expected_commit_sha is not None
+        or expected_level is not None
+    ):
+        manifest = verify_baseline_artifact_manifest(
+            baseline_path,
+            expected_branch=expected_branch,
+            expected_commit_sha=expected_commit_sha,
+            expected_level=expected_level,
+        )
+        baseline = manifest.report
+    else:
+        baseline = load_report_or_baseline_json(baseline_path)
     return compare_reports(baseline, current)
 
 
@@ -404,6 +566,7 @@ def render_report_markdown(report: BenchmarkV2Report) -> str:
         f"- **Report Status**: `{report.report_status}`",
         f"- **Schema Version**: `{report.schema_version}` | **Evaluator Version**: `{p.evaluator_version}`",
         f"- **Evaluation Mode**: `{report.evaluation_mode}` (`is_real_model_accuracy={report.is_real_model_accuracy}`)",
+        f"- **Scope Notice**: `{_build_comparison_scope_notice(None, report)[1]}`",
         f"- **Baseline Establishment**: `{report.baseline_establishment}`",
         f"- **Run ID**: `{p.run_id}`",
         f"- **Timestamp (UTC)**: `{p.timestamp_utc}`",
@@ -589,6 +752,13 @@ def render_comparison_markdown(comp: BenchmarkV2Comparison) -> str:
         "",
         f"- **Comparison Status**: `{comp.comparison_status}`",
         f"- **Baseline Established**: `{comp.baseline_established}`",
+        f"- **Baseline Level / Current Level**: `{comp.baseline_level}` -> `{comp.current_level}`",
+        f"- **Real OCR Accuracy Measured**: `{comp.real_ocr_accuracy_measured}`",
+        *(
+            [f"- **Comparison Scope**: {comp.comparison_scope_notice}"]
+            if comp.comparison_scope_notice
+            else []
+        ),
         f"- **Baseline Commit**: `{comp.baseline_commit}`",
         f"- **Current Commit**: `{comp.current_commit}`",
         f"- **Comparable**: `{comp.comparable}`",

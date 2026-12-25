@@ -124,9 +124,18 @@ def _cmd_benchmark_v2_compare(args: argparse.Namespace) -> int:
         return EXIT_FATAL
 
     try:
-        comp = compare_with_baseline_path(args.baseline, current)
+        comp = compare_with_baseline_path(
+            args.baseline,
+            current,
+            require_manifest=args.require_manifest,
+            expected_branch=args.expected_branch,
+            expected_commit_sha=args.expected_commit,
+            expected_level=args.expected_level,
+        )
     except (OSError, ValueError, TypeError) as exc:
-        print(f"error: cannot load baseline benchmark v2 report: {exc}", file=sys.stderr)
+        print(
+            f"error: cannot load or verify baseline benchmark v2 artifact: {exc}", file=sys.stderr
+        )
         return EXIT_FATAL
 
     rendered = (
@@ -282,9 +291,33 @@ def register_benchmark_v2_parsers(
     cmp_p.add_argument("--fail-on-regression", action="store_true")
     cmp_p.add_argument("--fail-on-incomparable", action="store_true")
     cmp_p.add_argument(
+        "--require-manifest",
+        action="store_true",
+        help="Require baseline to be a valid BenchmarkBaselineManifest JSON (reject raw reports).",
+    )
+    cmp_p.add_argument(
+        "--expected-branch",
+        default=None,
+        help="Require baseline manifest branch to match (e.g. main).",
+    )
+    cmp_p.add_argument(
+        "--expected-commit",
+        default=None,
+        help="Require baseline manifest and embedded report git_commit_sha to match.",
+    )
+    cmp_p.add_argument(
+        "--expected-level",
+        choices=("level1_ci", "level2_hardware", "level3_quality"),
+        default=None,
+        help="Require baseline manifest report level to match.",
+    )
+    cmp_p.add_argument(
         "--allow-missing-baseline",
         action="store_true",
-        help="Emit baseline_not_established and exit 0 instead of failing closed when baseline is missing.",
+        help=(
+            "Manual/local opt-in only: emit baseline_not_established and exit 0 instead of "
+            "failing closed when baseline is missing (forbidden in PR CI gates)."
+        ),
     )
     cmp_p.set_defaults(func=_cmd_benchmark_v2_compare)
 

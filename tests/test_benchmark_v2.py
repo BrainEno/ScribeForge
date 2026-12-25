@@ -38,6 +38,7 @@ from scribeforge.benchmark.v2 import (
     evaluate_resource_release,
     init_sample_scaffold,
     inspect_live_scribeforge_processes,
+    is_ci_job_passing,
     load_baseline_manifest,
     load_dataset_manifest,
     load_history_jsonl,
@@ -55,6 +56,7 @@ from scribeforge.benchmark.v2 import (
     save_report_json,
     validate_dataset_files,
     validate_sample_fixture_authenticity,
+    verify_baseline_artifact_manifest,
 )
 from scribeforge.cli import main as cli_main
 from scribeforge.domain.content import VerifiedBook, VerifiedPage
@@ -1621,3 +1623,275 @@ def test_pre_post_resource_release_evidence_chain(tmp_path: Path) -> None:
     assert l2_single.performance is not None
     assert l2_single.performance.resource_release_status == "not_measured"
     assert l2_single.performance.vram_release_status == "not_measured"
+
+
+# ---------------------------------------------------------------------------
+# Round 4: CI Baseline Enforcement, Artifact Provenance & Scope Honesty
+# ---------------------------------------------------------------------------
+
+
+def test_round4_missing_main_baseline_fails_closed_and_ci_forbids_bypass(tmp_path: Path) -> None:
+    report = run_level1_ci(
+        dataset_manifest=CORE_DATASET,
+        repo_root=REPO_ROOT,
+        baseline_establishment=False,
+    )
+    curr_path = tmp_path / "pr-l1.json"
+    save_report_json(report, curr_path)
+    missing_path = tmp_path / "does-not-exist-manifest.json"
+    out_json = tmp_path / "comparison.json"
+
+    # 1. Missing baseline MUST fail closed (exit 5) and record baseline_not_established
+    rc = cli_main(
+        [
+            "benchmark-v2-compare",
+            str(missing_path),
+            str(curr_path),
+            "--json",
+            "--out",
+            str(out_json),
+        ]
+    )
+    assert rc == 5
+    payload = json.loads(out_json.read_text(encoding="utf-8"))
+    assert payload["comparison_status"] == "baseline_not_established"
+    assert payload["baseline_established"] is False
+    assert payload["comparable"] is False
+    assert payload["real_ocr_accuracy_measured"] is False
+
+    # 2. CI workflow MUST NOT pass --allow-missing-baseline or use continue-on-error
+    ci_yml = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "--allow-missing-baseline" not in ci_yml
+    assert "--require-manifest" in ci_yml
+    assert "--expected-branch main" in ci_yml
+    assert "--expected-commit" in ci_yml
+    assert "workflow_dispatch:" in ci_yml
+    assert "continue-on-error: true" not in ci_yml
+
+
+def test_round4_valid_main_baseline_manifest_passes_provenance_and_comparison(
+    tmp_path: Path,
+) -> None:
+    base_report = run_level1_ci(
+        dataset_manifest=CORE_DATASET,
+        repo_root=REPO_ROOT,
+        baseline_establishment=True,
+    )
+    main_sha = "1111111111111111111111111111111111111111"
+    base_with_sha = replace(
+        base_report,
+        provenance=replace(base_report.provenance, git_commit_sha=main_sha),
+    )
+    manifest = build_baseline_manifest(base_with_sha, branch="main")
+    manifest_path = tmp_path / "benchmark-v2-baseline-manifest.json"
+    save_baseline_manifest(manifest, manifest_path)
+
+    pr_report = replace(
+        base_report,
+        baseline_establishment=False,
+        provenance=replace(
+            base_report.provenance,
+            git_commit_sha="2222222222222222222222222222222222222222",
+        ),
+    )
+    curr_path = tmp_path / "pr-l1.json"
+    save_report_json(pr_report, curr_path)
+
+    verified = verify_baseline_artifact_manifest(
+        manifest_path,
+        expected_branch="main",
+        expected_commit_sha=main_sha,
+        expected_level="level1_ci",
+    )
+    assert verified.git_commit_sha == main_sha
+    assert verified.branch == "main"
+
+    out_json = tmp_path / "comp.json"
+    rc = cli_main(
+        [
+            "benchmark-v2-compare",
+            str(manifest_path),
+            str(curr_path),
+            "--require-manifest",
+            "--expected-branch",
+            "main",
+            "--expected-commit",
+            main_sha,
+            "--expected-level",
+            "level1_ci",
+            "--fail-on-regression",
+            "--fail-on-incomparable",
+            "--json",
+            "--out",
+            str(out_json),
+        ]
+    )
+    assert rc == 0
+    payload = json.loads(out_json.read_text(encoding="utf-8"))
+    assert payload["comparison_status"] == "passed"
+    assert payload["baseline_established"] is True
+    assert payload["real_ocr_accuracy_measured"] is False
+
+
+def test_round4_wrong_artifact_and_commit_sha_mismatch_are_rejected(tmp_path: Path) -> None:
+    base_report = run_level1_ci(
+        dataset_manifest=CORE_DATASET,
+        repo_root=REPO_ROOT,
+        baseline_establishment=True,
+    )
+    expected_sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    actual_sha = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    base_with_sha = replace(
+        base_report,
+        provenance=replace(base_report.provenance, git_commit_sha=actual_sha),
+    )
+    curr_path = tmp_path / "curr.json"
+    save_report_json(base_with_sha, curr_path)
+
+    # 1. Wrong artifact: raw BenchmarkV2Report (not a BenchmarkBaselineManifest) -> rejected
+    raw_report_path = tmp_path / "raw-report.json"
+    save_report_json(base_with_sha, raw_report_path)
+    with pytest.raises(ValueError, match="manifest_version"):
+        verify_baseline_artifact_manifest(raw_report_path, expected_branch="main")
+    assert (
+        cli_main(
+            [
+                "benchmark-v2-compare",
+                str(raw_report_path),
+                str(curr_path),
+                "--require-manifest",
+            ]
+        )
+        != 0
+    )
+
+    # 2. Wrong artifact: arbitrary JSON object -> rejected
+    garbage_path = tmp_path / "garbage.json"
+    garbage_path.write_text(json.dumps({"hello": "world"}), encoding="utf-8")
+    assert (
+        cli_main(
+            [
+                "benchmark-v2-compare",
+                str(garbage_path),
+                str(curr_path),
+                "--require-manifest",
+            ]
+        )
+        != 0
+    )
+
+    # 3. Wrong branch (PR branch manifest masquerading as main baseline) -> rejected
+    pr_branch_manifest = build_baseline_manifest(base_with_sha, branch="feat/some-pr")
+    pr_manifest_path = tmp_path / "pr-branch-manifest.json"
+    save_baseline_manifest(pr_branch_manifest, pr_manifest_path)
+    with pytest.raises(ValueError, match="branch mismatch"):
+        verify_baseline_artifact_manifest(pr_manifest_path, expected_branch="main")
+    assert (
+        cli_main(
+            [
+                "benchmark-v2-compare",
+                str(pr_manifest_path),
+                str(curr_path),
+                "--require-manifest",
+                "--expected-branch",
+                "main",
+            ]
+        )
+        != 0
+    )
+
+    # 4. Wrong level -> rejected
+    main_manifest = build_baseline_manifest(base_with_sha, branch="main")
+    main_manifest_path = tmp_path / "main-manifest.json"
+    save_baseline_manifest(main_manifest, main_manifest_path)
+    with pytest.raises(ValueError, match="level mismatch"):
+        verify_baseline_artifact_manifest(
+            main_manifest_path,
+            expected_branch="main",
+            expected_level="level3_quality",
+        )
+
+    # 5. Commit SHA mismatch vs expected main run SHA -> rejected (CLI != 0)
+    with pytest.raises(ValueError, match="commit SHA mismatch"):
+        verify_baseline_artifact_manifest(
+            main_manifest_path,
+            expected_branch="main",
+            expected_commit_sha=expected_sha,
+        )
+    assert (
+        cli_main(
+            [
+                "benchmark-v2-compare",
+                str(main_manifest_path),
+                str(curr_path),
+                "--require-manifest",
+                "--expected-branch",
+                "main",
+                "--expected-commit",
+                expected_sha,
+            ]
+        )
+        != 0
+    )
+
+    # 6. Tampered manifest where outer git_commit_sha != embedded report provenance SHA -> rejected
+    tampered = json.loads(main_manifest_path.read_text(encoding="utf-8"))
+    tampered["git_commit_sha"] = expected_sha
+    tampered_path = tmp_path / "tampered-manifest.json"
+    tampered_path.write_text(json.dumps(tampered, indent=2), encoding="utf-8")
+    with pytest.raises(ValueError, match="disagrees with embedded report"):
+        verify_baseline_artifact_manifest(
+            tampered_path,
+            expected_branch="main",
+            expected_commit_sha=expected_sha,
+        )
+
+
+def test_round4_level1_cannot_claim_real_ocr_quality_and_simulated_blocked() -> None:
+    l1 = run_level1_ci(
+        dataset_manifest=CORE_DATASET,
+        repo_root=REPO_ROOT,
+        baseline_establishment=True,
+    )
+    assert l1.is_real_model_accuracy is False
+    assert l1.dimension_statuses["ocr_accuracy"] == "not_measured"
+    assert l1.dimension_statuses["structure"] == "not_measured"
+
+    comp = compare_reports(l1, l1)
+    assert comp.real_ocr_accuracy_measured is False
+    assert "not measured" in comp.comparison_scope_notice.lower()
+    comp_md = render_comparison_markdown(comp)
+    assert "**Real OCR Accuracy Measured**: `False`" in comp_md
+    report_md = render_report_markdown(l1)
+    assert "real OCR model accuracy is NOT measured" in report_md
+
+    # simulated_predictions baseline cannot be compared against real_predictions
+    sim_base = replace(
+        l1,
+        level="level3_quality",
+        evaluation_mode="simulated_predictions",
+        is_real_model_accuracy=False,
+    )
+    real_curr = replace(
+        l1,
+        level="level3_quality",
+        evaluation_mode="real_predictions",
+        is_real_model_accuracy=True,
+    )
+    comp_sim = compare_reports(sim_base, real_curr)
+    assert comp_sim.comparable is False
+    assert comp_sim.real_ocr_accuracy_measured is False
+    assert any("simulated_predictions" in r for r in comp_sim.incomparability_reasons)
+
+
+def test_round4_ci_conclusion_cancelled_is_never_passed() -> None:
+    assert is_ci_job_passing("success") is True
+    assert is_ci_job_passing("SUCCESS") is True
+    assert is_ci_job_passing("cancelled") is False
+    assert is_ci_job_passing("canceled") is False
+    assert is_ci_job_passing("failure") is False
+    assert is_ci_job_passing("timed_out") is False
+    assert is_ci_job_passing("skipped") is False
+    assert is_ci_job_passing("neutral") is False
+    assert is_ci_job_passing("") is False
+    assert is_ci_job_passing(None) is False
