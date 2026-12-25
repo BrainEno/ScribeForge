@@ -1,22 +1,22 @@
 {
   "schema_version": 2,
   "dataset_id": "scribeforge-bench-v2-core",
-  "version": "1.0.0",
-  "description": "ScribeForge Benchmark 2.0 core multi-type dataset combining author-deterministic structural fixtures and in-place references to existing human-transcribed corpora.",
+  "version": "2.0.0",
+  "description": "ScribeForge Benchmark 2.0 core multi-type dataset combining verified author-deterministic PDF fixtures (true multi-page, tables, footnotes, vector figures, two-column layout) and in-place references to existing human-transcribed corpora.",
   "samples": [
     {
       "sample_id": "zh-modern-footnotes-001",
       "source_path": "samples/zh-modern-footnotes-001/source.pdf",
-      "source_sha256": "56134011fb803b35a89dbb71e2e8224c99303753f83c1d5c6ce027706adc9cc3",
-      "page_range": "1-1",
+      "source_sha256": "57b7f7a861542d80802e22992bc5a9a56e64785a39d532e3a2fbef6881d88b67",
+      "page_range": "1-2",
       "document_type": "academic-footnotes",
       "language": "zh",
       "direction": "horizontal-lr",
       "ground_truth_origin": "author-deterministic",
       "ground_truth_text_path": "samples/zh-modern-footnotes-001/ground_truth.txt",
       "ground_truth_structure_path": "samples/zh-modern-footnotes-001/ground_truth_structure.json",
-      "version": "1.0.0",
-      "notes": "Author-verified modern Chinese sample covering chapter heading, footnotes, and CJK punctuation.",
+      "version": "2.0.0",
+      "notes": "Two-page author-deterministic Chinese PDF fixture containing real headings, CJK punctuation, footnotes, vector figure caption, and genuine cross-page paragraph.",
       "quality_targets": {
         "max_cer": 0.02,
         "min_structure_accuracy": 0.9
@@ -25,7 +25,7 @@
     {
       "sample_id": "en-academic-table-001",
       "source_path": "samples/en-academic-table-001/source.pdf",
-      "source_sha256": "05e03d84113b89b0742aa6799bb0de4c219c35cc6be5ea0b8a8d44c07af4630a",
+      "source_sha256": "a30264f3828f3393683101c901028566e1ef98f53a3a934dc812806fdc156c57",
       "page_range": "1-1",
       "document_type": "tabular-mixed",
       "language": "en",
@@ -33,8 +33,8 @@
       "ground_truth_origin": "author-deterministic",
       "ground_truth_text_path": "samples/en-academic-table-001/ground_truth.txt",
       "ground_truth_structure_path": "samples/en-academic-table-001/ground_truth_structure.json",
-      "version": "1.0.0",
-      "notes": "Author-verified English academic sample covering headings, tables, and figure captions.",
+      "version": "2.0.0",
+      "notes": "Author-deterministic English academic PDF fixture containing real H1/H2 headings, rendered table with grid borders, and vector figure caption.",
       "quality_targets": {
         "max_cer": 0.02,
         "min_structure_accuracy": 0.9
@@ -43,7 +43,7 @@
     {
       "sample_id": "zh-en-multicolumn-001",
       "source_path": "samples/zh-en-multicolumn-001/source.pdf",
-      "source_sha256": "cf97b60650b003842b06f6580626a14627cbd9a7f61e466ba126659942ad62d5",
+      "source_sha256": "4b30ca167faf7728ed93948db2dc1e58c89d0b8dcecf79201ad8fd9b9d401340",
       "page_range": "1-1",
       "document_type": "multicolumn",
       "language": "zh",
@@ -51,8 +51,8 @@
       "ground_truth_origin": "author-deterministic",
       "ground_truth_text_path": "samples/zh-en-multicolumn-001/ground_truth.txt",
       "ground_truth_structure_path": "samples/zh-en-multicolumn-001/ground_truth_structure.json",
-      "version": "1.0.0",
-      "notes": "Author-verified two-column reading order and cross-page continuation sample.",
+      "version": "2.0.0",
+      "notes": "Author-deterministic bilingual two-column PDF fixture with physically separated left and right columns and strict left-then-right reading order.",
       "quality_targets": {
         "max_cer": 0.02,
         "min_structure_accuracy": 0.9

@@ -78,3 +78,101 @@ jobs:
         env:
           PYTHONIOENCODING: utf-8
         run: python .github/scripts/report_pytest_failure.py python-314-tests.xml
+
+  benchmark-v2-ci:
+    name: Benchmark 2.0 Level 1 CI Gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: python -m pip install --upgrade pip
+      - run: pip install -e ".[dev]"
+
+      - name: Set up Java for official EPUBCheck 5.4.0
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Download and verify official EPUBCheck 5.4.0
+        run: |
+          curl --fail --show-error --location --retry 3 \
+            https://github.com/w3c/epubcheck/releases/download/v5.4.0/epubcheck-5.4.0.zip \
+            -o epubcheck-5.4.0.zip
+          echo '33350c61038e71dfb3d45a76aed04bf5481e6d5500cb780f6e98db8bbd15a28c  epubcheck-5.4.0.zip' | sha256sum --check
+          unzip -q epubcheck-5.4.0.zip
+
+      - name: Validate Benchmark 2.0 dataset & PDF fixture authenticity
+        run: python -m scribeforge benchmark-v2-dataset --validate benchmark/v2/dataset.json
+
+      - name: Run Benchmark 2.0 unit & regression tests
+        run: python -m pytest tests/test_benchmark_v2.py -v --no-cov
+
+      - name: Run official EPUBCheck positive and negative controls (gate + Benchmark 2.0 evaluator)
+        run: |
+          python .github/scripts/epubcheck_gate.py epubcheck-5.4.0/epubcheck.jar
+          python - << 'EOF'
+          from datetime import datetime, timezone
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          import zipfile
+          from scribeforge.adapters.epub import write_epub
+          from scribeforge.benchmark.v2.evaluators import evaluate_epub_quality
+          from scribeforge.domain.content import VerifiedBook, VerifiedPage
+          from scribeforge.domain.paragraphs import LineRole
+
+          jar = Path("epubcheck-5.4.0/epubcheck.jar")
+          with TemporaryDirectory() as tmp:
+              t = Path(tmp)
+              valid_epub = t / "valid.epub"
+              book = VerifiedBook(
+                  title="EPUBCheck Positive Control",
+                  pages=(
+                      VerifiedPage(
+                          page_index=0,
+                          lines=("Chapter 1", "Verified body content."),
+                          line_roles=(LineRole.HEADING, LineRole.BODY),
+                      ),
+                  ),
+              )
+              write_epub(
+                  book,
+                  valid_epub,
+                  identifier="urn:uuid:bench-v2-ci-pos",
+                  language="en",
+                  modified=datetime(2026, 12, 25, tzinfo=timezone.utc),
+              )
+              pos = evaluate_epub_quality(valid_epub, epubcheck_jar=jar)
+              assert pos.epubcheck_status == "passed" and pos.epubcheck_errors == 0, pos
+
+              invalid_epub = t / "invalid.epub"
+              with zipfile.ZipFile(invalid_epub, "w") as zf:
+                  zf.writestr("mimetype", "application/epub+zip")
+                  zf.writestr("META-INF/container.xml", "<broken")
+              neg = evaluate_epub_quality(invalid_epub, epubcheck_jar=jar)
+              assert neg.epubcheck_status == "failed" and (neg.epubcheck_errors or 0) > 0, neg
+          print("EPUBCheck 5.4.0 positive & negative controls verified via Benchmark 2.0 evaluator.")
+          EOF
+
+      - name: Run Benchmark 2.0 Level 1 CI suite (baseline establishment)
+        run: >-
+          python -m scribeforge benchmark-v2-run
+          --level level1_ci
+          --dataset benchmark/v2/dataset.json
+          --epubcheck-jar epubcheck-5.4.0/epubcheck.jar
+          --baseline-establishment
+          --out-json benchmark-v2-ci.json
+          --out-md benchmark-v2-ci.md
+
+      - name: Upload Benchmark 2.0 CI report artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-v2-ci-report
+          path: |
+            benchmark-v2-ci.json
+            benchmark-v2-ci.md
+          if-no-files-found: error

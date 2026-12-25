@@ -35,6 +35,7 @@ def _cmd_benchmark_v2_run(args: argparse.Namespace) -> int:
             report = run_level1_ci(
                 dataset_manifest=args.dataset,
                 epubcheck_jar=args.epubcheck_jar,
+                baseline_establishment=args.baseline_establishment,
             )
         elif args.level == "level2_hardware":
             if args.telemetry_dir is None:
@@ -48,6 +49,7 @@ def _cmd_benchmark_v2_run(args: argparse.Namespace) -> int:
                 engine_profile=args.engine_profile,
                 epub_path=args.epub,
                 epubcheck_jar=args.epubcheck_jar,
+                probe_live_resources=args.probe_live_resources,
             )
         else:
             if args.dataset is None:
@@ -56,9 +58,11 @@ def _cmd_benchmark_v2_run(args: argparse.Namespace) -> int:
             report = run_level3_quality(
                 dataset_manifest=args.dataset,
                 predictions_dir=args.predictions_dir,
+                evaluation_mode=args.evaluation_mode,
                 epub_path=args.epub,
                 second_epub_path=args.second_epub,
                 epubcheck_jar=args.epubcheck_jar,
+                probe_live_resources=args.probe_live_resources,
             )
     except (FileNotFoundError, ValueError, DatasetValidationError) as exc:
         print(f"error: benchmark-v2-run failed: {exc}", file=sys.stderr)
@@ -186,6 +190,22 @@ def register_benchmark_v2_parsers(
     run_p.add_argument("--workers", type=int, default=1)
     run_p.add_argument("--engine-profile", default="dual-persistent")
     run_p.add_argument("--predictions-dir", type=Path, default=None)
+    run_p.add_argument(
+        "--evaluation-mode",
+        choices=("real_predictions", "oracle_self_check", "simulated_predictions"),
+        default="real_predictions",
+        help="Level 3 evaluation mode (defaults to real_predictions; refuses GT self-scoring).",
+    )
+    run_p.add_argument(
+        "--probe-live-resources",
+        action="store_true",
+        help="Run live OS process & GPU VRAM release probes (only valid right after a live run).",
+    )
+    run_p.add_argument(
+        "--baseline-establishment",
+        action="store_true",
+        help="Mark this run explicitly as initial baseline establishment rather than regression pass.",
+    )
     run_p.add_argument("--epub", type=Path, default=None)
     run_p.add_argument("--second-epub", type=Path, default=None)
     run_p.add_argument("--epubcheck-jar", type=Path, default=None)

@@ -11,6 +11,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import os
 import re
 import shutil
 import statistics
@@ -42,13 +43,14 @@ from scribeforge.benchmark.metrics import (
     punctuation_accuracy,
     reading_order_error_rate,
     scoring_text,
-    word_error_counts,
 )
 from scribeforge.benchmark.v2.models import (
     EpubQualityMetrics,
+    EvaluationMode,
     OCRAccuracyMetrics,
     PerformanceResourceMetrics,
     ProofingRiskMetrics,
+    ResourceReleaseStatus,
     StabilityRecoveryMetrics,
     StructureMetrics,
 )
@@ -80,6 +82,44 @@ class OCRSampleEvaluationInput:
     language: str = "zh"
     processed_ok: bool = True
     structure_accuracy: float | None = None
+    prediction_source: str = "unknown"
+    status: str = "evaluated"  # evaluated | missing | failed
+
+
+_CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]")
+_CJK_OR_LATIN_TOKEN_RE = re.compile(
+    r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]"
+    r"|[A-Za-z0-9]+(?:['-][A-Za-z0-9]+)*"
+)
+_LATIN_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:['-][A-Za-z0-9]+)*")
+
+
+def _tokenize_for_wer(text: str, language: str) -> list[str]:
+    """Language-aware WER tokenization (CJK character + Latin word tokens vs Latin words)."""
+
+    lang = (language or "und").strip().lower()
+    if lang.startswith(("zh", "ja", "ko")) or _CJK_RE.search(text):
+        return _CJK_OR_LATIN_TOKEN_RE.findall(text)
+    return [tok.lower() for tok in _LATIN_WORD_RE.findall(text)]
+
+
+def _levenshtein_seq(ref: Sequence[str], hyp: Sequence[str]) -> int:
+    """Exact Levenshtein edit distance over token sequences."""
+
+    m, n = len(ref), len(hyp)
+    if m == 0:
+        return n
+    if n == 0:
+        return m
+    prev = list(range(n + 1))
+    for i in range(1, m + 1):
+        curr = [i] + [0] * n
+        r_tok = ref[i - 1]
+        for j in range(1, n + 1):
+            cost = 0 if r_tok == hyp[j - 1] else 1
+            curr[j] = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+        prev = curr
+    return prev[n]
 
 
 def character_omission_rate(reference: str, hypothesis: str) -> float:
@@ -89,6 +129,8 @@ def character_omission_rate(reference: str, hypothesis: str) -> float:
     hyp = scoring_text(hypothesis)
     if not ref:
         return 0.0
+    if not hyp:
+        return 1.0
     matcher = SequenceMatcher(None, ref, hyp, autojunk=False)
     deleted = 0
     for tag, i1, i2, _j1, _j2 in matcher.get_opcodes():
@@ -134,9 +176,18 @@ def paragraph_completeness_score(reference: str, hypothesis: str) -> float:
 
 def evaluate_ocr_accuracy(
     samples: Sequence[OCRSampleEvaluationInput],
+    *,
+    prediction_mode: EvaluationMode = "real_predictions",
 ) -> OCRAccuracyMetrics:
-    """Evaluate Dimension A strictly separating processing success vs text/structure accuracy."""
+    """Evaluate Dimension A strictly separating processing success vs text/structure accuracy.
 
+    - Explicitly tracks missing/failed predictions without hiding them in aggregate means.
+    - Reports ``worst_sample_cer`` alongside mean CER so severe single-sample regressions
+      cannot be masked by multi-sample averages.
+    - Only sets ``is_real_model_accuracy=True`` when ``prediction_mode == 'real_predictions'``.
+    """
+
+    is_real = prediction_mode == "real_predictions"
     if not samples:
         return OCRAccuracyMetrics(
             processing_success_rate=0.0,
@@ -149,9 +200,16 @@ def evaluate_ocr_accuracy(
             paragraph_completeness=None,
             reading_order_accuracy=None,
             sample_count=0,
+            evaluated_sample_count=0,
+            missing_sample_count=0,
+            incomplete_predictions=False,
+            worst_sample_cer=None,
+            prediction_mode=prediction_mode,
+            is_real_model_accuracy=is_real,
         )
 
     succeeded = [s for s in samples if s.processed_ok and s.hypothesis_text is not None]
+    missing_count = sum(1 for s in samples if s.status == "missing" or s.hypothesis_text is None)
     processing_success_rate = len(succeeded) / len(samples)
 
     cers: list[float] = []
@@ -168,6 +226,8 @@ def evaluate_ocr_accuracy(
             per_sample.append(
                 {
                     "sample_id": item.sample_id,
+                    "status": "missing" if item.hypothesis_text is None else item.status,
+                    "prediction_source": item.prediction_source,
                     "processed_ok": False,
                     "cer": None,
                     "wer": None,
@@ -176,10 +236,23 @@ def evaluate_ocr_accuracy(
             continue
         ref = scoring_text(item.reference_text)
         hyp = scoring_text(item.hypothesis_text)
-        cer_edits, cer_units = character_error_counts(ref, hyp)
-        cer_val = error_rate_from_counts(cer_edits, cer_units)
-        wer_counts = word_error_counts(ref, hyp, language=item.language)
-        wer_val = None if wer_counts is None else error_rate_from_counts(*wer_counts)
+
+        if not ref and not hyp:
+            cer_val = 0.0
+            wer_val: float | None = 0.0
+        elif not ref and hyp:
+            cer_val = 1.0
+            wer_val = 1.0
+        else:
+            cer_edits, cer_units = character_error_counts(ref, hyp)
+            cer_val = error_rate_from_counts(cer_edits, cer_units)
+            ref_toks = _tokenize_for_wer(ref, item.language)
+            hyp_toks = _tokenize_for_wer(hyp, item.language)
+            if ref_toks:
+                wer_val = _levenshtein_seq(ref_toks, hyp_toks) / len(ref_toks)
+            else:
+                wer_val = 0.0 if not hyp_toks else 1.0
+
         omission = character_omission_rate(ref, hyp)
         punct_err = max(0.0, 1.0 - punctuation_accuracy(ref, hyp))
         para_comp = paragraph_completeness_score(ref, hyp)
@@ -201,7 +274,10 @@ def evaluate_ocr_accuracy(
         per_sample.append(
             {
                 "sample_id": item.sample_id,
+                "status": "evaluated",
+                "prediction_source": item.prediction_source,
                 "processed_ok": True,
+                "language": item.language,
                 "cer": round(cer_val, 6),
                 "wer": round(wer_val, 6) if wer_val is not None else None,
                 "char_omission_rate": round(omission, 6),
@@ -212,6 +288,7 @@ def evaluate_ocr_accuracy(
         )
 
     mean_cer = statistics.mean(cers) if cers else None
+    worst_cer = max(cers) if cers else None
     text_acc = max(0.0, 1.0 - mean_cer) if mean_cer is not None else None
     return OCRAccuracyMetrics(
         processing_success_rate=round(processing_success_rate, 6),
@@ -226,6 +303,12 @@ def evaluate_ocr_accuracy(
         paragraph_completeness=round(statistics.mean(para_scores), 6) if para_scores else None,
         reading_order_accuracy=round(statistics.mean(ro_accs), 6) if ro_accs else None,
         sample_count=len(samples),
+        evaluated_sample_count=len(succeeded),
+        missing_sample_count=missing_count,
+        incomplete_predictions=missing_count > 0 or len(succeeded) < len(samples),
+        worst_sample_cer=round(worst_cer, 6) if worst_cer is not None else None,
+        prediction_mode=prediction_mode,
+        is_real_model_accuracy=is_real,
         per_sample=tuple(per_sample),
     )
 
@@ -245,32 +328,38 @@ def _fuzzy_set_f1(
     *,
     threshold: float = 0.80,
 ) -> float | None:
-    """Compute F1 between reference and predicted structural text items."""
+    """Compute 1-to-1 globally sorted greedy F1 between reference and predicted structural items.
+
+    - Returns ``None`` when both reference and predicted are empty (never inflates empty categories).
+    - Returns ``0.0`` when reference is empty but predicted is non-empty (penalizes hallucinations).
+    - Sorts all candidate pairs by similarity descending so neither order bias nor duplicate
+      matching can inflate scores.
+    """
 
     ref_norm = [_normalize_label(item) for item in reference if _normalize_label(item)]
     pred_norm = [_normalize_label(item) for item in predicted if _normalize_label(item)]
     if not ref_norm and not pred_norm:
         return None
-    if not ref_norm:
-        return 0.0
-    if not pred_norm:
+    if not ref_norm or not pred_norm:
         return 0.0
 
+    candidates: list[tuple[float, int, int]] = []
+    for r_idx, ref_item in enumerate(ref_norm):
+        for p_idx, pred_item in enumerate(pred_norm):
+            sim = SequenceMatcher(None, ref_item, pred_item, autojunk=False).ratio()
+            if sim >= threshold:
+                candidates.append((sim, r_idx, p_idx))
+    candidates.sort(key=lambda item: item[0], reverse=True)
+
+    used_ref: set[int] = set()
     used_pred: set[int] = set()
     tp = 0
-    for ref_item in ref_norm:
-        best_idx = -1
-        best_sim = 0.0
-        for idx, pred_item in enumerate(pred_norm):
-            if idx in used_pred:
-                continue
-            sim = SequenceMatcher(None, ref_item, pred_item, autojunk=False).ratio()
-            if sim > best_sim:
-                best_sim = sim
-                best_idx = idx
-        if best_idx >= 0 and best_sim >= threshold:
-            used_pred.add(best_idx)
-            tp += 1
+    for _sim, r_idx, p_idx in candidates:
+        if r_idx in used_ref or p_idx in used_pred:
+            continue
+        used_ref.add(r_idx)
+        used_pred.add(p_idx)
+        tp += 1
 
     precision = tp / len(pred_norm)
     recall = tp / len(ref_norm)
@@ -431,7 +520,8 @@ def evaluate_proofing_risk(
     auto_correct = sum(1 for r in auto_records if _matches_gt(r))
     auto_wrong = len(auto_records) - auto_correct
     auto_acc = (auto_correct / len(auto_records)) if auto_records else None
-    far = (auto_wrong / total) if total > 0 else None
+    far_of_auto = (auto_wrong / len(auto_records)) if auto_records else None
+    far_of_all = (auto_wrong / total) if total > 0 else None
 
     actual_high_risk = [
         r
@@ -444,39 +534,49 @@ def evaluate_proofing_risk(
         )
         high_risk_recall: float | None = recalled / len(actual_high_risk)
     else:
-        high_risk_recall = 1.0
+        high_risk_recall = None
 
-    forbid_respected = sum(1 for r in forbid_records if r.decision_actor != "automatic")
-    forbid_rel = (forbid_respected / len(forbid_records)) if forbid_records else 1.0
+    if forbid_records:
+        forbid_respected = sum(1 for r in forbid_records if r.decision_actor != "automatic")
+        forbid_rel: float | None = forbid_respected / len(forbid_records)
+    else:
+        forbid_rel = None
 
     total_chars = sum(len(scoring_text(r.ground_truth_text)) for r in records)
     human_ratio = len(human_review_records) / total
     human_per_1k = (len(human_review_records) / total_chars * 1000.0) if total_chars > 0 else None
 
     warning: str | None = None
-    if forbid_rel < 1.0:
+    if forbid_rel is not None and forbid_rel < 1.0:
         warning = (
             "CRITICAL: forbid_machine_accept rule was violated by automatic acceptance "
             f"(reliability={forbid_rel:.3f})"
         )
-    elif far is not None and far > 0.02 and human_ratio < 0.05:
+    elif far_of_all is not None and far_of_all > 0.02 and human_ratio < 0.05:
         warning = (
             "RISK_GAMING_WARNING: low human_review_ratio paired with elevated "
-            f"false_acceptance_rate ({far:.3%}); check risk thresholds"
+            f"false_acceptance_rate_of_all_items ({far_of_all:.3%}); check risk thresholds"
         )
 
     return ProofingRiskMetrics(
         auto_accept_accuracy=round(auto_acc, 6) if auto_acc is not None else None,
         high_risk_error_recall=round(high_risk_recall, 6) if high_risk_recall is not None else None,
-        false_acceptance_rate=round(far, 6) if far is not None else None,
+        false_acceptance_rate=round(far_of_all, 6) if far_of_all is not None else None,
         human_review_ratio=round(human_ratio, 6),
         human_review_per_1k_chars=round(human_per_1k, 4) if human_per_1k is not None else None,
         proofing_seconds=round(proofing_seconds, 3) if proofing_seconds is not None else None,
-        forbid_machine_accept_reliability=round(forbid_rel, 6),
+        forbid_machine_accept_reliability=round(forbid_rel, 6) if forbid_rel is not None else None,
         total_pairs=total,
         auto_accepted_pairs=len(auto_records),
         human_review_pairs=len(human_review_records),
         forbid_machine_accept_pairs=len(forbid_records),
+        false_acceptance_rate_of_auto_accepted=(
+            round(far_of_auto, 6) if far_of_auto is not None else None
+        ),
+        false_acceptance_rate_of_all_items=(
+            round(far_of_all, 6) if far_of_all is not None else None
+        ),
+        wrong_auto_accepted_pairs=auto_wrong,
         risk_gaming_warning=warning,
     )
 
@@ -577,14 +677,27 @@ def _extract_epub_text_and_checks(
 
             # Extract body text (excluding nav.xhtml for content consistency)
             if not name.endswith("nav.xhtml"):
-                body_text = "".join(root.itertext())
+                body_elem = root.find(".//{http://www.w3.org/1999/xhtml}body")
+                if body_elem is None:
+                    body_elem = root.find(".//body")
+                target_elem = body_elem if body_elem is not None else root
+                body_text = "".join(target_elem.itertext())
                 texts.append(body_text)
             else:
                 for a_elem in root.iter():
                     if a_elem.tag.endswith("}a") or a_elem.tag == "a":
                         label = _normalize_label("".join(a_elem.itertext()))
-                        if label:
+                        href = a_elem.attrib.get("href", "")
+                        target_file, _, _frag = href.partition("#")
+                        resolved_target = (
+                            str((Path(name).parent / target_file).as_posix())
+                            if target_file
+                            else name
+                        )
+                        if label and resolved_target in names:
                             toc_titles.append(label)
+                        elif href and resolved_target not in names:
+                            xhtml_css_ok = False
 
         # Verify images and footnote links
         for name in xhtml_files:
@@ -676,6 +789,17 @@ def evaluate_epub_quality(
     def _r(v: float | None) -> float | None:
         return round(v, 6) if v is not None else None
 
+    content_quality_ok = (
+        audit_report.is_valid
+        and xhtml_css_ok
+        and bool(scoring_text(extracted_text))
+        and (ec_status != "failed")
+        and (img_rate is None or img_rate >= 1.0)
+        and (fn_rate is None or fn_rate >= 1.0)
+        and (text_consistency is None or text_consistency >= 0.85)
+        and (repeatable is None or repeatable is True)
+    )
+
     return EpubQualityMetrics(
         epubcheck_status=ec_status,
         epubcheck_errors=ec_errors,
@@ -689,13 +813,14 @@ def evaluate_epub_quality(
         xhtml_css_valid=xhtml_css_ok,
         text_consistency_score=_r(text_consistency),
         repeatable_export_identical=repeatable,
+        content_quality_ok=content_quality_ok,
         visual_render_status="not_configured",
         findings=findings,
     )
 
 
 # ---------------------------------------------------------------------------
-# Dimension E: Performance & Resource Telemetry
+# Dimension E: Performance & Resource Telemetry + Live Process/VRAM Probes
 # ---------------------------------------------------------------------------
 
 
@@ -711,16 +836,182 @@ def _percentile(sorted_values: Sequence[float], pct: float) -> float | None:
     return sorted_values[low] * (1.0 - frac) + sorted_values[high] * frac
 
 
+def _classify_process_cmdline(pid: int, cmdline: str) -> str | None:
+    """Classify a process command line into mineru_worker, paddle_worker, or scribeforge_main."""
+
+    low = cmdline.lower()
+    if "mineru_worker" in low or ("mineru" in low and "--serve" in low):
+        return "mineru_worker"
+    if "paddle_worker" in low or ("paddle" in low and "--serve" in low):
+        return "paddle_worker"
+    if "scribeforge" in low and "python" in low:
+        return "scribeforge_main"
+    return None
+
+
+def inspect_live_scribeforge_processes(
+    *,
+    exclude_pids: Sequence[int] = (),
+) -> dict[str, Any]:
+    """Perform real cross-platform OS process detection for ScribeForge and OCR workers.
+
+    Distinguishes:
+    - ``main_processes`` (ScribeForge main processes)
+    - ``mineru_worker_processes`` (MinerU persistent/CLI workers)
+    - ``paddle_worker_processes`` (PaddleOCR persistent/CLI workers)
+
+    Returns ``resource_release_status`` in ``{"verified", "failed", "not_measured"}``.
+    """
+
+    excluded = {int(p) for p in exclude_pids} | {os.getpid()}
+    main_procs: list[dict[str, Any]] = []
+    mineru_procs: list[dict[str, Any]] = []
+    paddle_procs: list[dict[str, Any]] = []
+
+    raw_rows: list[tuple[int, str]] = []
+    probe_method = "unavailable"
+    try:
+        if sys.platform == "win32":
+            probe_method = "windows_cim_win32_process"
+            completed = subprocess.run(
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-Command",
+                    (
+                        "Get-CimInstance Win32_Process "
+                        "| Where-Object { $_.CommandLine } "
+                        '| ForEach-Object { "$($_.ProcessId)`t$($_.CommandLine)" }'
+                    ),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+                check=True,
+            )
+            for line in completed.stdout.splitlines():
+                pid_str, sep, cmd = line.partition("\t")
+                if sep and pid_str.strip().isdigit():
+                    raw_rows.append((int(pid_str.strip()), cmd.strip()))
+        else:
+            probe_method = "posix_ps"
+            completed = subprocess.run(
+                ["ps", "-eo", "pid=,args="],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+                check=True,
+            )
+            for line in completed.stdout.splitlines():
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                parts = stripped.split(None, 1)
+                if len(parts) == 2 and parts[0].isdigit():
+                    raw_rows.append((int(parts[0]), parts[1]))
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "measurement_source": f"live_probe_error:{type(exc).__name__}",
+            "probe_method": probe_method,
+            "main_processes": [],
+            "mineru_worker_processes": [],
+            "paddle_worker_processes": [],
+            "leftover_worker_processes": None,
+            "resource_release_status": "not_measured",
+        }
+
+    for pid, cmd in raw_rows:
+        if pid in excluded:
+            continue
+        role = _classify_process_cmdline(pid, cmd)
+        if role == "mineru_worker":
+            mineru_procs.append({"pid": pid, "cmdline": cmd[:180]})
+        elif role == "paddle_worker":
+            paddle_procs.append({"pid": pid, "cmdline": cmd[:180]})
+        elif role == "scribeforge_main":
+            main_procs.append({"pid": pid, "cmdline": cmd[:180]})
+
+    leftover_workers = len(mineru_procs) + len(paddle_procs)
+    status: ResourceReleaseStatus = "verified" if leftover_workers == 0 else "failed"
+    return {
+        "measurement_source": "live_os_process_probe",
+        "probe_method": probe_method,
+        "main_processes": main_procs,
+        "mineru_worker_processes": mineru_procs,
+        "paddle_worker_processes": paddle_procs,
+        "leftover_worker_processes": leftover_workers,
+        "resource_release_status": status,
+    }
+
+
+def probe_gpu_vram_usage(
+    *,
+    baseline_vram_mib: int | None = None,
+    tolerance_mib: int = 512,
+) -> dict[str, Any]:
+    """Probe live NVIDIA GPU VRAM usage via nvidia-smi without fabricating zero usage."""
+
+    try:
+        completed = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=memory.used,memory.total",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=5,
+            check=True,
+        )
+        first = completed.stdout.strip().splitlines()[0]
+        parts = [p.strip() for p in first.split(",")]
+        used_mib = int(float(parts[0]))
+        total_mib = int(float(parts[1]))
+    except Exception:  # noqa: BLE001
+        return {
+            "measurement_source": "nvidia_smi_unavailable",
+            "used_mib": None,
+            "total_mib": None,
+            "vram_release_status": "not_measured",
+        }
+
+    if baseline_vram_mib is None:
+        vram_status: ResourceReleaseStatus = "not_measured"
+    elif used_mib <= baseline_vram_mib + tolerance_mib:
+        vram_status = "verified"
+    else:
+        vram_status = "failed"
+
+    return {
+        "measurement_source": "live_nvidia_smi_probe",
+        "used_mib": used_mib,
+        "total_mib": total_mib,
+        "baseline_vram_mib": baseline_vram_mib,
+        "vram_release_status": vram_status,
+    }
+
+
 def evaluate_performance_from_telemetry(
     *,
     events_path: Path,
     metrics_csv_path: Path | None = None,
     workers: int = 1,
     engine_profile: str = "dual",
-    leftover_worker_processes: int = 0,
-    resource_release_verified: bool = True,
+    leftover_worker_processes: int | None = None,
+    resource_release_status: ResourceReleaseStatus = "not_measured",
+    vram_release_status: ResourceReleaseStatus = "not_measured",
+    process_audit: dict[str, Any] | None = None,
 ) -> PerformanceResourceMetrics:
-    """Parse real ScribeForge ``V.events.jsonl`` and optional ``metrics.csv`` telemetry."""
+    """Parse real ScribeForge ``V.events.jsonl`` and optional ``metrics.csv`` telemetry.
+
+    Never fabricates ``leftover_worker_processes=0`` or ``resource_release_status='verified'``
+    when importing historical telemetry without real post-run probe evidence.
+    """
 
     if not events_path.is_file():
         raise FileNotFoundError(f"events telemetry file not found: {events_path}")
@@ -777,14 +1068,29 @@ def evaluate_performance_from_telemetry(
     p50 = _percentile(warm_sorted, 0.50)
     p95 = _percentile(warm_sorted, 0.95)
     p99 = _percentile(warm_sorted, 0.99)
+    p25 = _percentile(warm_sorted, 0.25)
+    p75 = _percentile(warm_sorted, 0.75)
+    stdev = statistics.stdev(warm_sorted) if len(warm_sorted) >= 2 else None
+    iqr = (p75 - p25) if (p75 is not None and p25 is not None) else None
+
+    audit_payload = dict(process_audit or {})
+    if not audit_payload:
+        audit_payload = {
+            "measurement_source": "historical_telemetry_no_live_probe",
+            "resource_release_status": resource_release_status,
+            "vram_release_status": vram_release_status,
+        }
 
     return PerformanceResourceMetrics(
         run_mode="single",
         repeat_count=1,
+        effective_runs=1,
         cold_start_seconds=round(cold_start, 4) if cold_start is not None else None,
         warm_page_p50_seconds=round(p50, 4) if p50 is not None else None,
         warm_page_p95_seconds=round(p95, 4) if p95 is not None else None,
         warm_page_p99_seconds=round(p99, 4) if p99 is not None else None,
+        warm_page_stdev_seconds=round(stdev, 4) if stdev is not None else None,
+        warm_page_iqr_seconds=round(iqr, 4) if iqr is not None else None,
         total_elapsed_seconds=round(total_elapsed, 3),
         stage_timings_seconds={k: round(v, 3) for k, v in sorted(stage_totals.items())},
         peak_ram_gb=peak_ram_gb,
@@ -792,7 +1098,10 @@ def evaluate_performance_from_telemetry(
         peak_cpu_pct=None,
         peak_gpu_util_pct=peak_gpu_util,
         leftover_worker_processes=leftover_worker_processes,
-        resource_release_verified=resource_release_verified and leftover_worker_processes == 0,
+        resource_release_status=resource_release_status,
+        vram_release_status=vram_release_status,
+        resource_release_verified=(resource_release_status == "verified"),
+        process_audit=audit_payload,
         pages_processed=len(page_times),
         pages_failed=pages_failed,
         workers=workers,
@@ -803,7 +1112,7 @@ def evaluate_performance_from_telemetry(
 def aggregate_repeated_performance(
     runs: Sequence[PerformanceResourceMetrics],
 ) -> PerformanceResourceMetrics:
-    """Aggregate repeated performance runs into median statistics, marking run_mode='repeated'."""
+    """Aggregate repeated performance runs into median, P95, and dispersion statistics."""
 
     if not runs:
         raise ValueError("cannot aggregate empty performance runs")
@@ -818,6 +1127,13 @@ def aggregate_repeated_performance(
         clean = [v for v in vals if v is not None]
         return max(clean) if clean else None
 
+    def _agg_status(statuses: Sequence[ResourceReleaseStatus]) -> ResourceReleaseStatus:
+        if any(s == "failed" for s in statuses):
+            return "failed"
+        if all(s == "verified" for s in statuses):
+            return "verified"
+        return "not_measured"
+
     all_stages: set[str] = set()
     for r in runs:
         all_stages.update(r.stage_timings_seconds.keys())
@@ -831,13 +1147,28 @@ def aggregate_repeated_performance(
         for stage in sorted(all_stages)
     }
 
+    p50_vals = sorted(r.warm_page_p50_seconds for r in runs if r.warm_page_p50_seconds is not None)
+    stdev = statistics.stdev(p50_vals) if len(p50_vals) >= 2 else None
+    p25 = _percentile(p50_vals, 0.25)
+    p75 = _percentile(p50_vals, 0.75)
+    iqr = (p75 - p25) if (p75 is not None and p25 is not None) else None
+
+    rel_status = _agg_status([r.resource_release_status for r in runs])
+    vram_status = _agg_status([r.vram_release_status for r in runs])
+    leftovers = [
+        r.leftover_worker_processes for r in runs if r.leftover_worker_processes is not None
+    ]
+
     return PerformanceResourceMetrics(
         run_mode="repeated",
         repeat_count=len(runs),
+        effective_runs=len(runs),
         cold_start_seconds=_med([r.cold_start_seconds for r in runs]),
         warm_page_p50_seconds=_med([r.warm_page_p50_seconds for r in runs]),
         warm_page_p95_seconds=_med([r.warm_page_p95_seconds for r in runs]),
         warm_page_p99_seconds=_med([r.warm_page_p99_seconds for r in runs]),
+        warm_page_stdev_seconds=round(stdev, 4) if stdev is not None else None,
+        warm_page_iqr_seconds=round(iqr, 4) if iqr is not None else None,
         total_elapsed_seconds=round(statistics.median(r.total_elapsed_seconds for r in runs), 3),
         stage_timings_seconds=stage_meds,
         peak_ram_gb=max((r.peak_ram_gb for r in runs if r.peak_ram_gb is not None), default=None),
@@ -846,8 +1177,16 @@ def aggregate_repeated_performance(
             (r.peak_cpu_pct for r in runs if r.peak_cpu_pct is not None), default=None
         ),
         peak_gpu_util_pct=_max_int([r.peak_gpu_util_pct for r in runs]),
-        leftover_worker_processes=max(r.leftover_worker_processes for r in runs),
-        resource_release_verified=all(r.resource_release_verified for r in runs),
+        leftover_worker_processes=max(leftovers) if leftovers else None,
+        resource_release_status=rel_status,
+        vram_release_status=vram_status,
+        resource_release_verified=(rel_status == "verified"),
+        process_audit={
+            "measurement_source": "aggregated_repeated_runs",
+            "effective_runs": len(runs),
+            "resource_release_status": rel_status,
+            "vram_release_status": vram_status,
+        },
         pages_processed=runs[-1].pages_processed,
         pages_failed=sum(r.pages_failed for r in runs),
         workers=runs[-1].workers,

@@ -1,11 +1,14 @@
 """Benchmark 2.0 commit-to-commit comparator and Markdown/JSON dashboard renderer.
 
-Enforces strict comparability rules:
-- Never treats runs with different dataset SHA-256, model hashes, benchmark
-  levels, or hardware profiles as directly comparable.
-- Explicitly surfaces quality-cost trade-offs (e.g., faster speed paired with
-  worse CER, structure accuracy, or false acceptance rate).
-- Marks single-run latency noise or missing metrics as ``insufficient_evidence``.
+Enforces strict comparability & statistical rigor rules:
+- Refuses direct comparison across mismatched benchmark level, evaluation_mode,
+  canonical dataset fingerprint, model hashes, engine versions, workers config,
+  engine profile, or hardware/driver/runtime fingerprint (for hardware runs).
+- Requires >= 3 repeated effective runs on BOTH baseline and current to claim
+  any performance improvement; single/2-run deltas are reported as observation-only
+  under ``insufficient_evidence``.
+- Separates quality regressions, performance improvements, resource changes,
+  and quality-cost trade-offs so speedups never hide quality or risk regressions.
 """
 
 from __future__ import annotations
@@ -15,12 +18,15 @@ from typing import Any
 
 from scribeforge.benchmark.v2.models import BenchmarkV2Report
 
+MIN_REPEATS_FOR_PERF_CLAIM = 3
+
 #: (section, field, higher_is_better, tolerance, category)
 _COMPARED_METRICS: tuple[tuple[str, str, bool, float, str], ...] = (
     # Dimension A: OCR Accuracy
     ("ocr_accuracy", "processing_success_rate", True, 0.001, "quality"),
     ("ocr_accuracy", "text_recognition_accuracy", True, 0.002, "quality"),
     ("ocr_accuracy", "cer", False, 0.002, "quality"),
+    ("ocr_accuracy", "worst_sample_cer", False, 0.005, "quality"),
     ("ocr_accuracy", "wer", False, 0.005, "quality"),
     ("ocr_accuracy", "char_omission_rate", False, 0.002, "quality"),
     ("ocr_accuracy", "punctuation_error_rate", False, 0.005, "quality"),
@@ -35,7 +41,8 @@ _COMPARED_METRICS: tuple[tuple[str, str, bool, float, str], ...] = (
     # Dimension C: Proofing & Risk Control
     ("proofing_risk", "auto_accept_accuracy", True, 0.005, "risk"),
     ("proofing_risk", "high_risk_error_recall", True, 0.005, "risk"),
-    ("proofing_risk", "false_acceptance_rate", False, 0.002, "risk"),
+    ("proofing_risk", "false_acceptance_rate_of_auto_accepted", False, 0.002, "risk"),
+    ("proofing_risk", "false_acceptance_rate_of_all_items", False, 0.002, "risk"),
     ("proofing_risk", "forbid_machine_accept_reliability", True, 0.0001, "risk"),
     ("proofing_risk", "human_review_ratio", False, 0.02, "cost"),
     # Dimension D: EPUB Quality
@@ -78,6 +85,9 @@ class BenchmarkV2Comparison:
     unchanged: tuple[MetricComparisonEntry, ...]
     insufficient_evidence: tuple[MetricComparisonEntry, ...]
     quality_cost_tradeoffs: tuple[str, ...]
+    quality_regressions: tuple[MetricComparisonEntry, ...] = ()
+    performance_improvements: tuple[MetricComparisonEntry, ...] = ()
+    resource_changes: tuple[MetricComparisonEntry, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -87,24 +97,44 @@ def check_comparability(
     baseline: BenchmarkV2Report,
     current: BenchmarkV2Report,
 ) -> tuple[bool, tuple[str, ...]]:
-    """Verify two Benchmark 2.0 reports share dataset, model hashes, level, and hardware."""
+    """Verify two Benchmark 2.0 reports share level, mode, dataset, models, workers & hardware."""
 
     reasons: list[str] = []
     if baseline.level != current.level:
         reasons.append(f"benchmark level mismatch: {baseline.level} vs {current.level}")
+    if baseline.evaluation_mode != current.evaluation_mode:
+        reasons.append(
+            f"evaluation_mode mismatch: {baseline.evaluation_mode} vs {current.evaluation_mode}"
+        )
     if baseline.provenance.dataset_sha256 != current.provenance.dataset_sha256:
         reasons.append(
-            f"dataset SHA-256 mismatch: {baseline.provenance.dataset_id}"
+            f"dataset fingerprint mismatch: {baseline.provenance.dataset_id}"
             f"({baseline.provenance.dataset_sha256[:12]}) vs "
             f"{current.provenance.dataset_id}({current.provenance.dataset_sha256[:12]})"
         )
     if baseline.provenance.model_hashes != current.provenance.model_hashes:
         reasons.append("model_hashes mismatch between baseline and current run")
+    if baseline.provenance.engine_versions != current.provenance.engine_versions:
+        reasons.append("engine_versions mismatch between baseline and current run")
+
+    if baseline.performance is not None and current.performance is not None:
+        if baseline.performance.workers != current.performance.workers:
+            reasons.append(
+                f"workers configuration mismatch: {baseline.performance.workers} vs "
+                f"{current.performance.workers}"
+            )
+        if baseline.performance.engine_profile != current.performance.engine_profile:
+            reasons.append(
+                f"engine_profile mismatch: {baseline.performance.engine_profile} vs "
+                f"{current.performance.engine_profile}"
+            )
+
     if baseline.level == "level2_hardware":
         hw_a = baseline.provenance.hardware.fingerprint()
         hw_b = current.provenance.hardware.fingerprint()
         if hw_a != hw_b:
-            reasons.append(f"hardware profile mismatch: {hw_a} vs {hw_b}")
+            reasons.append(f"hardware/driver/runtime fingerprint mismatch: {hw_a} vs {hw_b}")
+
     return len(reasons) == 0, tuple(reasons)
 
 
@@ -122,7 +152,7 @@ def compare_reports(
     baseline: BenchmarkV2Report,
     current: BenchmarkV2Report,
 ) -> BenchmarkV2Comparison:
-    """Compare two Benchmark 2.0 reports with comparability & trade-off analysis."""
+    """Compare two Benchmark 2.0 reports with strict repeat, noise, & comparability guards."""
 
     comparable, reasons = check_comparability(baseline, current)
     improved: list[MetricComparisonEntry] = []
@@ -130,10 +160,21 @@ def compare_reports(
     unchanged: list[MetricComparisonEntry] = []
     insufficient: list[MetricComparisonEntry] = []
 
-    single_perf = (
-        baseline.performance is not None
-        and current.performance is not None
-        and (baseline.performance.repeat_count < 2 or current.performance.repeat_count < 2)
+    b_runs = baseline.performance.effective_runs if baseline.performance is not None else 0
+    c_runs = current.performance.effective_runs if current.performance is not None else 0
+    has_enough_perf_repeats = (
+        b_runs >= MIN_REPEATS_FOR_PERF_CLAIM and c_runs >= MIN_REPEATS_FOR_PERF_CLAIM
+    )
+
+    b_stdev = (
+        baseline.performance.warm_page_stdev_seconds if baseline.performance is not None else None
+    )
+    c_stdev = (
+        current.performance.warm_page_stdev_seconds if current.performance is not None else None
+    )
+    max_warm_stdev = max(
+        (s for s in (b_stdev, c_stdev) if s is not None),
+        default=None,
     )
 
     for section, metric, higher_is_better, tolerance, category in _COMPARED_METRICS:
@@ -168,7 +209,7 @@ def compare_reports(
                     delta=delta,
                     higher_is_better=higher_is_better,
                     status="insufficient_evidence",
-                    note="runs are not comparable (environment/dataset/model mismatch)",
+                    note="runs are not comparable (environment/dataset/model/config mismatch)",
                 )
             )
             continue
@@ -189,21 +230,50 @@ def compare_reports(
             continue
 
         is_better = (delta > 0) if higher_is_better else (delta < 0)
-        if category == "performance" and single_perf and abs(delta) < tolerance * 2.5:
-            insufficient.append(
-                MetricComparisonEntry(
-                    section=section,
-                    metric=metric,
-                    category=category,
-                    baseline=b_val,
-                    current=c_val,
-                    delta=delta,
-                    higher_is_better=higher_is_better,
-                    status="insufficient_evidence",
-                    note="single-run timing delta within noise margin; repeat_count >= 2 required",
+
+        # Strict repeat & dispersion gate for performance claims
+        if category == "performance":
+            if not has_enough_perf_repeats:
+                insufficient.append(
+                    MetricComparisonEntry(
+                        section=section,
+                        metric=metric,
+                        category=category,
+                        baseline=b_val,
+                        current=c_val,
+                        delta=delta,
+                        higher_is_better=higher_is_better,
+                        status="insufficient_evidence",
+                        note=(
+                            f"observation only (effective_runs={b_runs} vs {c_runs}); "
+                            f"requires >= {MIN_REPEATS_FOR_PERF_CLAIM} repeated runs to claim "
+                            "performance improvement/regression"
+                        ),
+                    )
                 )
-            )
-            continue
+                continue
+            if (
+                metric.startswith("warm_page_")
+                and max_warm_stdev is not None
+                and abs(delta) < max_warm_stdev
+            ):
+                insufficient.append(
+                    MetricComparisonEntry(
+                        section=section,
+                        metric=metric,
+                        category=category,
+                        baseline=b_val,
+                        current=c_val,
+                        delta=delta,
+                        higher_is_better=higher_is_better,
+                        status="insufficient_evidence",
+                        note=(
+                            f"delta ({abs(delta):.4f}s) is smaller than run dispersion "
+                            f"(stdev={max_warm_stdev:.4f}s); likely noise/outliers"
+                        ),
+                    )
+                )
+                continue
 
         entry = MetricComparisonEntry(
             section=section,
@@ -220,15 +290,17 @@ def compare_reports(
         else:
             regressed.append(entry)
 
-    # Detect quality-cost trade-offs
-    tradeoffs: list[str] = []
-    perf_improved = [e for e in improved if e.category in {"performance", "cost"}]
-    quality_or_risk_regressed = [
+    quality_regressions = tuple(
         e for e in regressed if e.category in {"quality", "risk", "stability"}
-    ]
-    if perf_improved and quality_or_risk_regressed:
-        perf_names = ", ".join(f"{e.section}.{e.metric}" for e in perf_improved)
-        qual_names = ", ".join(f"{e.section}.{e.metric}" for e in quality_or_risk_regressed)
+    )
+    performance_improvements = tuple(e for e in improved if e.category == "performance")
+    resource_changes = tuple(e for e in (*improved, *regressed) if e.category == "resource")
+
+    tradeoffs: list[str] = []
+    perf_or_cost_improved = [e for e in improved if e.category in {"performance", "cost"}]
+    if perf_or_cost_improved and quality_regressions:
+        perf_names = ", ".join(f"{e.section}.{e.metric}" for e in perf_or_cost_improved)
+        qual_names = ", ".join(f"{e.section}.{e.metric}" for e in quality_regressions)
         tradeoffs.append(
             f"Speed/cost improved ({perf_names}) at the expense of quality/risk ({qual_names})."
         )
@@ -246,6 +318,9 @@ def compare_reports(
         unchanged=tuple(unchanged),
         insufficient_evidence=tuple(insufficient),
         quality_cost_tradeoffs=tuple(tradeoffs),
+        quality_regressions=quality_regressions,
+        performance_improvements=performance_improvements,
+        resource_changes=resource_changes,
     )
 
 
@@ -257,15 +332,19 @@ def render_report_markdown(report: BenchmarkV2Report) -> str:
     lines: list[str] = [
         f"# ScribeForge Benchmark 2.0 Report (`{report.level}`)",
         "",
-        "## Provenance",
+        "## Provenance & Evaluation Mode",
+        f"- **Schema Version**: `{report.schema_version}`",
+        f"- **Evaluation Mode**: `{report.evaluation_mode}` (`is_real_model_accuracy={report.is_real_model_accuracy}`)",
+        f"- **Baseline Establishment**: `{report.baseline_establishment}`",
         f"- **Run ID**: `{p.run_id}`",
         f"- **Timestamp (UTC)**: `{p.timestamp_utc}`",
         f"- **Git Commit**: `{p.git_commit_sha}`",
         f"- **Software / Python**: `scribeforge {p.software_version}` / `Python {p.python_version}`",
-        f"- **Dataset**: `{p.dataset_id}` (`sha256:{p.dataset_sha256[:16]}`)",
+        f"- **Dataset**: `{p.dataset_id}` (`fingerprint:{p.dataset_sha256[:16]}`)",
         (
-            f"- **Hardware**: `{hw.os_platform}` | CPU `{hw.cpu_cores}` cores | "
-            f"RAM `{hw.ram_total_gb} GB` | GPU `{hw.gpu_name or 'none'}` ({hw.vram_total_mib or 0} MiB)"
+            f"- **Hardware**: `{hw.os_platform}` ({hw.os_version}) | CPU `{hw.cpu_cores}` cores | "
+            f"RAM `{hw.ram_total_gb} GB` | GPU `{hw.gpu_name or 'none'}` "
+            f"(driver `{hw.gpu_driver_version or 'n/a'}`, {hw.vram_total_mib or 0} MiB)"
         ),
         "",
     ]
@@ -275,13 +354,17 @@ def render_report_markdown(report: BenchmarkV2Report) -> str:
         lines.extend(
             [
                 "## Dimension A — OCR Accuracy",
+                f"- **Prediction Mode**: `{a.prediction_mode}` | **Real Model Accuracy**: `{a.is_real_model_accuracy}`",
+                f"- **Coverage**: `{a.evaluated_sample_count}/{a.sample_count}` evaluated (`missing={a.missing_sample_count}`, `incomplete={a.incomplete_predictions}`)",
+                "",
                 "| Metric | Value |",
                 "| :--- | :--- |",
                 f"| Processing Success Rate | {a.processing_success_rate:.4f} |",
-                f"| Text Recognition Accuracy (1 - CER) | {a.text_recognition_accuracy} |",
+                f"| Text Recognition Accuracy | {a.text_recognition_accuracy} |",
                 f"| Document Structure Accuracy | {a.document_structure_accuracy} |",
-                f"| CER | {a.cer} |",
-                f"| WER | {a.wer} |",
+                f"| Mean CER | {a.cer} |",
+                f"| Worst-Sample CER | {a.worst_sample_cer} |",
+                f"| Mean WER | {a.wer} |",
                 f"| Character Omission Rate | {a.char_omission_rate} |",
                 f"| Punctuation Error Rate | {a.punctuation_error_rate} |",
                 f"| Paragraph Completeness | {a.paragraph_completeness} |",
@@ -291,33 +374,40 @@ def render_report_markdown(report: BenchmarkV2Report) -> str:
         )
 
     if report.structure is not None:
-        b = report.structure
+        s = report.structure
         lines.extend(
             [
                 "## Dimension B — Document Structure",
-                f"- **Overall Structure Accuracy**: `{b.overall_structure_accuracy}`",
-                f"- **Evaluated Categories**: `{', '.join(b.evaluated_categories) or 'none'}`",
-                f"- Heading F1: `{b.heading_f1}` | Chapter Hierarchy: `{b.chapter_hierarchy_accuracy}` | Paragraph F1: `{b.paragraph_segmentation_f1}`",
-                f"- Header/Footer F1: `{b.header_footer_f1}` | Footnote F1: `{b.footnote_f1}` | Table F1: `{b.table_f1}` | Figure F1: `{b.figure_f1}`",
-                f"- Cross-Page Paragraph F1: `{b.cross_page_paragraph_f1}` | Multi-Column RO: `{b.multicolumn_reading_order_accuracy}`",
+                (
+                    f"- Overall Structure Accuracy: `{s.overall_structure_accuracy}` "
+                    f"(categories: `{', '.join(s.evaluated_categories) or 'none'}`)"
+                ),
+                (
+                    f"- Heading F1: `{s.heading_f1}` | Chapter Hierarchy: `{s.chapter_hierarchy_accuracy}` | "
+                    f"Paragraph F1: `{s.paragraph_segmentation_f1}`"
+                ),
+                f"- Footnote F1: `{s.footnote_f1}` | Table F1: `{s.table_f1}` | Figure F1: `{s.figure_f1}`",
+                f"- Cross-Page F1: `{s.cross_page_paragraph_f1}` | Multicolumn Order: `{s.multicolumn_reading_order_accuracy}`",
                 "",
             ]
         )
 
     if report.proofing_risk is not None:
-        c = report.proofing_risk
+        r = report.proofing_risk
         lines.extend(
             [
                 "## Dimension C — Proofing & Risk Control",
-                f"- Total Pairs: `{c.total_pairs}` | Auto-Accepted: `{c.auto_accepted_pairs}` | Human Review: `{c.human_review_pairs}` | Forbid-Machine: `{c.forbid_machine_accept_pairs}`",
-                f"- Auto-Accept Accuracy: `{c.auto_accept_accuracy}` | High-Risk Recall: `{c.high_risk_error_recall}` | False Acceptance Rate: `{c.false_acceptance_rate}`",
-                f"- Human Review Ratio: `{c.human_review_ratio}` | Human Reviews / 1k chars: `{c.human_review_per_1k_chars}` | Forbid-Machine Reliability: `{c.forbid_machine_accept_reliability}`",
+                f"- Auto-Accept Accuracy: `{r.auto_accept_accuracy}` | High-Risk Error Recall: `{r.high_risk_error_recall}`",
+                (
+                    f"- FAR (of Auto-Accepted): `{r.false_acceptance_rate_of_auto_accepted}` | "
+                    f"FAR (of All Items): `{r.false_acceptance_rate_of_all_items}`"
+                ),
+                f"- Human Review Ratio: `{r.human_review_ratio}` | Reviews / 1k Chars: `{r.human_review_per_1k_chars}`",
+                f"- Forbid-Machine-Accept Reliability: `{r.forbid_machine_accept_reliability}`",
+                f"- Risk Gaming Warning: `{r.risk_gaming_warning or 'none'}`",
                 "",
             ]
         )
-        if c.risk_gaming_warning:
-            lines.append(f"- **Warning**: {c.risk_gaming_warning}")
-            lines.append("")
 
     if report.epub_quality is not None:
         d = report.epub_quality
@@ -325,9 +415,18 @@ def render_report_markdown(report: BenchmarkV2Report) -> str:
             [
                 "## Dimension D — EPUB Export Quality",
                 f"- EPUBCheck: `{d.epubcheck_status}` (errors={d.epubcheck_errors}, warnings={d.epubcheck_warnings})",
-                f"- Structure Valid: `{d.structure_valid}` | Auditor Score: `{d.auditor_score}` | XHTML/CSS Valid: `{d.xhtml_css_valid}`",
-                f"- TOC/Chapter Accuracy: `{d.toc_chapter_accuracy}` | Text Consistency: `{d.text_consistency_score}` | Special Char Retention: `{d.special_char_retention_rate}`",
-                f"- Footnote Links: `{d.footnote_link_accuracy}` | Image Integrity: `{d.image_integrity_rate}` | Repeatable Export Identical: `{d.repeatable_export_identical}`",
+                (
+                    f"- Structure Valid: `{d.structure_valid}` | Auditor Score: `{d.auditor_score}` | "
+                    f"XHTML/CSS Valid: `{d.xhtml_css_valid}` | Content Quality OK: `{d.content_quality_ok}`"
+                ),
+                (
+                    f"- TOC/Chapter Accuracy: `{d.toc_chapter_accuracy}` | Text Consistency: `{d.text_consistency_score}` | "
+                    f"Special Char Retention: `{d.special_char_retention_rate}`"
+                ),
+                (
+                    f"- Footnote Links: `{d.footnote_link_accuracy}` | Image Integrity: `{d.image_integrity_rate}` | "
+                    f"Repeatable Export Identical: `{d.repeatable_export_identical}`"
+                ),
                 "",
             ]
         )
@@ -337,75 +436,86 @@ def render_report_markdown(report: BenchmarkV2Report) -> str:
         lines.extend(
             [
                 "## Dimension E — Performance & Resources",
-                f"- Mode: `{e.run_mode}` (repeats={e.repeat_count}) | Profile: `{e.engine_profile}` | Workers: `{e.workers}`",
+                f"- Mode: `{e.run_mode}` (effective_runs={e.effective_runs}) | Profile: `{e.engine_profile}` | Workers: `{e.workers}`",
                 f"- Pages: `{e.pages_processed}` processed / `{e.pages_failed}` failed | Total: `{e.total_elapsed_seconds}s`",
-                f"- Cold Start: `{e.cold_start_seconds}s` | Warm P50 / P95 / P99: `{e.warm_page_p50_seconds}s` / `{e.warm_page_p95_seconds}s` / `{e.warm_page_p99_seconds}s`",
+                (
+                    f"- Cold Start: `{e.cold_start_seconds}s` | Warm P50 / P95 / P99: "
+                    f"`{e.warm_page_p50_seconds}s` / `{e.warm_page_p95_seconds}s` / `{e.warm_page_p99_seconds}s`"
+                ),
+                f"- Dispersion: stdev=`{e.warm_page_stdev_seconds}s` | IQR=`{e.warm_page_iqr_seconds}s`",
                 f"- Peak RAM: `{e.peak_ram_gb} GB` | Peak VRAM: `{e.peak_vram_mib} MiB` | Peak GPU Util: `{e.peak_gpu_util_pct}%`",
-                f"- Leftover Workers: `{e.leftover_worker_processes}` | Resource Release Verified: `{e.resource_release_verified}`",
+                (
+                    f"- Resource Release Status: `{e.resource_release_status}` (leftover_workers={e.leftover_worker_processes}) | "
+                    f"VRAM Release Status: `{e.vram_release_status}`"
+                ),
                 "",
             ]
         )
 
     if report.stability is not None:
-        f = report.stability
+        f_met = report.stability
         lines.extend(
             [
                 "## Dimension F — Stability & Recovery",
-                f"- Passed: `{f.passed_count} / {f.total_count}` (`{f.pass_rate:.2%}`)",
-                f"- Data Consistency: `{f.data_consistency_verified}` | Idempotency: `{f.idempotency_verified}` | Crash Recovery: `{f.crash_recovery_verified}`",
+                f"- Pass Rate: `{f_met.passed_count}/{f_met.total_count}` (`{f_met.pass_rate:.2%}`)",
+                (
+                    f"- Data Consistency: `{f_met.data_consistency_verified}` | Idempotency: `{f_met.idempotency_verified}` | "
+                    f"Crash Recovery: `{f_met.crash_recovery_verified}`"
+                ),
                 "",
             ]
         )
-        for name, item in sorted(f.checks.items()):
-            lines.append(f"- `{name}`: **{item['status']}** — {item['detail']}")
-        lines.append("")
 
+    if report.errors:
+        lines.append("## Errors")
+        lines.extend(f"- {err}" for err in report.errors)
+        lines.append("")
     if report.notes:
         lines.append("## Notes")
-        for note in report.notes:
-            lines.append(f"- {note}")
+        lines.extend(f"- {note}" for note in report.notes)
         lines.append("")
 
     return "\n".join(lines)
 
 
 def render_comparison_markdown(comp: BenchmarkV2Comparison) -> str:
-    """Render a Markdown commit-to-commit Benchmark 2.0 comparison dashboard."""
+    """Render a commit-to-commit Benchmark 2.0 comparison summary in Markdown."""
 
     lines: list[str] = [
-        "# ScribeForge Benchmark 2.0 Comparison",
+        "# ScribeForge Benchmark 2.0 Commit Comparison",
         "",
         f"- **Baseline Commit**: `{comp.baseline_commit}`",
         f"- **Current Commit**: `{comp.current_commit}`",
         f"- **Comparable**: `{comp.comparable}`",
-        "",
     ]
-    if not comp.comparable:
-        lines.append("## Incomparability Reasons")
-        for reason in comp.incomparability_reasons:
-            lines.append(f"- {reason}")
+    if comp.incomparability_reasons:
+        lines.append("- **Incomparability Reasons**:")
+        lines.extend(f"  - {reason}" for reason in comp.incomparability_reasons)
+    lines.append("")
+
+    def _section(title: str, items: tuple[MetricComparisonEntry, ...]) -> None:
+        lines.append(f"## {title} ({len(items)})")
+        if not items:
+            lines.append("- None")
+        else:
+            for item in items:
+                note = f" — {item.note}" if item.note else ""
+                lines.append(
+                    f"- `{item.section}.{item.metric}`: `{item.baseline}` -> `{item.current}` "
+                    f"(delta `{item.delta}`){note}"
+                )
         lines.append("")
 
-    if comp.quality_cost_tradeoffs:
-        lines.append("## Quality-Cost Trade-offs")
-        for item in comp.quality_cost_tradeoffs:
-            lines.append(f"- {item}")
-        lines.append("")
+    _section("Quality & Risk Regressions", comp.quality_regressions)
+    _section("Verified Performance Improvements (>= 3 runs)", comp.performance_improvements)
+    _section("Resource Consumption Changes", comp.resource_changes)
 
-    def _emit_table(title: str, rows: tuple[MetricComparisonEntry, ...]) -> None:
-        if not rows:
-            return
-        lines.append(f"## {title}")
-        lines.append("| Metric | Baseline | Current | Delta | Note |")
-        lines.append("| :--- | :---: | :---: | :---: | :--- |")
-        for r in rows:
-            lines.append(
-                f"| `{r.section}.{r.metric}` | {r.baseline} | {r.current} | {r.delta} | {r.note} |"
-            )
-        lines.append("")
+    lines.append(f"## Quality-Cost Trade-offs ({len(comp.quality_cost_tradeoffs)})")
+    if not comp.quality_cost_tradeoffs:
+        lines.append("- None")
+    else:
+        lines.extend(f"- {t}" for t in comp.quality_cost_tradeoffs)
+    lines.append("")
 
-    _emit_table("Improved Metrics", comp.improved)
-    _emit_table("Regressed Metrics", comp.regressed)
-    _emit_table("Insufficient Evidence", comp.insufficient_evidence)
-    _emit_table("Unchanged Metrics", comp.unchanged)
+    _section("Insufficient Evidence / Observation Only", comp.insufficient_evidence)
     return "\n".join(lines)

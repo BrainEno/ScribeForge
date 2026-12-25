@@ -6,41 +6,50 @@ Benchmark 2.0 provides a unified, commit-comparable evaluation framework across 
 
 | Dimension | Module | Core Metrics |
 | :--- | :--- | :--- |
-| **A. OCR Accuracy** | `evaluate_ocr_accuracy` | Separates `processing_success_rate` from `text_recognition_accuracy` (`1 - CER`) and `document_structure_accuracy`; tracks CER, WER (language-aware), `char_omission_rate`, `punctuation_error_rate`, `paragraph_completeness`, `reading_order_accuracy`. |
-| **B. Document Structure** | `evaluate_document_structure` | Headings F1, chapter hierarchy accuracy, paragraph segmentation F1, headers/footers F1, footnotes F1, tables F1, figures F1, cross-page paragraphs F1, multi-column reading order accuracy. |
-| **C. Proofing & Risk Control** | `evaluate_proofing_risk` | `auto_accept_accuracy`, `high_risk_error_recall`, `false_acceptance_rate`, `human_review_ratio`, `human_review_per_1k_chars`, `forbid_machine_accept_reliability`, plus anti-gaming warning if thresholds are lowered at the expense of FAR or forbidden-rule safety. |
-| **D. EPUB Export Quality** | `evaluate_epub_quality` | Optional official EPUBCheck integration, `EpubQualityAuditor` structural score, TOC/chapter match, image integrity, special-character retention, footnote link resolution, XHTML/CSS validity, text consistency vs reference, and repeatable-export hash determinism. |
-| **E. Performance & Resources** | `evaluate_performance_from_telemetry` / `aggregate_repeated_performance` | Cold start, warm P50/P95/P99 latency, stage breakdown, peak RAM/VRAM, GPU utilization, leftover worker verification, and `single` vs `repeated` run distinction. |
+| **A. OCR Accuracy** | `evaluate_ocr_accuracy` | Separates `processing_success_rate` from `text_recognition_accuracy` (`1 - CER`) and `document_structure_accuracy`; tracks CER, `worst_sample_cer`, language-aware WER (CJK character/token vs. Latin whitespace tokenization), `char_omission_rate`, `punctuation_error_rate`, `paragraph_completeness`, `reading_order_accuracy`, `prediction_source`, and `missing_prediction_count`. |
+| **B. Document Structure** | `evaluate_document_structure` | Headings F1, chapter hierarchy accuracy, paragraph segmentation F1, headers/footers F1, footnotes F1, tables F1, figures F1, cross-page paragraphs F1, multi-column reading order accuracy. Uses globally sorted 1-to-1 greedy fuzzy matching and returns `None` (never `1.0`) when both GT and predictions are empty. |
+| **C. Proofing & Risk Control** | `evaluate_proofing_risk` | `auto_accept_accuracy`, `high_risk_error_recall`, dual false acceptance rates (`false_acceptance_rate_of_auto_accepted` and `false_acceptance_rate_of_all_items`), `human_review_ratio`, `human_review_per_1k_chars`, `forbid_machine_accept_reliability`, zero-denominator `None` safety, and anti-gaming warnings. |
+| **D. EPUB Export Quality** | `evaluate_epub_quality` | Official EPUBCheck 5.4.0 integration, `EpubQualityAuditor` structural score, TOC `href` target validation, image integrity, special-character retention, footnote link resolution, XHTML/CSS validity, `content_quality_ok`, text consistency vs reference, and repeatable-export hash determinism. |
+| **E. Performance & Resources** | `evaluate_performance_from_telemetry` / `aggregate_repeated_performance` | Cold start, warm P50/P95/P99 latency, `warm_page_stdev_seconds`, `warm_page_iqr_seconds`, stage breakdown, peak RAM/VRAM, GPU utilization, live cross-platform OS worker detection (`inspect_live_scribeforge_processes`), tri-state `resource_release_status` / `vram_release_status` (`verified` / `failed` / `not_measured`), and `effective_runs`. |
 | **F. Stability & Recovery** | `run_stability_recovery_suite` | Automated checks for interrupt/resume idempotency, worker crash recovery & cleanup, SQLite write failure, model init failure, duplicate import idempotency, duplicate export determinism, low disk space guard, and multi-task isolation. |
 
-## 2. Three Execution Tiers
+## 2. Three Execution Tiers & Evaluation Modes
 
-All three tiers emit the same `schema_version = 2` JSON report (`BenchmarkV2Report`) and append cleanly to JSONL history:
+All three tiers emit `schema_version = 3` JSON reports (`BenchmarkV2Report`, with automatic migration from legacy `schema_version = 2` via `migrate_report_dict`) and append cleanly to JSONL history:
 
-1. **Level 1 — CI Regression Benchmark (`level1_ci`)**: Runs in seconds on CPU-only CI runners without GPU or heavy models. Validates dataset SHA-256, deterministic evaluator invariants, proofing/risk anti-gaming rules, repeatable EPUB export, and all 8 stability/recovery scenarios.
-2. **Level 2 — Hardware Benchmark (`level2_hardware`)**: Runs locally on real GPU hardware (e.g., 24 GB RAM + RTX 5080 16 GB VRAM) or ingests verified local telemetry directories (`*.events.jsonl` + `metrics.csv`), recording RAM/VRAM peaks and resource release.
-3. **Level 3 — Quality Benchmark (`level3_quality`)**: Runs after major releases or algorithm changes to score live engine predictions against human-verified Ground Truth text, structure JSON, proofing decisions, and exported EPUBs (with optional EPUBCheck).
+- **Evaluation Modes (`evaluation_mode`)**:
+  - `real_predictions`: Real OCR engine outputs (`is_real_model_accuracy = true`). Required by default for `level3_quality`.
+  - `oracle_self_check`: Explicit evaluator/fixture self-check using Ground Truth as input (`is_real_model_accuracy = false`). Used by `level1_ci` and only allowed in `level3_quality` when `--evaluation-mode oracle_self_check` is explicitly passed.
+  - `simulated_predictions`: Controlled synthetic predictions (`is_real_model_accuracy = false`).
+- **Level 1 — CI Regression Benchmark (`level1_ci`)**: Runs on CPU-only GitHub Actions runners (`benchmark-v2-ci` job in `.github/workflows/ci.yml`) with Java 17 + EPUBCheck 5.4.0. Validates PDF fixture authenticity, canonical dataset fingerprint, deterministic evaluator invariants, proofing anti-gaming rules, EPUBCheck positive/negative controls, live OS worker cleanup, and all 8 stability/recovery scenarios.
+- **Level 2 — Hardware Benchmark (`level2_hardware`)**: Runs locally on real GPU hardware or imports verified telemetry directories (`*.events.jsonl` + `metrics.csv`). Historical telemetry defaults `resource_release_status` and `vram_release_status` to `not_measured` unless `--probe-live-resources` is executed on the live host.
+- **Level 3 — Quality Benchmark (`level3_quality`)**: Scores real engine predictions in `--predictions-dir` against human-verified Ground Truth text, structure JSON, proofing decisions, and exported EPUBs. Refuses to run without `--predictions-dir` in `real_predictions` mode and explicitly flags any missing sample predictions (`status="missing"`, `incomplete_predictions=true`).
 
-## 3. Dataset Governance & Comparability Rules
+## 3. Dataset Governance, Fixture Authenticity & Comparability Rules
 
 - **No OCR-as-Ground-Truth**: `dataset.py` rejects `ocr-engine-output`, `mineru-output`, `paddleocr-output`, and `auto-generated-ocr` as `ground_truth_origin`.
-- **Comparability Lock**: `benchmark-v2-compare` verifies matching `level`, `dataset_sha256`, `model_hashes`, and (for Level 2) hardware profile fingerprint. Incompatible runs are explicitly marked `comparable: false` and placed in `insufficient_evidence`.
-- **Quality-Cost Trade-offs**: Speed or human-review reductions accompanied by regressions in CER, structure accuracy, false acceptance rate, or stability are surfaced explicitly under `quality_cost_tradeoffs`.
+- **Visible PDF Fixture Authenticity**: `validate_sample_fixture_authenticity()` parses every PDF with `pypdfium2` to verify page counts, page dimensions, visible text alignment with Ground Truth, true multi-page cross-page paragraphs (`>= 2` pages), and physical two-column bounding-box separation.
+- **Canonical Dataset Fingerprint**: `compute_dataset_fingerprint()` hashes all evaluation-affecting fields (`dataset_id`, `version`, per-sample SHA-256s, page ranges, language, direction, document type, `quality_targets`, and canonicalized GT structure JSON) while excluding descriptive `description`/`notes` and remaining invariant to JSON key ordering and host paths.
+- **Comparability Lock & Repeated-Run Gate**: `benchmark-v2-compare` requires matching `level`, `evaluation_mode`, `dataset_sha256`, `model_hashes`, `engine_versions`, `workers`, `engine_profile`, and full `hardware.fingerprint()` (OS + CPU + RAM + GPU + driver + runtime packages). Any performance improvement claim requires `effective_runs >= 3` on both runs and low inter-run dispersion; single-run comparisons are routed to `insufficient_evidence`.
+- **Separate Verdict Buckets**: Comparisons report `quality_regressions`, `performance_improvements`, `resource_changes`, `quality_cost_tradeoffs`, and `insufficient_evidence` separately.
 
 ## 4. CLI Usage
 
 ```bash
-# Validate Benchmark 2.0 core dataset
+# Validate Benchmark 2.0 core dataset (including pypdfium2 fixture authenticity)
 scribeforge benchmark-v2-dataset --validate benchmark/v2/dataset.json
 
 # Scaffold a new human-verified sample (never fabricates ground truth)
 scribeforge benchmark-v2-dataset --init-sample my-book-001 --source path/to/book.pdf --out-dir benchmark/v2/samples --document-type modern-novel
 
 # Run Level 1 CI Regression Benchmark
-scribeforge benchmark-v2-run --level level1_ci --dataset benchmark/v2/dataset.json --out-json out/l1.json --out-md out/l1.md --history out/history.jsonl
+scribeforge benchmark-v2-run --level level1_ci --dataset benchmark/v2/dataset.json --baseline-establishment --out-json out/l1.json --out-md out/l1.md --history out/history.jsonl
 
-# Run Level 2 Hardware Benchmark from a local telemetry directory
+# Run Level 2 Hardware Benchmark from a local telemetry directory (historical -> not_measured unless --probe-live-resources)
 scribeforge benchmark-v2-run --level level2_hardware --telemetry-dir E:\ScribeForge-bench-persistent-20261225 --dataset-id v-562p --dataset-sha256 <sha256> --out-json out/l2.json --out-md out/l2.md
+
+# Run Level 3 Real Quality Benchmark (requires --predictions-dir in default real_predictions mode)
+scribeforge benchmark-v2-run --level level3_quality --dataset benchmark/v2/dataset.json --predictions-dir out/predictions --probe-live-resources --out-json out/l3.json --out-md out/l3.md
 
 # Compare two commits with strict comparability and regression checks
 scribeforge benchmark-v2-compare baseline.json current.json --fail-on-incomparable --fail-on-regression
