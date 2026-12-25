@@ -377,7 +377,8 @@ extension _WorkspaceOutput on _UnifiedWorkspaceState {
                       child: Text('墨水屏极简高对比版 (E-Ink Minimal)'),
                     ),
                   ],
-                  onChanged: (_exportFormat == 'epub' || _exportFormat == 'html')
+                  onChanged:
+                      (_exportFormat == 'epub' || _exportFormat == 'html')
                       ? (value) => _updateWorkspace(() {
                           if (value != null) _exportTheme = value;
                         })
