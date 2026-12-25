@@ -529,7 +529,7 @@ def discover_and_verify_main_baseline(
     expected_level: str = "level1_ci",
     expected_schema_version: int = SCHEMA_VERSION,
     limit: int = DEFAULT_SCAN_LIMIT,
-    runner: CommandRunner = _default_command_runner,
+    runner: CommandRunner | None = None,
 ) -> DiscoveredMainBaseline:
     """Locate, download, and verify the newest valid main-branch Benchmark 2.0 baseline.
 
@@ -547,6 +547,7 @@ def discover_and_verify_main_baseline(
             the scanned successful main runs.
     """
 
+    active_runner = _default_command_runner if runner is None else runner
     repo = validate_repo_slug(repo)
     branch = validate_branch_name(branch)
     artifact_name = validate_artifact_name(artifact_name)
@@ -561,7 +562,7 @@ def discover_and_verify_main_baseline(
         )
         if not target_workflows:
             raise ValueError("workflows must contain at least one non-empty workflow name")
-        registered = _list_registered_workflows(repo, runner)
+        registered = _list_registered_workflows(repo, active_runner)
         active_workflows = [w for w in target_workflows if w in registered]
         unregistered_workflows = [w for w in target_workflows if w not in registered]
         if not active_workflows:
@@ -593,7 +594,7 @@ def discover_and_verify_main_baseline(
             branch=branch,
             workflow=wf,
             limit=limit,
-            runner=runner,
+            runner=active_runner,
         ):
             deduped.setdefault(cand.run_id, cand)
 
@@ -609,7 +610,7 @@ def discover_and_verify_main_baseline(
 
     for run in candidates:
         art_cmd = ["gh", "api", f"repos/{repo}/actions/runs/{run.run_id}/artifacts"]
-        a_rc, a_out, a_err = runner(art_cmd)
+        a_rc, a_out, a_err = active_runner(art_cmd)
         if a_rc != 0:
             raise BaselineDiscoveryInfraError(
                 f"GitHub artifacts API query failed (exit={a_rc}) for run {run.run_id}: "
@@ -687,7 +688,7 @@ def discover_and_verify_main_baseline(
         "--dir",
         str(out_dir),
     ]
-    d_rc, d_out, d_err = runner(dl_cmd)
+    d_rc, d_out, d_err = active_runner(dl_cmd)
     if d_rc != 0:
         raise BaselineDiscoveryInfraError(
             f"failed to download '{artifact_name}' from run {selected_run.run_id} "
