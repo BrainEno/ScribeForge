@@ -35,6 +35,7 @@ DEFAULT_WORKFLOW_NAMES: tuple[str, ...] = (
 )
 DEFAULT_BRANCH = "main"
 DEFAULT_SCAN_LIMIT = 20
+MAX_MANIFEST_BYTES = 10 * 1024 * 1024
 
 EXIT_OK = 0
 EXIT_VALIDATION_ERROR = 2
@@ -49,6 +50,14 @@ GATE_STATE_ARTIFACT_VALIDATION_ERROR = "artifact_validation_error"
 GATE_STATE_REGRESSION = "regression"
 
 TRANSITION_INITIAL_BOOTSTRAP_PENDING = "initial_bootstrap_pending"
+
+LIFECYCLE_ORDINARY_PR_PRE_BOOTSTRAP = "ordinary_pr_pre_bootstrap"
+LIFECYCLE_INTEGRATION_PROMOTION_TO_MAIN = "integration_promotion_to_main"
+LIFECYCLE_FIRST_MAIN_BOOTSTRAP = "first_main_bootstrap"
+LIFECYCLE_NORMAL_PR_POST_BOOTSTRAP = "normal_pr_post_bootstrap"
+
+BRANCH_PROTECTION_PHASE_1 = "phase_1_pre_bootstrap_do_not_require_gate_yet"
+BRANCH_PROTECTION_PHASE_2 = "phase_2_gate_required"
 
 ALLOWED_BOOTSTRAP_REASONS: frozenset[str] = frozenset(
     {
@@ -136,6 +145,147 @@ def validate_bootstrap_guard(
             f"allowed: {sorted(ALLOWED_BOOTSTRAP_REASONS)}"
         )
     return norm_sha, bootstrap_reason
+
+
+def classify_bootstrap_lifecycle(
+    *,
+    event_name: str,
+    pr_base_ref: str,
+    pr_head_ref: str,
+    bootstrap_workflow_registered: bool,
+    baseline_established: bool,
+) -> dict[str, Any]:
+    """Classify the current run into one of the four Benchmark 2.0 bootstrap lifecycle stages.
+
+    Distinguishes:
+      1. ``ordinary_pr_pre_bootstrap``: PR targeting a non-``main`` integration branch before
+         ``main`` has established its first baseline.
+      2. ``integration_promotion_to_main``: PR targeting ``main`` before ``main`` has
+         established its first baseline (requires Two-Phase Branch Protection or auditable
+         admin break-glass merge while keeping PR gate strictly fail-closed).
+      3. ``first_main_bootstrap``: ``push``/``workflow_dispatch`` on ``refs/heads/main``
+         establishing the first canonical ``benchmark-v2-main-baseline`` artifact.
+      4. ``normal_pr_post_bootstrap``: steady-state runs after ``main`` holds a verified,
+         non-expired baseline artifact.
+    """
+
+    if event_name != "pull_request":
+        if not baseline_established:
+            return {
+                "lifecycle_stage": LIFECYCLE_FIRST_MAIN_BOOTSTRAP,
+                "branch_protection_phase": BRANCH_PROTECTION_PHASE_1,
+                "admin_intervention_required": False,
+                "can_publish_main_baseline": pr_base_ref == DEFAULT_BRANCH
+                or event_name in {"push", "workflow_dispatch"},
+                "promotion_protocol": (
+                    "Canonical first baseline establishment runs exclusively on refs/heads/main "
+                    "via 'Benchmark 2.0 Main Baseline Bootstrap'."
+                ),
+            }
+        return {
+            "lifecycle_stage": LIFECYCLE_NORMAL_PR_POST_BOOTSTRAP,
+            "branch_protection_phase": BRANCH_PROTECTION_PHASE_2,
+            "admin_intervention_required": False,
+            "can_publish_main_baseline": True,
+            "promotion_protocol": (
+                "Steady-state main branch run; PR regression gate is active in Phase 2."
+            ),
+        }
+
+    if baseline_established:
+        return {
+            "lifecycle_stage": LIFECYCLE_NORMAL_PR_POST_BOOTSTRAP,
+            "branch_protection_phase": BRANCH_PROTECTION_PHASE_2,
+            "admin_intervention_required": False,
+            "can_publish_main_baseline": False,
+            "promotion_protocol": (
+                "Verified main baseline exists; full six-state fail-closed PR regression gate "
+                "is active (Phase 2: safe to require 'Benchmark 2.0 Level 1 CI Gate' on main)."
+            ),
+        }
+
+    if pr_base_ref == DEFAULT_BRANCH:
+        protocol = (
+            "Two-Phase Branch Protection protocol: keep 'Benchmark 2.0 Level 1 CI Gate' out of "
+            "main Required Status Checks for this one-time promotion PR (or use an auditable "
+            "admin break-glass merge if already required) while requiring core, Python 3.14, "
+            "packaging, and Flutter checks to pass. Immediately after merge to refs/heads/main, "
+            "'Benchmark 2.0 Main Baseline Bootstrap' establishes the canonical main baseline; "
+            "then enable Phase 2 Required Status Check protection on main."
+        )
+        return {
+            "lifecycle_stage": LIFECYCLE_INTEGRATION_PROMOTION_TO_MAIN,
+            "branch_protection_phase": BRANCH_PROTECTION_PHASE_1,
+            "admin_intervention_required": True,
+            "can_publish_main_baseline": False,
+            "promotion_protocol": protocol,
+        }
+
+    return {
+        "lifecycle_stage": LIFECYCLE_ORDINARY_PR_PRE_BOOTSTRAP,
+        "branch_protection_phase": BRANCH_PROTECTION_PHASE_1,
+        "admin_intervention_required": True,
+        "can_publish_main_baseline": False,
+        "promotion_protocol": (
+            f"PR targets integration branch '{pr_base_ref or 'unknown'}' (head "
+            f"'{pr_head_ref or 'unknown'}') while main has no baseline yet "
+            f"(bootstrap_workflow_registered={bootstrap_workflow_registered}). Integration "
+            "branches can never publish or masquerade as main baseline. Merge into the "
+            "integration branch under Phase 1, promote the integration branch to main, let "
+            "'Benchmark 2.0 Main Baseline Bootstrap' publish the first canonical baseline on "
+            "refs/heads/main, then activate Phase 2 Required Status Check protection."
+        ),
+    }
+
+
+def _verify_safe_downloaded_manifest_path(
+    out_dir: Path,
+    manifest_filename: str,
+    *,
+    max_bytes: int = MAX_MANIFEST_BYTES,
+) -> Path:
+    """Verify downloaded manifest is a regular, non-symlink file contained inside ``out_dir``."""
+
+    if out_dir.is_symlink():
+        raise BaselineArtifactValidationError(
+            f"download directory '{out_dir}' must not be a symbolic link",
+            reason="unsafe_artifact_path",
+        )
+    resolved_root = out_dir.resolve()
+    candidate = out_dir / manifest_filename
+    if candidate.is_symlink():
+        raise BaselineArtifactValidationError(
+            f"downloaded manifest '{manifest_filename}' must not be a symbolic link",
+            reason="unsafe_artifact_path",
+        )
+    # Check every parent component inside out_dir for symlink hops
+    for parent in candidate.parents:
+        if parent == out_dir:
+            break
+        if parent.is_symlink():
+            raise BaselineArtifactValidationError(
+                f"downloaded manifest parent '{parent}' must not be a symbolic link",
+                reason="unsafe_artifact_path",
+            )
+    resolved_candidate = candidate.resolve()
+    if not resolved_candidate.is_relative_to(resolved_root):
+        raise BaselineArtifactValidationError(
+            f"downloaded manifest '{manifest_filename}' escapes download directory",
+            reason="unsafe_artifact_path",
+        )
+    if not candidate.is_file():
+        raise BaselineArtifactValidationError(
+            f"downloaded artifact is missing required regular manifest file '{manifest_filename}'",
+            reason="missing_manifest_file",
+        )
+    size_bytes = candidate.stat().st_size
+    if size_bytes > max_bytes:
+        raise BaselineArtifactValidationError(
+            f"downloaded manifest '{manifest_filename}' exceeds safety size limit "
+            f"({size_bytes} > {max_bytes} bytes)",
+            reason="artifact_too_large",
+        )
+    return candidate
 
 
 class BaselineDiscoveryInfraError(RuntimeError):
@@ -545,12 +695,7 @@ def discover_and_verify_main_baseline(
             reason="download_error",
         )
 
-    manifest_path = out_dir / manifest_filename
-    if not manifest_path.is_file():
-        raise BaselineArtifactValidationError(
-            f"downloaded '{artifact_name}' from run {selected_run.run_id} is missing "
-            f"required manifest file '{manifest_filename}'"
-        )
+    manifest_path = _verify_safe_downloaded_manifest_path(out_dir, manifest_filename)
 
     try:
         manifest = verify_baseline_artifact_manifest(
@@ -637,17 +782,28 @@ def main(argv: list[str] | None = None) -> int:
             limit=args.limit,
         )
     except MainBaselineNotEstablishedError as exc:
+        bootstrap_registered = DEFAULT_BOOTSTRAP_WORKFLOW_NAME not in exc.unregistered_workflows
+        lifecycle = classify_bootstrap_lifecycle(
+            event_name="pull_request",
+            pr_base_ref=args.pr_base_ref,
+            pr_head_ref=args.pr_head_ref,
+            bootstrap_workflow_registered=bootstrap_registered,
+            baseline_established=False,
+        )
         gate_status: dict[str, Any] = {
             "gate_state": GATE_STATE_BASELINE_NOT_ESTABLISHED,
             "baseline_reason": exc.reason,
             "transition_state": exc.transition_state,
+            "lifecycle_stage": lifecycle["lifecycle_stage"],
+            "branch_protection_phase": lifecycle["branch_protection_phase"],
+            "admin_intervention_required": lifecycle["admin_intervention_required"],
+            "can_publish_main_baseline": lifecycle["can_publish_main_baseline"],
+            "promotion_protocol": lifecycle["promotion_protocol"],
             "exit_code": EXIT_BASELINE_NOT_ESTABLISHED,
             "can_pass_pr_gate": False,
             "pr_base_ref": args.pr_base_ref,
             "pr_head_ref": args.pr_head_ref,
-            "bootstrap_workflow_registered": (
-                DEFAULT_BOOTSTRAP_WORKFLOW_NAME not in exc.unregistered_workflows
-            ),
+            "bootstrap_workflow_registered": bootstrap_registered,
             "active_workflows": list(exc.active_workflows),
             "unregistered_workflows": list(exc.unregistered_workflows),
             "scanned_runs": exc.scanned_runs,
@@ -718,12 +874,24 @@ def main(argv: list[str] | None = None) -> int:
         "skipped_expired": found.skipped_expired,
     }
     _write_json_file(args.out_meta_json, meta)
+    post_lifecycle = classify_bootstrap_lifecycle(
+        event_name="pull_request",
+        pr_base_ref=args.pr_base_ref,
+        pr_head_ref=args.pr_head_ref,
+        bootstrap_workflow_registered=True,
+        baseline_established=True,
+    )
     _write_json_file(
         args.out_gate_status_json,
         {
             "gate_state": GATE_STATE_PASSED,
             "baseline_reason": "verified_main_baseline",
             "transition_state": None,
+            "lifecycle_stage": post_lifecycle["lifecycle_stage"],
+            "branch_protection_phase": post_lifecycle["branch_protection_phase"],
+            "admin_intervention_required": post_lifecycle["admin_intervention_required"],
+            "can_publish_main_baseline": post_lifecycle["can_publish_main_baseline"],
+            "promotion_protocol": post_lifecycle["promotion_protocol"],
             "exit_code": EXIT_OK,
             "can_pass_pr_gate": True,
             "pr_base_ref": args.pr_base_ref,

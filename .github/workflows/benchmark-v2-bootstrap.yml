@@ -32,7 +32,6 @@ jobs:
     environment: benchmark-v2-main-baseline
     permissions:
       contents: read
-      actions: read
     steps:
       - name: Enforce main-only branch and optional target commit SHA lock
         env:
@@ -165,10 +164,14 @@ jobs:
               "is_real_model_accuracy": manifest.is_real_model_accuracy,
               "verified_at_utc": datetime.now(timezone.utc).isoformat(),
           }
-          Path("benchmark-v2-bootstrap-record.json").write_text(
+          record_path = Path("benchmark-v2-bootstrap-record.json")
+          record_path.write_text(
               json.dumps(record, ensure_ascii=False, indent=2) + "\n",
               encoding="utf-8",
           )
+          for artifact_file in (Path("benchmark-v2-baseline-manifest.json"), record_path):
+              assert artifact_file.is_file() and not artifact_file.is_symlink(), artifact_file
+              assert artifact_file.stat().st_size <= 10 * 1024 * 1024, artifact_file
           print(json.dumps(record, ensure_ascii=False, indent=2))
           EOF
 

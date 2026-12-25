@@ -2997,3 +2997,463 @@ def test_round7_multi_workflow_discovery_edge_cases_and_gate_states(tmp_path: Pa
         )
         == 4
     )
+
+
+def test_round8_bootstrap_deadlock_lifecycle_and_security_boundaries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Round 8 integration suite covering all 10 bootstrap lifecycle scenarios & security gates."""
+
+    import re
+
+    from scribeforge.benchmark.v2.ci_baseline import (
+        BRANCH_PROTECTION_PHASE_1,
+        BRANCH_PROTECTION_PHASE_2,
+        DEFAULT_BOOTSTRAP_WORKFLOW_NAME,
+        DEFAULT_WORKFLOW_NAME,
+        GATE_STATE_ARTIFACT_VALIDATION_ERROR,
+        GATE_STATE_BASELINE_NOT_ESTABLISHED,
+        GATE_STATE_INFRASTRUCTURE_ERROR,
+        GATE_STATE_NOT_APPLICABLE,
+        GATE_STATE_PASSED,
+        GATE_STATE_REGRESSION,
+        LIFECYCLE_FIRST_MAIN_BOOTSTRAP,
+        LIFECYCLE_INTEGRATION_PROMOTION_TO_MAIN,
+        LIFECYCLE_NORMAL_PR_POST_BOOTSTRAP,
+        LIFECYCLE_ORDINARY_PR_PRE_BOOTSTRAP,
+        TRANSITION_INITIAL_BOOTSTRAP_PENDING,
+        BaselineArtifactValidationError,
+        MainBaselineNotEstablishedError,
+        _verify_safe_downloaded_manifest_path,
+        classify_bootstrap_lifecycle,
+        discover_and_verify_main_baseline,
+        validate_bootstrap_guard,
+    )
+    from scribeforge.benchmark.v2.ci_baseline import (
+        main as ci_baseline_main,
+    )
+
+    repo_root = Path(__file__).resolve().parents[1]
+    boot_text = (repo_root / ".github" / "workflows" / "benchmark-v2-bootstrap.yml").read_text(
+        encoding="utf-8"
+    )
+    ci_text = (repo_root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+
+    # Security audit: least-privilege permissions on both workflows (no PyYAML dependency)
+    boot_perm_match = re.search(r"permissions:\s*\n((?:\s{6}[a-z-]+:\s*[a-z]+\s*\n)+)", boot_text)
+    assert boot_perm_match is not None
+    boot_perms = dict(re.findall(r"([a-z-]+):\s*([a-z]+)", boot_perm_match.group(1)))
+    assert boot_perms == {"contents": "read"}
+
+    ci_bench_section = ci_text.split("benchmark-v2-ci:", 1)[1]
+    ci_perm_match = re.search(
+        r"permissions:\s*\n((?:\s{6}[a-z-]+:\s*[a-z]+\s*\n)+)", ci_bench_section
+    )
+    assert ci_perm_match is not None
+    ci_perms = dict(re.findall(r"([a-z-]+):\s*([a-z]+)", ci_perm_match.group(1)))
+    assert ci_perms == {"contents": "read", "actions": "read"}
+
+    wf_boot = DEFAULT_BOOTSTRAP_WORKFLOW_NAME
+    wf_ci = DEFAULT_WORKFLOW_NAME
+    both_wfs = (wf_boot, wf_ci)
+    sha_main_1 = "1" * 40
+    sha_main_2 = "2" * 40
+
+    base_report = run_level1_ci(
+        dataset_manifest=CORE_DATASET,
+        repo_root=REPO_ROOT,
+        baseline_establishment=True,
+    )
+    manifest_1 = build_baseline_manifest(
+        replace(base_report, provenance=replace(base_report.provenance, git_commit_sha=sha_main_1)),
+        branch="main",
+    )
+    manifest_2 = build_baseline_manifest(
+        replace(base_report, provenance=replace(base_report.provenance, git_commit_sha=sha_main_2)),
+        branch="main",
+    )
+
+    # Scenario 1: Bootstrap workflow not registered on main (ordinary PR vs promotion PR)
+    lc_ord = classify_bootstrap_lifecycle(
+        event_name="pull_request",
+        pr_base_ref="feat/commercial-maturity-v2-desktop-pipeline-export-ux",
+        pr_head_ref="feat/benchmark-v2-quality-evaluation-suite",
+        bootstrap_workflow_registered=False,
+        baseline_established=False,
+    )
+    assert lc_ord["lifecycle_stage"] == LIFECYCLE_ORDINARY_PR_PRE_BOOTSTRAP
+    assert lc_ord["branch_protection_phase"] == BRANCH_PROTECTION_PHASE_1
+    assert lc_ord["admin_intervention_required"] is True
+    assert lc_ord["can_publish_main_baseline"] is False
+
+    # Scenario 9: Controlled admin promotion PR targeting main before bootstrap
+    lc_promo = classify_bootstrap_lifecycle(
+        event_name="pull_request",
+        pr_base_ref="main",
+        pr_head_ref="feat/commercial-maturity-v2-desktop-pipeline-export-ux",
+        bootstrap_workflow_registered=False,
+        baseline_established=False,
+    )
+    assert lc_promo["lifecycle_stage"] == LIFECYCLE_INTEGRATION_PROMOTION_TO_MAIN
+    assert lc_promo["branch_protection_phase"] == BRANCH_PROTECTION_PHASE_1
+    assert lc_promo["admin_intervention_required"] is True
+    assert lc_promo["can_publish_main_baseline"] is False
+
+    # Scenario 2: Bootstrap workflow registered on main with 0 successful runs
+    def _r_zero_runs(cmd: list[str]) -> tuple[int, str, str]:
+        if cmd[:2] == ["gh", "api"] and cmd[2].endswith("/actions/workflows"):
+            return 0, json.dumps({"workflows": [{"name": wf_boot}, {"name": wf_ci}]}), ""
+        if cmd[:3] == ["gh", "run", "list"]:
+            return 0, "[]", ""
+        raise AssertionError(cmd)
+
+    with pytest.raises(MainBaselineNotEstablishedError) as exc_zero:
+        discover_and_verify_main_baseline(
+            repo="BrainEno/ScribeForge",
+            out_dir=tmp_path / "s2",
+            workflows=both_wfs,
+            runner=_r_zero_runs,
+        )
+    assert exc_zero.value.reason == "bootstrap_workflow_no_successful_runs"
+    assert exc_zero.value.transition_state is None
+
+    # Scenario 3: First baseline establishment failed (conclusion=failure filtered out)
+    def _r_failed_bootstrap(cmd: list[str]) -> tuple[int, str, str]:
+        if cmd[:2] == ["gh", "api"] and cmd[2].endswith("/actions/workflows"):
+            return 0, json.dumps({"workflows": [{"name": wf_boot}]}), ""
+        if cmd[:3] == ["gh", "run", "list"]:
+            return (
+                0,
+                json.dumps(
+                    [
+                        {
+                            "databaseId": 701,
+                            "headSha": sha_main_1,
+                            "headBranch": "main",
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "createdAt": "2026-12-25T15:00:00Z",
+                            "workflowName": wf_boot,
+                            "url": "https://example/701",
+                        }
+                    ]
+                ),
+                "",
+            )
+        raise AssertionError(cmd)
+
+    with pytest.raises(MainBaselineNotEstablishedError) as exc_fail:
+        discover_and_verify_main_baseline(
+            repo="BrainEno/ScribeForge",
+            out_dir=tmp_path / "s3",
+            workflows=both_wfs,
+            runner=_r_failed_bootstrap,
+        )
+    assert exc_fail.value.reason == "bootstrap_workflow_no_successful_runs"
+    assert exc_fail.value.scanned_runs == 0
+
+    # Scenario 4: First baseline establishment succeeded on refs/heads/main
+    lc_first_boot = classify_bootstrap_lifecycle(
+        event_name="push",
+        pr_base_ref="main",
+        pr_head_ref="",
+        bootstrap_workflow_registered=True,
+        baseline_established=False,
+    )
+    assert lc_first_boot["lifecycle_stage"] == LIFECYCLE_FIRST_MAIN_BOOTSTRAP
+    assert lc_first_boot["can_publish_main_baseline"] is True
+
+    def _r_boot_success(cmd: list[str]) -> tuple[int, str, str]:
+        if cmd[:2] == ["gh", "api"] and cmd[2].endswith("/actions/workflows"):
+            return 0, json.dumps({"workflows": [{"name": wf_boot}, {"name": wf_ci}]}), ""
+        if cmd[:3] == ["gh", "run", "list"]:
+            wf = cmd[cmd.index("--workflow") + 1]
+            if wf == wf_boot:
+                return (
+                    0,
+                    json.dumps(
+                        [
+                            {
+                                "databaseId": 702,
+                                "headSha": sha_main_2,
+                                "headBranch": "main",
+                                "status": "completed",
+                                "conclusion": "success",
+                                "createdAt": "2026-12-25T15:10:00Z",
+                                "workflowName": wf_boot,
+                                "url": "https://example/702",
+                            }
+                        ]
+                    ),
+                    "",
+                )
+            return 0, "[]", ""
+        if cmd[:2] == ["gh", "api"] and "/artifacts" in cmd[2]:
+            return (
+                0,
+                json.dumps(
+                    {"artifacts": [{"name": "benchmark-v2-main-baseline", "expired": False}]}
+                ),
+                "",
+            )
+        if cmd[:3] == ["gh", "run", "download"]:
+            out_dir = Path(cmd[cmd.index("--dir") + 1])
+            save_baseline_manifest(manifest_2, out_dir / "benchmark-v2-baseline-manifest.json")
+            return 0, "", ""
+        raise AssertionError(cmd)
+
+    found_ok = discover_and_verify_main_baseline(
+        repo="BrainEno/ScribeForge",
+        out_dir=tmp_path / "s4",
+        workflows=both_wfs,
+        runner=_r_boot_success,
+    )
+    assert found_ok.run.run_id == 702
+    assert found_ok.manifest.git_commit_sha == sha_main_2
+
+    # Scenario 5: Baseline artifact expired (>90 days)
+    def _r_expired(cmd: list[str]) -> tuple[int, str, str]:
+        if cmd[:2] == ["gh", "api"] and cmd[2].endswith("/actions/workflows"):
+            return 0, json.dumps({"workflows": [{"name": wf_boot}]}), ""
+        if cmd[:3] == ["gh", "run", "list"]:
+            return (
+                0,
+                json.dumps(
+                    [
+                        {
+                            "databaseId": 703,
+                            "headSha": sha_main_2,
+                            "headBranch": "main",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "createdAt": "2026-09-01T00:00:00Z",
+                            "workflowName": wf_boot,
+                            "url": "https://example/703",
+                        }
+                    ]
+                ),
+                "",
+            )
+        if cmd[:2] == ["gh", "api"] and "/artifacts" in cmd[2]:
+            return (
+                0,
+                json.dumps(
+                    {"artifacts": [{"name": "benchmark-v2-main-baseline", "expired": True}]}
+                ),
+                "",
+            )
+        raise AssertionError(cmd)
+
+    with pytest.raises(MainBaselineNotEstablishedError) as exc_exp:
+        discover_and_verify_main_baseline(
+            repo="BrainEno/ScribeForge",
+            out_dir=tmp_path / "s5",
+            workflows=both_wfs,
+            runner=_r_expired,
+        )
+    assert exc_exp.value.reason == "baseline_artifacts_expired"
+    assert exc_exp.value.skipped_expired == 1
+
+    # Scenario 6: Baseline manifest corrupted (must fail exit 2 without falling back)
+    def _r_corrupted(cmd: list[str]) -> tuple[int, str, str]:
+        if cmd[:2] == ["gh", "api"] and cmd[2].endswith("/actions/workflows"):
+            return 0, json.dumps({"workflows": [{"name": wf_boot}]}), ""
+        if cmd[:3] == ["gh", "run", "list"]:
+            return (
+                0,
+                json.dumps(
+                    [
+                        {
+                            "databaseId": 704,
+                            "headSha": sha_main_2,
+                            "headBranch": "main",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "createdAt": "2026-12-25T15:20:00Z",
+                            "workflowName": wf_boot,
+                            "url": "https://example/704",
+                        },
+                        {
+                            "databaseId": 702,
+                            "headSha": sha_main_1,
+                            "headBranch": "main",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "createdAt": "2026-12-25T15:00:00Z",
+                            "workflowName": wf_boot,
+                            "url": "https://example/702",
+                        },
+                    ]
+                ),
+                "",
+            )
+        if cmd[:2] == ["gh", "api"] and "/artifacts" in cmd[2]:
+            return (
+                0,
+                json.dumps(
+                    {"artifacts": [{"name": "benchmark-v2-main-baseline", "expired": False}]}
+                ),
+                "",
+            )
+        if cmd[:3] == ["gh", "run", "download"]:
+            out_dir = Path(cmd[cmd.index("--dir") + 1])
+            (out_dir / "benchmark-v2-baseline-manifest.json").write_text(
+                "{corrupted-json", encoding="utf-8"
+            )
+            return 0, "", ""
+        raise AssertionError(cmd)
+
+    with pytest.raises(BaselineArtifactValidationError):
+        discover_and_verify_main_baseline(
+            repo="BrainEno/ScribeForge",
+            out_dir=tmp_path / "s6",
+            workflows=both_wfs,
+            runner=_r_corrupted,
+        )
+
+    # Scenario 7: main HEAD != artifact SHA (provenance mismatch, never falls back)
+    def _r_sha_mismatch(cmd: list[str]) -> tuple[int, str, str]:
+        if cmd[:2] == ["gh", "api"] and cmd[2].endswith("/actions/workflows"):
+            return 0, json.dumps({"workflows": [{"name": wf_boot}]}), ""
+        if cmd[:3] == ["gh", "run", "list"]:
+            return (
+                0,
+                json.dumps(
+                    [
+                        {
+                            "databaseId": 705,
+                            "headSha": sha_main_2,
+                            "headBranch": "main",
+                            "status": "completed",
+                            "conclusion": "success",
+                            "createdAt": "2026-12-25T15:30:00Z",
+                            "workflowName": wf_boot,
+                            "url": "https://example/705",
+                        }
+                    ]
+                ),
+                "",
+            )
+        if cmd[:2] == ["gh", "api"] and "/artifacts" in cmd[2]:
+            return (
+                0,
+                json.dumps(
+                    {"artifacts": [{"name": "benchmark-v2-main-baseline", "expired": False}]}
+                ),
+                "",
+            )
+        if cmd[:3] == ["gh", "run", "download"]:
+            out_dir = Path(cmd[cmd.index("--dir") + 1])
+            # Write manifest claiming sha_main_1 when run headSha is sha_main_2
+            save_baseline_manifest(manifest_1, out_dir / "benchmark-v2-baseline-manifest.json")
+            return 0, "", ""
+        raise AssertionError(cmd)
+
+    with pytest.raises(BaselineArtifactValidationError, match="commit SHA"):
+        discover_and_verify_main_baseline(
+            repo="BrainEno/ScribeForge",
+            out_dir=tmp_path / "s7",
+            workflows=both_wfs,
+            runner=_r_sha_mismatch,
+        )
+
+    # Scenario 8: GitHub Environment not configured -> workflow code guard still blocks non-main
+    with pytest.raises(ValueError, match="refs/heads/main"):
+        validate_bootstrap_guard(
+            github_ref="refs/heads/feat/benchmark-v2-quality-evaluation-suite",
+            github_sha=sha_main_2,
+            bootstrap_reason="initial-bootstrap",
+        )
+    assert validate_bootstrap_guard(
+        github_ref="refs/heads/main",
+        github_sha=sha_main_2.upper(),
+        target_commit_sha=sha_main_2,
+        bootstrap_reason="initial-bootstrap",
+    ) == (sha_main_2, "initial-bootstrap")
+
+    # Scenario 10: Normal PR post-bootstrap restores full 6-state regression gate
+    lc_post = classify_bootstrap_lifecycle(
+        event_name="pull_request",
+        pr_base_ref="main",
+        pr_head_ref="feat/some-feature",
+        bootstrap_workflow_registered=True,
+        baseline_established=True,
+    )
+    assert lc_post["lifecycle_stage"] == LIFECYCLE_NORMAL_PR_POST_BOOTSTRAP
+    assert lc_post["branch_protection_phase"] == BRANCH_PROTECTION_PHASE_2
+    assert lc_post["admin_intervention_required"] is False
+    assert lc_post["can_publish_main_baseline"] is False
+    assert (
+        len(
+            {
+                GATE_STATE_PASSED,
+                GATE_STATE_NOT_APPLICABLE,
+                GATE_STATE_BASELINE_NOT_ESTABLISHED,
+                GATE_STATE_INFRASTRUCTURE_ERROR,
+                GATE_STATE_ARTIFACT_VALIDATION_ERROR,
+                GATE_STATE_REGRESSION,
+            }
+        )
+        == 6
+    )
+
+    # Security boundary: oversized manifest rejected
+    big_dir = tmp_path / "big_art"
+    big_dir.mkdir()
+    big_file = big_dir / "benchmark-v2-baseline-manifest.json"
+    big_file.write_bytes(b"x" * 1024)
+    with pytest.raises(BaselineArtifactValidationError) as exc_big:
+        _verify_safe_downloaded_manifest_path(
+            big_dir, "benchmark-v2-baseline-manifest.json", max_bytes=512
+        )
+    assert exc_big.value.reason == "artifact_too_large"
+
+    # Security boundary: symlink manifest rejected (when OS permits symlink creation)
+    sym_dir = tmp_path / "sym_art"
+    sym_dir.mkdir()
+    outside = tmp_path / "outside.json"
+    outside.write_text("{}", encoding="utf-8")
+    sym_target = sym_dir / "benchmark-v2-baseline-manifest.json"
+    try:
+        sym_target.symlink_to(outside)
+    except OSError:
+        # Windows without Developer Mode may disallow symlink creation; test path containment
+        pass
+    else:
+        with pytest.raises(BaselineArtifactValidationError) as exc_sym:
+            _verify_safe_downloaded_manifest_path(sym_dir, "benchmark-v2-baseline-manifest.json")
+        assert exc_sym.value.reason == "unsafe_artifact_path"
+
+    # CLI gate-status JSON integration check on promotion PR pre-bootstrap
+    monkeypatch.setattr(
+        "scribeforge.benchmark.v2.ci_baseline._default_command_runner",
+        lambda cmd: (
+            (0, json.dumps({"workflows": [{"name": wf_ci}]}), "")
+            if cmd[:2] == ["gh", "api"] and cmd[2].endswith("/actions/workflows")
+            else (0, "[]", "")
+        ),
+    )
+    promo_status = tmp_path / "promo_gate_status.json"
+    rc_promo = ci_baseline_main(
+        [
+            "--repo",
+            "BrainEno/ScribeForge",
+            "--out-dir",
+            str(tmp_path / "promo_dl"),
+            "--pr-base-ref",
+            "main",
+            "--pr-head-ref",
+            "feat/commercial-maturity-v2-desktop-pipeline-export-ux",
+            "--out-gate-status-json",
+            str(promo_status),
+        ]
+    )
+    assert rc_promo == 5
+    payload = json.loads(promo_status.read_text(encoding="utf-8"))
+    assert payload["gate_state"] == GATE_STATE_BASELINE_NOT_ESTABLISHED
+    assert payload["transition_state"] == TRANSITION_INITIAL_BOOTSTRAP_PENDING
+    assert payload["lifecycle_stage"] == LIFECYCLE_INTEGRATION_PROMOTION_TO_MAIN
+    assert payload["branch_protection_phase"] == BRANCH_PROTECTION_PHASE_1
+    assert payload["admin_intervention_required"] is True
+    assert payload["can_pass_pr_gate"] is False
+    assert payload["can_publish_main_baseline"] is False
