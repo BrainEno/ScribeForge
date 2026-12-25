@@ -180,17 +180,29 @@ def verify_baseline_artifact_manifest(
     expected_branch: str | None = None,
     expected_commit_sha: str | None = None,
     expected_level: str | None = None,
+    expected_schema_version: int | None = None,
 ) -> BenchmarkBaselineManifest:
     """Strictly validate a downloaded CI baseline artifact manifest.
 
-    Rejects raw reports, non-manifest JSON, internal metadata/report provenance
-    contradictions, branch mismatches, commit SHA mismatches, level mismatches,
-    and non-real modes claiming real OCR model accuracy.
+    Rejects raw reports, non-manifest JSON, missing or wrongly typed fields,
+    internal metadata/report provenance contradictions across all top-level
+    fields, branch/commit/level/schema mismatches, and non-real modes claiming
+    real OCR model accuracy.
     """
 
     manifest = load_baseline_manifest(path)
     report = manifest.report
 
+    if manifest.benchmark_schema_version != report.schema_version:
+        raise ValueError(
+            f"baseline manifest benchmark_schema_version ({manifest.benchmark_schema_version}) "
+            f"disagrees with embedded report schema_version ({report.schema_version})"
+        )
+    if manifest.dataset_id != report.provenance.dataset_id:
+        raise ValueError(
+            f"baseline manifest dataset_id ({manifest.dataset_id!r}) disagrees with "
+            f"embedded report provenance ({report.provenance.dataset_id!r})"
+        )
     if manifest.dataset_fingerprint != report.provenance.dataset_sha256:
         raise ValueError(
             "baseline manifest dataset_fingerprint disagrees with embedded report provenance"
@@ -209,12 +221,29 @@ def verify_baseline_artifact_manifest(
             f"baseline manifest evaluation_mode ({manifest.evaluation_mode}) disagrees with "
             f"embedded report ({report.evaluation_mode})"
         )
+    if manifest.is_real_model_accuracy != report.is_real_model_accuracy:
+        raise ValueError(
+            f"baseline manifest is_real_model_accuracy ({manifest.is_real_model_accuracy}) "
+            f"disagrees with embedded report ({report.is_real_model_accuracy})"
+        )
+    if manifest.hardware.fingerprint() != report.provenance.hardware.fingerprint():
+        raise ValueError(
+            "baseline manifest hardware profile disagrees with embedded report provenance"
+        )
     if manifest.evaluation_mode in {"oracle_self_check", "simulated_predictions"} and (
         manifest.is_real_model_accuracy or report.is_real_model_accuracy
     ):
         raise ValueError(
             f"baseline manifest in {manifest.evaluation_mode} mode cannot claim "
             "is_real_model_accuracy=True"
+        )
+    if (
+        expected_schema_version is not None
+        and manifest.benchmark_schema_version != expected_schema_version
+    ):
+        raise ValueError(
+            f"baseline manifest benchmark_schema_version mismatch: expected "
+            f"{expected_schema_version!r}, got {manifest.benchmark_schema_version!r}"
         )
     if expected_branch is not None and manifest.branch != expected_branch:
         raise ValueError(
@@ -512,6 +541,7 @@ def compare_with_baseline_path(
     expected_branch: str | None = None,
     expected_commit_sha: str | None = None,
     expected_level: str | None = None,
+    expected_schema_version: int | None = None,
 ) -> BenchmarkV2Comparison:
     """Compare ``current`` against a baseline report or manifest path; never pass if missing."""
 
@@ -541,12 +571,14 @@ def compare_with_baseline_path(
         or expected_branch is not None
         or expected_commit_sha is not None
         or expected_level is not None
+        or expected_schema_version is not None
     ):
         manifest = verify_baseline_artifact_manifest(
             baseline_path,
             expected_branch=expected_branch,
             expected_commit_sha=expected_commit_sha,
             expected_level=expected_level,
+            expected_schema_version=expected_schema_version,
         )
         baseline = manifest.report
     else:

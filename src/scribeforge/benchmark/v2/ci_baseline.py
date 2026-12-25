@@ -1,0 +1,385 @@
+"""Fail-closed GitHub Actions main-branch baseline artifact discovery & verification.
+
+Ensures PR regression gates never disguise GitHub API, permission, or download
+failures as a missing baseline, never let an older baseline override a newer
+successful main baseline, and strictly verify every downloaded manifest against
+the exact main CI run head SHA, branch, benchmark level, and schema version.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from scribeforge.benchmark.v2.compare import (
+    is_ci_job_passing,
+    verify_baseline_artifact_manifest,
+)
+from scribeforge.benchmark.v2.models import SCHEMA_VERSION, BenchmarkBaselineManifest
+
+DEFAULT_BASELINE_ARTIFACT_NAME = "benchmark-v2-main-baseline"
+DEFAULT_MANIFEST_FILENAME = "benchmark-v2-baseline-manifest.json"
+DEFAULT_WORKFLOW_NAME = "CI"
+DEFAULT_BRANCH = "main"
+DEFAULT_SCAN_LIMIT = 20
+
+EXIT_OK = 0
+EXIT_VALIDATION_ERROR = 2
+EXIT_BASELINE_NOT_ESTABLISHED = 5
+EXIT_INFRA_ERROR = 6
+
+
+class BaselineDiscoveryInfraError(RuntimeError):
+    """Raised when GitHub API query, auth/permissions, or artifact download fails."""
+
+
+class BaselineArtifactValidationError(ValueError):
+    """Raised when a downloaded baseline artifact fails provenance/integrity checks."""
+
+
+class MainBaselineNotEstablishedError(FileNotFoundError):
+    """Raised when zero non-expired main baseline artifacts exist across scanned runs."""
+
+
+@dataclass(frozen=True)
+class MainCIRunCandidate:
+    run_id: int
+    head_sha: str
+    head_branch: str
+    status: str
+    conclusion: str
+    created_at: str
+    workflow_name: str
+    url: str
+
+
+@dataclass(frozen=True)
+class DiscoveredMainBaseline:
+    run: MainCIRunCandidate
+    manifest_path: Path
+    manifest: BenchmarkBaselineManifest
+    scanned_runs: int
+    skipped_no_artifact: int
+    skipped_expired: int
+
+
+CommandRunner = Callable[[list[str]], tuple[int, str, str]]
+
+
+def _default_command_runner(cmd: list[str]) -> tuple[int, str, str]:
+    completed = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    return completed.returncode, completed.stdout, completed.stderr
+
+
+def filter_and_sort_main_runs(
+    raw_runs: list[dict[str, Any]],
+    *,
+    expected_branch: str = DEFAULT_BRANCH,
+    expected_workflow: str = DEFAULT_WORKFLOW_NAME,
+) -> list[MainCIRunCandidate]:
+    """Filter strictly to completed, successful runs on the target branch & workflow, newest first."""
+
+    candidates: list[MainCIRunCandidate] = []
+    for item in raw_runs:
+        if not isinstance(item, dict):
+            continue
+        branch = str(item.get("headBranch") or "")
+        status = str(item.get("status") or "").strip().lower()
+        conclusion = str(item.get("conclusion") or "").strip().lower()
+        wf_name = str(item.get("workflowName") or expected_workflow)
+        run_id_raw = item.get("databaseId")
+        head_sha = str(item.get("headSha") or "").strip()
+        created_at = str(item.get("createdAt") or "").strip()
+        url = str(item.get("url") or "").strip()
+
+        if branch != expected_branch:
+            continue
+        if expected_workflow and wf_name != expected_workflow:
+            continue
+        if status != "completed" or not is_ci_job_passing(conclusion):
+            continue
+        if type(run_id_raw) is not int or not head_sha:
+            continue
+
+        candidates.append(
+            MainCIRunCandidate(
+                run_id=run_id_raw,
+                head_sha=head_sha,
+                head_branch=branch,
+                status=status,
+                conclusion=conclusion,
+                created_at=created_at,
+                workflow_name=wf_name,
+                url=url,
+            )
+        )
+
+    # Strictly newest first (createdAt ISO-8601 UTC desc, then run_id desc)
+    candidates.sort(key=lambda r: (r.created_at, r.run_id), reverse=True)
+    return candidates
+
+
+def classify_run_baseline_artifact(
+    artifacts_payload: dict[str, Any],
+    *,
+    artifact_name: str = DEFAULT_BASELINE_ARTIFACT_NAME,
+) -> str:
+    """Return ``available``, ``expired``, or ``missing`` for a run's artifacts API payload."""
+
+    artifacts = artifacts_payload.get("artifacts")
+    if not isinstance(artifacts, list):
+        raise BaselineDiscoveryInfraError(
+            "unexpected GitHub artifacts API response: missing 'artifacts' list"
+        )
+    saw_expired = False
+    for art in artifacts:
+        if not isinstance(art, dict):
+            continue
+        if art.get("name") != artifact_name:
+            continue
+        if art.get("expired") is True:
+            saw_expired = True
+            continue
+        return "available"
+    return "expired" if saw_expired else "missing"
+
+
+def discover_and_verify_main_baseline(
+    *,
+    repo: str,
+    out_dir: Path,
+    branch: str = DEFAULT_BRANCH,
+    workflow: str = DEFAULT_WORKFLOW_NAME,
+    artifact_name: str = DEFAULT_BASELINE_ARTIFACT_NAME,
+    manifest_filename: str = DEFAULT_MANIFEST_FILENAME,
+    expected_level: str = "level1_ci",
+    expected_schema_version: int = SCHEMA_VERSION,
+    limit: int = DEFAULT_SCAN_LIMIT,
+    runner: CommandRunner = _default_command_runner,
+) -> DiscoveredMainBaseline:
+    """Locate, download, and verify the newest valid main-branch Benchmark 2.0 baseline.
+
+    Raises:
+        BaselineDiscoveryInfraError: on any ``gh`` API query, auth/permission, or download failure.
+        BaselineArtifactValidationError: when the newest available artifact is corrupted or fails
+            branch/commit/level/schema provenance checks (never falls back to an older run).
+        MainBaselineNotEstablishedError: when zero non-expired baseline artifacts exist across
+            the scanned successful main runs.
+    """
+
+    list_cmd = [
+        "gh",
+        "run",
+        "list",
+        "--repo",
+        repo,
+        "--branch",
+        branch,
+        "--workflow",
+        workflow,
+        "--status",
+        "success",
+        "--limit",
+        str(limit),
+        "--json",
+        "databaseId,headSha,headBranch,status,conclusion,createdAt,workflowName,url",
+    ]
+    rc, stdout, stderr = runner(list_cmd)
+    if rc != 0:
+        raise BaselineDiscoveryInfraError(
+            f"GitHub Actions run list query failed (exit={rc}) for {repo}@{branch} "
+            f"workflow={workflow!r}: {stderr.strip() or stdout.strip()}"
+        )
+    try:
+        raw_runs = json.loads(stdout)
+    except json.JSONDecodeError as exc:
+        raise BaselineDiscoveryInfraError(
+            f"invalid JSON returned by gh run list for {repo}@{branch}: {exc}"
+        ) from exc
+    if not isinstance(raw_runs, list):
+        raise BaselineDiscoveryInfraError(
+            f"expected JSON list from gh run list, got {type(raw_runs).__name__}"
+        )
+
+    candidates = filter_and_sort_main_runs(
+        raw_runs,
+        expected_branch=branch,
+        expected_workflow=workflow,
+    )
+
+    skipped_no_artifact = 0
+    skipped_expired = 0
+    selected_run: MainCIRunCandidate | None = None
+
+    for run in candidates:
+        art_cmd = ["gh", "api", f"repos/{repo}/actions/runs/{run.run_id}/artifacts"]
+        a_rc, a_out, a_err = runner(art_cmd)
+        if a_rc != 0:
+            raise BaselineDiscoveryInfraError(
+                f"GitHub artifacts API query failed (exit={a_rc}) for run {run.run_id}: "
+                f"{a_err.strip() or a_out.strip()}"
+            )
+        try:
+            art_payload = json.loads(a_out)
+        except json.JSONDecodeError as exc:
+            raise BaselineDiscoveryInfraError(
+                f"invalid JSON from artifacts API for run {run.run_id}: {exc}"
+            ) from exc
+        if not isinstance(art_payload, dict):
+            raise BaselineDiscoveryInfraError(
+                f"expected JSON object from artifacts API for run {run.run_id}"
+            )
+
+        art_state = classify_run_baseline_artifact(art_payload, artifact_name=artifact_name)
+        if art_state == "missing":
+            skipped_no_artifact += 1
+            continue
+        if art_state == "expired":
+            skipped_expired += 1
+            continue
+        selected_run = run
+        break
+
+    if selected_run is None:
+        raise MainBaselineNotEstablishedError(
+            f"no non-expired '{artifact_name}' artifact found across {len(candidates)} "
+            f"successful '{workflow}' runs on '{branch}' "
+            f"(no_artifact={skipped_no_artifact}, expired={skipped_expired}, limit={limit})"
+        )
+
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    dl_cmd = [
+        "gh",
+        "run",
+        "download",
+        str(selected_run.run_id),
+        "--repo",
+        repo,
+        "--name",
+        artifact_name,
+        "--dir",
+        str(out_dir),
+    ]
+    d_rc, d_out, d_err = runner(dl_cmd)
+    if d_rc != 0:
+        raise BaselineDiscoveryInfraError(
+            f"failed to download '{artifact_name}' from run {selected_run.run_id} "
+            f"(exit={d_rc}): {d_err.strip() or d_out.strip()}"
+        )
+
+    manifest_path = out_dir / manifest_filename
+    if not manifest_path.is_file():
+        raise BaselineArtifactValidationError(
+            f"downloaded '{artifact_name}' from run {selected_run.run_id} is missing "
+            f"required manifest file '{manifest_filename}'"
+        )
+
+    try:
+        manifest = verify_baseline_artifact_manifest(
+            manifest_path,
+            expected_branch=branch,
+            expected_commit_sha=selected_run.head_sha,
+            expected_level=expected_level,
+            expected_schema_version=expected_schema_version,
+        )
+    except (OSError, ValueError, TypeError) as exc:
+        raise BaselineArtifactValidationError(
+            f"baseline manifest from {branch} run {selected_run.run_id} "
+            f"(head={selected_run.head_sha}) failed verification: {exc}"
+        ) from exc
+
+    return DiscoveredMainBaseline(
+        run=selected_run,
+        manifest_path=manifest_path,
+        manifest=manifest,
+        scanned_runs=len(candidates),
+        skipped_no_artifact=skipped_no_artifact,
+        skipped_expired=skipped_expired,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Discover, download, and verify the latest main-branch Benchmark 2.0 baseline "
+            "artifact from GitHub Actions (fail-closed)."
+        )
+    )
+    parser.add_argument("--repo", required=True, help="GitHub repository (owner/name).")
+    parser.add_argument("--out-dir", type=Path, required=True, help="Download directory.")
+    parser.add_argument("--branch", default=DEFAULT_BRANCH)
+    parser.add_argument("--workflow", default=DEFAULT_WORKFLOW_NAME)
+    parser.add_argument("--artifact-name", default=DEFAULT_BASELINE_ARTIFACT_NAME)
+    parser.add_argument("--expected-level", default="level1_ci")
+    parser.add_argument("--limit", type=int, default=DEFAULT_SCAN_LIMIT)
+    parser.add_argument(
+        "--out-meta-json",
+        type=Path,
+        default=None,
+        help="Optional path to write discovered baseline metadata JSON.",
+    )
+    args = parser.parse_args(argv)
+
+    try:
+        found = discover_and_verify_main_baseline(
+            repo=args.repo,
+            out_dir=args.out_dir,
+            branch=args.branch,
+            workflow=args.workflow,
+            artifact_name=args.artifact_name,
+            expected_level=args.expected_level,
+            limit=args.limit,
+        )
+    except MainBaselineNotEstablishedError as exc:
+        print(f"::error::{exc}", file=sys.stderr)
+        return EXIT_BASELINE_NOT_ESTABLISHED
+    except BaselineDiscoveryInfraError as exc:
+        print(f"::error::CI baseline discovery infrastructure error: {exc}", file=sys.stderr)
+        return EXIT_INFRA_ERROR
+    except BaselineArtifactValidationError as exc:
+        print(f"::error::CI baseline artifact validation error: {exc}", file=sys.stderr)
+        return EXIT_VALIDATION_ERROR
+
+    meta = {
+        "run_id": found.run.run_id,
+        "head_sha": found.run.head_sha,
+        "branch": found.run.head_branch,
+        "created_at": found.run.created_at,
+        "url": found.run.url,
+        "manifest_path": str(found.manifest_path),
+        "dataset_id": found.manifest.dataset_id,
+        "dataset_fingerprint": found.manifest.dataset_fingerprint,
+        "benchmark_schema_version": found.manifest.benchmark_schema_version,
+        "evaluator_version": found.manifest.evaluator_version,
+        "scanned_runs": found.scanned_runs,
+        "skipped_no_artifact": found.skipped_no_artifact,
+        "skipped_expired": found.skipped_expired,
+    }
+    if args.out_meta_json is not None:
+        args.out_meta_json.parent.mkdir(parents=True, exist_ok=True)
+        args.out_meta_json.write_text(
+            json.dumps(meta, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    print(json.dumps(meta, ensure_ascii=False, indent=2))
+    return EXIT_OK
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -161,6 +161,12 @@ jobs:
           print("EPUBCheck 5.4.0 positive & negative controls verified via Benchmark 2.0 evaluator.")
           EOF
 
+      - name: Reject manual baseline bootstrap from non-main branches
+        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Formal Benchmark 2.0 main baseline bootstrap is permitted ONLY on refs/heads/main (got '${{ github.ref }}'). Feature branches cannot publish 'benchmark-v2-main-baseline'."
+          exit 1
+
       - name: Run Benchmark 2.0 Level 1 CI suite & export versioned baseline manifest
         run: |
           EXTRA_FLAGS=""
@@ -183,13 +189,14 @@ jobs:
           python - << 'EOF'
           import os
           from pathlib import Path
-          from scribeforge.benchmark.v2 import verify_baseline_artifact_manifest
+          from scribeforge.benchmark.v2 import SCHEMA_VERSION, verify_baseline_artifact_manifest
 
           manifest = verify_baseline_artifact_manifest(
               Path("benchmark-v2-baseline-manifest.json"),
               expected_branch="main",
               expected_commit_sha=os.environ["GITHUB_SHA"],
               expected_level="level1_ci",
+              expected_schema_version=SCHEMA_VERSION,
           )
           assert manifest.report.baseline_establishment is True
           assert manifest.report.is_real_model_accuracy is False
@@ -215,39 +222,30 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [ "${{ github.base_ref }}" != "main" ]; then
+            echo "::notice::PR base branch is '${{ github.base_ref }}' (not 'main'). Benchmark 2.0 PR gate still enforces the canonical 'main' baseline and will never substitute feature-branch artifacts."
+          fi
+
           BASELINE_DIR="main-baseline"
           BASELINE_FILE="$BASELINE_DIR/benchmark-v2-baseline-manifest.json"
-          BASELINE_RUN_ID=""
-          BASELINE_COMMIT_SHA=""
+          META_FILE="main-baseline-meta.json"
 
-          RUN_LINES=$(gh run list \
+          set +e
+          python -m scribeforge.benchmark.v2.ci_baseline \
             --repo "${{ github.repository }}" \
+            --out-dir "$BASELINE_DIR" \
             --branch main \
             --workflow CI \
-            --status success \
+            --expected-level level1_ci \
             --limit 20 \
-            --json databaseId,headSha \
-            --jq '.[] | "\(.databaseId) \(.headSha)"' 2>/dev/null || true)
+            --out-meta-json "$META_FILE"
+          DISCOVER_RC=$?
+          set -e
 
-          while IFS=' ' read -r rid head_sha; do
-            [ -z "$rid" ] && continue
-            rm -rf "$BASELINE_DIR"
-            mkdir -p "$BASELINE_DIR"
-            if gh run download "$rid" \
-              --repo "${{ github.repository }}" \
-              --name benchmark-v2-main-baseline \
-              --dir "$BASELINE_DIR" 2>/dev/null; then
-              if [ -f "$BASELINE_FILE" ]; then
-                BASELINE_RUN_ID="$rid"
-                BASELINE_COMMIT_SHA="$head_sha"
-                echo "Downloaded main Benchmark 2.0 baseline from CI run $rid (commit $head_sha)"
-                break
-              fi
-            fi
-          done <<< "$RUN_LINES"
-
-          if [ -f "$BASELINE_FILE" ] && [ -n "$BASELINE_COMMIT_SHA" ]; then
-            echo "Verifying downloaded main baseline manifest (run=$BASELINE_RUN_ID, sha=$BASELINE_COMMIT_SHA) and running fail-closed comparison."
+          if [ "$DISCOVER_RC" -eq 0 ]; then
+            BASELINE_COMMIT_SHA=$(python -c "import json; print(json.load(open('$META_FILE', encoding='utf-8'))['head_sha'])")
+            SCHEMA_VER=$(python -c "from scribeforge.benchmark.v2 import SCHEMA_VERSION; print(SCHEMA_VERSION)")
+            echo "Running fail-closed PR comparison against verified main baseline ($BASELINE_COMMIT_SHA, schema v$SCHEMA_VER)."
             set +e
             python -m scribeforge benchmark-v2-compare \
               "$BASELINE_FILE" \
@@ -256,6 +254,7 @@ jobs:
               --expected-branch main \
               --expected-commit "$BASELINE_COMMIT_SHA" \
               --expected-level level1_ci \
+              --expected-schema-version "$SCHEMA_VER" \
               --json \
               --out benchmark-v2-comparison.json \
               --fail-on-regression \
@@ -268,6 +267,7 @@ jobs:
               --expected-branch main \
               --expected-commit "$BASELINE_COMMIT_SHA" \
               --expected-level level1_ci \
+              --expected-schema-version "$SCHEMA_VER" \
               --out benchmark-v2-comparison.md \
               --fail-on-regression \
               --fail-on-incomparable
@@ -275,7 +275,7 @@ jobs:
             set -e
             if [ "$JSON_RC" -ne 0 ]; then exit "$JSON_RC"; fi
             if [ "$MD_RC" -ne 0 ]; then exit "$MD_RC"; fi
-          else
+          elif [ "$DISCOVER_RC" -eq 5 ]; then
             echo "::error::No verified main branch 'benchmark-v2-main-baseline' artifact exists yet. Initialize the main baseline (push or workflow_dispatch on main) before PR regression gates can pass."
             rm -rf "$BASELINE_DIR"
             set +e
@@ -294,6 +294,9 @@ jobs:
             if [ "$JSON_RC" -ne 0 ]; then exit "$JSON_RC"; fi
             if [ "$MD_RC" -ne 0 ]; then exit "$MD_RC"; fi
             exit 5
+          else
+            echo "::error::CI baseline discovery or artifact provenance verification failed (exit=$DISCOVER_RC); failing closed without disguising the error as missing baseline."
+            exit "$DISCOVER_RC"
           fi
 
       - name: Upload Benchmark 2.0 CI report artifacts

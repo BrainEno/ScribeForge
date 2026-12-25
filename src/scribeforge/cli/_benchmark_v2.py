@@ -131,6 +131,7 @@ def _cmd_benchmark_v2_compare(args: argparse.Namespace) -> int:
             expected_branch=args.expected_branch,
             expected_commit_sha=args.expected_commit,
             expected_level=args.expected_level,
+            expected_schema_version=args.expected_schema_version,
         )
     except (OSError, ValueError, TypeError) as exc:
         print(
@@ -310,6 +311,12 @@ def register_benchmark_v2_parsers(
         choices=("level1_ci", "level2_hardware", "level3_quality"),
         default=None,
         help="Require baseline manifest report level to match.",
+    )
+    cmp_p.add_argument(
+        "--expected-schema-version",
+        type=int,
+        default=None,
+        help="Require baseline manifest benchmark_schema_version to match.",
     )
     cmp_p.add_argument(
         "--allow-missing-baseline",

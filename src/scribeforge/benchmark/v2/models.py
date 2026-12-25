@@ -698,37 +698,131 @@ class BenchmarkBaselineManifest:
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> BenchmarkBaselineManifest:
-        if payload.get("manifest_version") != BASELINE_MANIFEST_VERSION:
-            raise ValueError(
-                f"unsupported baseline manifest_version: {payload.get('manifest_version')!r}"
-            )
-        report_raw = payload.get("report")
-        if not isinstance(report_raw, dict):
-            raise TypeError("baseline manifest missing 'report' object")
-        report = BenchmarkV2Report.from_dict(report_raw)
-        eval_mode = payload.get("evaluation_mode", report.evaluation_mode)
+        if not isinstance(payload, dict):
+            raise TypeError("baseline manifest payload must be a JSON object")
+
+        required_fields = (
+            "manifest_version",
+            "benchmark_schema_version",
+            "dataset_id",
+            "dataset_fingerprint",
+            "evaluator_version",
+            "git_commit_sha",
+            "branch",
+            "evaluation_mode",
+            "is_real_model_accuracy",
+            "hardware",
+            "created_at_utc",
+            "report",
+        )
+        missing = [k for k in required_fields if k not in payload]
+        if missing:
+            raise ValueError(f"baseline manifest missing required field(s): {', '.join(missing)}")
+
+        def _require_strict_int(key: str) -> int:
+            val = payload[key]
+            if type(val) is not int:
+                raise TypeError(
+                    f"baseline manifest field {key!r} must be an int, got {type(val).__name__}"
+                )
+            return val
+
+        def _require_non_empty_str(key: str) -> str:
+            val = payload[key]
+            if not isinstance(val, str) or not val.strip():
+                raise TypeError(
+                    f"baseline manifest field {key!r} must be a non-empty string, "
+                    f"got {type(val).__name__}"
+                )
+            return val
+
+        manifest_version = _require_strict_int("manifest_version")
+        if manifest_version != BASELINE_MANIFEST_VERSION:
+            raise ValueError(f"unsupported baseline manifest_version: {manifest_version!r}")
+
+        benchmark_schema_version = _require_strict_int("benchmark_schema_version")
+        dataset_id = _require_non_empty_str("dataset_id")
+        dataset_fingerprint = _require_non_empty_str("dataset_fingerprint")
+        evaluator_version = _require_non_empty_str("evaluator_version")
+        git_commit_sha = _require_non_empty_str("git_commit_sha")
+        branch = _require_non_empty_str("branch")
+        created_at_utc = _require_non_empty_str("created_at_utc")
+
+        eval_mode = _require_non_empty_str("evaluation_mode")
         if eval_mode not in VALID_EVALUATION_MODES:
             raise ValueError(f"unsupported baseline evaluation_mode: {eval_mode!r}")
+
+        is_real_model_accuracy = payload["is_real_model_accuracy"]
+        if not isinstance(is_real_model_accuracy, bool):
+            raise TypeError(
+                "baseline manifest field 'is_real_model_accuracy' must be a bool, "
+                f"got {type(is_real_model_accuracy).__name__}"
+            )
+
+        hw_raw = payload["hardware"]
+        if not isinstance(hw_raw, dict):
+            raise TypeError(
+                "baseline manifest field 'hardware' must be a JSON object, "
+                f"got {type(hw_raw).__name__}"
+            )
+        if not isinstance(hw_raw.get("os_platform"), str) or not hw_raw["os_platform"].strip():
+            raise TypeError("baseline manifest hardware.os_platform must be a non-empty string")
+        if not isinstance(hw_raw.get("cpu_model"), str) or not hw_raw["cpu_model"].strip():
+            raise TypeError("baseline manifest hardware.cpu_model must be a non-empty string")
+        if type(hw_raw.get("cpu_cores")) is not int or hw_raw["cpu_cores"] <= 0:
+            raise TypeError("baseline manifest hardware.cpu_cores must be a positive int")
+        ram_val = hw_raw.get("ram_total_gb")
+        if ram_val is not None and (
+            isinstance(ram_val, bool) or not isinstance(ram_val, (int, float))
+        ):
+            raise TypeError("baseline manifest hardware.ram_total_gb must be a number or null")
+        vram_val = hw_raw.get("vram_total_mib")
+        if vram_val is not None and type(vram_val) is not int:
+            raise TypeError("baseline manifest hardware.vram_total_mib must be an int or null")
+        rt_raw = hw_raw.get("runtime_versions", {})
+        if not isinstance(rt_raw, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in rt_raw.items()
+        ):
+            raise TypeError(
+                "baseline manifest hardware.runtime_versions must be a string-to-string object"
+            )
+        hardware = HardwareProfile(
+            os_platform=hw_raw["os_platform"],
+            cpu_model=hw_raw["cpu_model"],
+            cpu_cores=hw_raw["cpu_cores"],
+            ram_total_gb=float(ram_val) if ram_val is not None else None,
+            gpu_name=hw_raw.get("gpu_name") if isinstance(hw_raw.get("gpu_name"), str) else None,
+            vram_total_mib=vram_val,
+            os_version=(
+                hw_raw.get("os_version", "")
+                if isinstance(hw_raw.get("os_version", ""), str)
+                else ""
+            ),
+            gpu_driver_version=(
+                hw_raw.get("gpu_driver_version")
+                if isinstance(hw_raw.get("gpu_driver_version"), str)
+                else None
+            ),
+            runtime_versions=dict(rt_raw),
+        )
+
+        report_raw = payload["report"]
+        if not isinstance(report_raw, dict):
+            raise TypeError("baseline manifest field 'report' must be a JSON object")
+        report = BenchmarkV2Report.from_dict(report_raw)
+
         return cls(
-            manifest_version=BASELINE_MANIFEST_VERSION,
-            benchmark_schema_version=int(
-                payload.get("benchmark_schema_version", report.schema_version)
-            ),
-            dataset_id=str(payload.get("dataset_id", report.provenance.dataset_id)),
-            dataset_fingerprint=str(
-                payload.get("dataset_fingerprint", report.provenance.dataset_sha256)
-            ),
-            evaluator_version=str(
-                payload.get("evaluator_version", report.provenance.evaluator_version)
-            ),
-            git_commit_sha=str(payload.get("git_commit_sha", report.provenance.git_commit_sha)),
-            branch=str(payload.get("branch", "main")),
+            manifest_version=manifest_version,
+            benchmark_schema_version=benchmark_schema_version,
+            dataset_id=dataset_id,
+            dataset_fingerprint=dataset_fingerprint,
+            evaluator_version=evaluator_version,
+            git_commit_sha=git_commit_sha,
+            branch=branch,
             evaluation_mode=eval_mode,
-            is_real_model_accuracy=bool(
-                payload.get("is_real_model_accuracy", report.is_real_model_accuracy)
-            ),
-            hardware=report.provenance.hardware,
-            created_at_utc=str(payload.get("created_at_utc", report.provenance.timestamp_utc)),
+            is_real_model_accuracy=is_real_model_accuracy,
+            hardware=hardware,
+            created_at_utc=created_at_utc,
             report=report,
         )
 
@@ -780,13 +874,18 @@ def load_report_or_baseline_json(path: Path) -> BenchmarkV2Report:
         raise TypeError(f"benchmark v2 JSON must be an object: {path}")
     if "manifest_version" in payload and "report" in payload:
         manifest = BenchmarkBaselineManifest.from_dict(payload)
-        # Preserve manifest-declared schema/evaluator/fingerprint on loaded report
+        rep = manifest.report
         if (
-            manifest.dataset_fingerprint != manifest.report.provenance.dataset_sha256
-            or manifest.evaluator_version != manifest.report.provenance.evaluator_version
+            manifest.benchmark_schema_version != rep.schema_version
+            or manifest.dataset_id != rep.provenance.dataset_id
+            or manifest.dataset_fingerprint != rep.provenance.dataset_sha256
+            or manifest.evaluator_version != rep.provenance.evaluator_version
+            or manifest.git_commit_sha != rep.provenance.git_commit_sha
+            or manifest.evaluation_mode != rep.evaluation_mode
+            or manifest.is_real_model_accuracy != rep.is_real_model_accuracy
         ):
             raise ValueError("baseline manifest metadata disagrees with embedded report provenance")
-        return manifest.report
+        return rep
     return BenchmarkV2Report.from_dict(payload)
 
 

@@ -17,8 +17,12 @@ from scribeforge.benchmark.v2 import (
     EVALUATOR_VERSION,
     MIN_REPEATS_FOR_PERF_CLAIM,
     SCHEMA_VERSION,
+    BaselineArtifactValidationError,
+    BaselineDiscoveryInfraError,
+    BenchmarkBaselineManifest,
     DatasetV2Sample,
     DatasetValidationError,
+    MainBaselineNotEstablishedError,
     OCRSampleEvaluationInput,
     ProofingPairRecord,
     ResourceSnapshot,
@@ -30,12 +34,14 @@ from scribeforge.benchmark.v2 import (
     compare_with_baseline_path,
     compute_dataset_fingerprint,
     compute_dataset_sha256,
+    discover_and_verify_main_baseline,
     evaluate_document_structure,
     evaluate_epub_quality,
     evaluate_ocr_accuracy,
     evaluate_performance_from_telemetry,
     evaluate_proofing_risk,
     evaluate_resource_release,
+    filter_and_sort_main_runs,
     init_sample_scaffold,
     inspect_live_scribeforge_processes,
     is_ci_job_passing,
@@ -1895,3 +1901,312 @@ def test_round4_ci_conclusion_cancelled_is_never_passed() -> None:
     assert is_ci_job_passing("neutral") is False
     assert is_ci_job_passing("") is False
     assert is_ci_job_passing(None) is False
+    assert is_ci_job_passing("pending") is False
+
+
+# ---------------------------------------------------------------------------
+# Round 5: Strict Manifest Type/Field Integrity & Fail-Closed CI Discovery
+# ---------------------------------------------------------------------------
+
+
+def test_round5_manifest_strict_types_missing_fields_and_full_consistency(tmp_path: Path) -> None:
+    report = run_level1_ci(
+        dataset_manifest=CORE_DATASET,
+        repo_root=REPO_ROOT,
+        baseline_establishment=True,
+    )
+    sha = "3333333333333333333333333333333333333333"
+    report = replace(report, provenance=replace(report.provenance, git_commit_sha=sha))
+    valid_dict = build_baseline_manifest(report, branch="main").to_dict()
+
+    # 1. Missing required top-level fields must be rejected (no silent fallback)
+    for req_key in (
+        "manifest_version",
+        "benchmark_schema_version",
+        "dataset_id",
+        "dataset_fingerprint",
+        "evaluator_version",
+        "git_commit_sha",
+        "branch",
+        "evaluation_mode",
+        "is_real_model_accuracy",
+        "hardware",
+        "created_at_utc",
+        "report",
+    ):
+        broken = dict(valid_dict)
+        del broken[req_key]
+        with pytest.raises(ValueError, match="missing required field"):
+            BenchmarkBaselineManifest.from_dict(broken)
+
+    # 2. Strict type checks (forbid permissive bool()/str()/int() coercion)
+    for bad_key, bad_val in (
+        ("is_real_model_accuracy", "false"),
+        ("is_real_model_accuracy", 0),
+        ("benchmark_schema_version", True),
+        ("benchmark_schema_version", "3"),
+        ("manifest_version", True),
+        ("dataset_id", 123),
+        ("dataset_id", "   "),
+        ("branch", None),
+        ("hardware", "linux-x64"),
+    ):
+        bad_typed = dict(valid_dict)
+        bad_typed[bad_key] = bad_val
+        with pytest.raises(TypeError):
+            BenchmarkBaselineManifest.from_dict(bad_typed)
+
+    # 3. Every top-level vs embedded report mismatch must fail verify_baseline_artifact_manifest
+    mismatches: list[tuple[str, object, str]] = [
+        ("benchmark_schema_version", 99, "benchmark_schema_version"),
+        ("dataset_id", "other-dataset", "dataset_id"),
+        ("dataset_fingerprint", "0" * 64, "dataset_fingerprint"),
+        ("evaluator_version", "9.9.9", "evaluator_version"),
+        ("git_commit_sha", "4444444444444444444444444444444444444444", "git_commit_sha"),
+        ("evaluation_mode", "simulated_predictions", "evaluation_mode"),
+        ("is_real_model_accuracy", True, "is_real_model_accuracy"),
+    ]
+    for field_name, fake_val, expected_msg in mismatches:
+        tampered = json.loads(json.dumps(valid_dict))
+        tampered[field_name] = fake_val
+        p = tmp_path / f"tampered_{field_name}.json"
+        p.write_text(json.dumps(tampered), encoding="utf-8")
+        with pytest.raises(ValueError, match=expected_msg):
+            verify_baseline_artifact_manifest(p, expected_branch="main")
+
+    # 4. Hardware mismatch between top-level manifest and embedded report must fail
+    tampered_hw = json.loads(json.dumps(valid_dict))
+    tampered_hw["hardware"]["cpu_cores"] = int(tampered_hw["hardware"]["cpu_cores"]) + 99
+    p_hw = tmp_path / "tampered_hw.json"
+    p_hw.write_text(json.dumps(tampered_hw), encoding="utf-8")
+    with pytest.raises(ValueError, match="hardware"):
+        verify_baseline_artifact_manifest(p_hw, expected_branch="main")
+
+    # 5. CLI --expected-schema-version mismatch fails closed
+    valid_path = tmp_path / "valid_manifest.json"
+    valid_path.write_text(json.dumps(valid_dict), encoding="utf-8")
+    curr_path = tmp_path / "curr.json"
+    save_report_json(report, curr_path)
+    assert (
+        cli_main(
+            [
+                "benchmark-v2-compare",
+                str(valid_path),
+                str(curr_path),
+                "--require-manifest",
+                "--expected-branch",
+                "main",
+                "--expected-commit",
+                sha,
+                "--expected-level",
+                "level1_ci",
+                "--expected-schema-version",
+                str(SCHEMA_VERSION),
+            ]
+        )
+        == 0
+    )
+    assert (
+        cli_main(
+            [
+                "benchmark-v2-compare",
+                str(valid_path),
+                str(curr_path),
+                "--require-manifest",
+                "--expected-schema-version",
+                str(SCHEMA_VERSION + 1),
+            ]
+        )
+        != 0
+    )
+
+
+def test_round5_ci_baseline_discovery_selection_and_fail_closed_errors(tmp_path: Path) -> None:
+    base_report = run_level1_ci(
+        dataset_manifest=CORE_DATASET,
+        repo_root=REPO_ROOT,
+        baseline_establishment=True,
+    )
+    sha_old = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    sha_new = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    manifest_new = build_baseline_manifest(
+        replace(base_report, provenance=replace(base_report.provenance, git_commit_sha=sha_new)),
+        branch="main",
+    )
+
+    # 1. filter_and_sort_main_runs ignores non-main, non-success, wrong workflow, sorts newest first
+    raw_runs = [
+        {
+            "databaseId": 100,
+            "headSha": sha_old,
+            "headBranch": "main",
+            "status": "completed",
+            "conclusion": "success",
+            "createdAt": "2026-12-24T01:00:00Z",
+            "workflowName": "CI",
+            "url": "https://example/100",
+        },
+        {
+            "databaseId": 102,
+            "headSha": "cccccccccccccccccccccccccccccccccccccccc",
+            "headBranch": "feat/other",
+            "status": "completed",
+            "conclusion": "success",
+            "createdAt": "2026-12-25T05:00:00Z",
+            "workflowName": "CI",
+            "url": "https://example/102",
+        },
+        {
+            "databaseId": 103,
+            "headSha": "dddddddddddddddddddddddddddddddddddddddd",
+            "headBranch": "main",
+            "status": "completed",
+            "conclusion": "cancelled",
+            "createdAt": "2026-12-25T06:00:00Z",
+            "workflowName": "CI",
+            "url": "https://example/103",
+        },
+        {
+            "databaseId": 101,
+            "headSha": sha_new,
+            "headBranch": "main",
+            "status": "completed",
+            "conclusion": "success",
+            "createdAt": "2026-12-25T02:00:00Z",
+            "workflowName": "CI",
+            "url": "https://example/101",
+        },
+    ]
+    filtered = filter_and_sort_main_runs(raw_runs, expected_branch="main", expected_workflow="CI")
+    assert [r.run_id for r in filtered] == [101, 100]
+
+    # 2. Newest run with valid artifact wins over older run (never overridden by older baseline)
+    def _runner_pick_newest(cmd: list[str]) -> tuple[int, str, str]:
+        if cmd[:3] == ["gh", "run", "list"]:
+            return 0, json.dumps(raw_runs), ""
+        if cmd[:2] == ["gh", "api"] and "/101/artifacts" in cmd[2]:
+            return (
+                0,
+                json.dumps(
+                    {"artifacts": [{"name": "benchmark-v2-main-baseline", "expired": False}]}
+                ),
+                "",
+            )
+        if cmd[:2] == ["gh", "api"] and "/100/artifacts" in cmd[2]:
+            return (
+                0,
+                json.dumps(
+                    {"artifacts": [{"name": "benchmark-v2-main-baseline", "expired": False}]}
+                ),
+                "",
+            )
+        if cmd[:3] == ["gh", "run", "download"]:
+            out_dir = Path(cmd[cmd.index("--dir") + 1])
+            save_baseline_manifest(manifest_new, out_dir / "benchmark-v2-baseline-manifest.json")
+            return 0, "", ""
+        raise AssertionError(f"unexpected command: {cmd}")
+
+    found = discover_and_verify_main_baseline(
+        repo="BrainEno/ScribeForge",
+        out_dir=tmp_path / "dl_ok",
+        runner=_runner_pick_newest,
+    )
+    assert found.run.run_id == 101
+    assert found.run.head_sha == sha_new
+    assert found.manifest.git_commit_sha == sha_new
+
+    # 3. API query failure -> BaselineDiscoveryInfraError (NEVER disguised as missing baseline)
+    def _runner_api_fail(cmd: list[str]) -> tuple[int, str, str]:
+        return 1, "", "HTTP 403: Resource not accessible by integration"
+
+    with pytest.raises(BaselineDiscoveryInfraError, match="403"):
+        discover_and_verify_main_baseline(
+            repo="BrainEno/ScribeForge",
+            out_dir=tmp_path / "dl_infra",
+            runner=_runner_api_fail,
+        )
+
+    # 4. Artifact download failure -> BaselineDiscoveryInfraError (NEVER falls back to older run)
+    def _runner_dl_fail(cmd: list[str]) -> tuple[int, str, str]:
+        if cmd[:3] == ["gh", "run", "list"]:
+            return 0, json.dumps(raw_runs), ""
+        if cmd[:2] == ["gh", "api"]:
+            return (
+                0,
+                json.dumps(
+                    {"artifacts": [{"name": "benchmark-v2-main-baseline", "expired": False}]}
+                ),
+                "",
+            )
+        if cmd[:3] == ["gh", "run", "download"]:
+            return 1, "", "network timeout downloading artifact"
+        raise AssertionError(cmd)
+
+    with pytest.raises(BaselineDiscoveryInfraError, match="failed to download"):
+        discover_and_verify_main_baseline(
+            repo="BrainEno/ScribeForge",
+            out_dir=tmp_path / "dl_fail",
+            runner=_runner_dl_fail,
+        )
+
+    # 5. SHA mismatch in newest run's artifact -> BaselineArtifactValidationError (NEVER falls back)
+    manifest_wrong_sha = build_baseline_manifest(
+        replace(base_report, provenance=replace(base_report.provenance, git_commit_sha=sha_old)),
+        branch="main",
+    )
+
+    def _runner_sha_mismatch(cmd: list[str]) -> tuple[int, str, str]:
+        if cmd[:3] == ["gh", "run", "list"]:
+            return 0, json.dumps(raw_runs), ""
+        if cmd[:2] == ["gh", "api"]:
+            return (
+                0,
+                json.dumps(
+                    {"artifacts": [{"name": "benchmark-v2-main-baseline", "expired": False}]}
+                ),
+                "",
+            )
+        if cmd[:3] == ["gh", "run", "download"]:
+            out_dir = Path(cmd[cmd.index("--dir") + 1])
+            save_baseline_manifest(
+                manifest_wrong_sha, out_dir / "benchmark-v2-baseline-manifest.json"
+            )
+            return 0, "", ""
+        raise AssertionError(cmd)
+
+    with pytest.raises(BaselineArtifactValidationError, match="commit SHA mismatch"):
+        discover_and_verify_main_baseline(
+            repo="BrainEno/ScribeForge",
+            out_dir=tmp_path / "dl_sha",
+            runner=_runner_sha_mismatch,
+        )
+
+    # 6. All scanned runs have expired or missing artifacts -> MainBaselineNotEstablishedError
+    def _runner_none_found(cmd: list[str]) -> tuple[int, str, str]:
+        if cmd[:3] == ["gh", "run", "list"]:
+            return 0, json.dumps(raw_runs), ""
+        if cmd[:2] == ["gh", "api"] and "/101/artifacts" in cmd[2]:
+            return (
+                0,
+                json.dumps(
+                    {"artifacts": [{"name": "benchmark-v2-main-baseline", "expired": True}]}
+                ),
+                "",
+            )
+        if cmd[:2] == ["gh", "api"] and "/100/artifacts" in cmd[2]:
+            return 0, json.dumps({"artifacts": []}), ""
+        raise AssertionError(cmd)
+
+    with pytest.raises(MainBaselineNotEstablishedError, match="expired=1"):
+        discover_and_verify_main_baseline(
+            repo="BrainEno/ScribeForge",
+            out_dir=tmp_path / "dl_none",
+            runner=_runner_none_found,
+        )
+
+    # 7. CI workflow uses scribeforge.benchmark.v2.ci_baseline and forbids non-main bootstrap
+    ci_yml = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "scribeforge.benchmark.v2.ci_baseline" in ci_yml
+    assert "Reject manual baseline bootstrap from non-main branches" in ci_yml
+    assert "--expected-schema-version" in ci_yml
+    assert "2>/dev/null || true" not in ci_yml
