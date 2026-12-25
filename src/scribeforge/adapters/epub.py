@@ -10,12 +10,19 @@ drift apart (#72).
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
 from scribeforge.adapters import epub_builder
 from scribeforge.adapters.epub_builder import STYLESHEET_HREF, EpubDocument, EpubImage
+from scribeforge.adapters.epub_footnotes import (
+    build_document_footnote_plan,
+    inject_noteref_links,
+    render_epub_footnotes_section,
+    render_table_html,
+)
 from scribeforge.adapters.export_check import check_epub
 from scribeforge.adapters.export_common import (
     IMAGES_DIR,
@@ -95,6 +102,47 @@ figure img {
 figcaption {
   font-size: 0.86em;
   margin-top: 0.4em;
+}
+a.noteref {
+  text-decoration: none;
+  color: inherit;
+}
+a.noteref sup {
+  font-size: 0.72em;
+  line-height: 0;
+  vertical-align: super;
+  padding: 0 0.08em;
+}
+section.footnotes {
+  margin-top: 2em;
+  padding-top: 0.8em;
+  border-top: 1px solid #d2cec6;
+}
+a.footnote-backlink {
+  margin-left: 0.35em;
+  text-decoration: none;
+  font-size: 0.85em;
+}
+table.sf-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1.1em 0;
+  font-size: 0.92em;
+  line-height: 1.5;
+  page-break-inside: auto;
+}
+table.sf-table tr {
+  page-break-inside: avoid;
+}
+table.sf-table th, table.sf-table td {
+  border: 1px solid #d2cec6;
+  padding: 0.45em 0.65em;
+  text-align: left;
+  vertical-align: top;
+}
+table.sf-table thead th {
+  font-weight: 600;
+  background-color: #f4f2ec;
 }
 """
 
@@ -204,6 +252,47 @@ figcaption {
   color: #555555;
   margin-top: 0.4em;
 }
+a.noteref {
+  text-decoration: none;
+  color: inherit;
+}
+a.noteref sup {
+  font-size: 0.72em;
+  line-height: 0;
+  vertical-align: super;
+  padding: 0 0.08em;
+}
+section.footnotes {
+  margin-top: 2em;
+  padding-top: 0.8em;
+  border-top: 1px solid #d2cec6;
+}
+a.footnote-backlink {
+  margin-left: 0.35em;
+  text-decoration: none;
+  font-size: 0.85em;
+}
+table.sf-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1.1em 0;
+  font-size: 0.92em;
+  line-height: 1.5;
+  page-break-inside: auto;
+}
+table.sf-table tr {
+  page-break-inside: avoid;
+}
+table.sf-table th, table.sf-table td {
+  border: 1px solid #d2cec6;
+  padding: 0.45em 0.65em;
+  text-align: left;
+  vertical-align: top;
+}
+table.sf-table thead th {
+  font-weight: 600;
+  background-color: #f4f2ec;
+}
 """
 
 
@@ -251,13 +340,23 @@ def _inline_figure_xhtml(figure: VerifiedInlineFigure) -> str:
     return f'<figure class="inline-figure">{img}</figure>'
 
 
-def _block_xhtml(block: FlowParagraph) -> str:
+def _block_xhtml(
+    block: FlowParagraph,
+    *,
+    noteref_targets: Sequence[tuple[str, str, str, str]] = (),
+) -> str:
     """Render one paragraph according to its semantic role and inline markup."""
 
+    if block.role is LineRole.TABLE:
+        return render_table_html(block.text)
     if block.role is LineRole.VERSE:
         lines_html = "<br/>".join(render_inline_markup(line) for line in block.text.split("\n"))
+        if noteref_targets:
+            lines_html = inject_noteref_links(lines_html, noteref_targets, epub_mode=True)
         return f'<div class="verse"><p>{lines_html}</p></div>'
     inline = render_inline_markup(block.text)
+    if noteref_targets:
+        inline = inject_noteref_links(inline, noteref_targets, epub_mode=True)
     if block.role is LineRole.HEADING:
         return f"<h2>{inline}</h2>"
     if block.role is LineRole.FOOTNOTE:
@@ -318,21 +417,26 @@ def _document_xhtml(document: FlowDocument, language: str) -> str:
             )
         )
 
+    footnote_plan = build_document_footnote_plan(document)
     parts: list[str] = []
     paragraph_cursor = 0
     for page_index, printed_label in document.page_labels:
         parts.append(_pagebreak_xhtml(page_index, printed_label))
         parts.extend(_figure_xhtml(image) for image in images_by_page.get(page_index, ()))
         page_paragraphs = [
-            paragraph for paragraph in document.paragraphs if paragraph.start_page == page_index
+            (para_idx, paragraph)
+            for para_idx, paragraph in enumerate(document.paragraphs)
+            if paragraph.start_page == page_index
         ]
         slots = inline_slots[page_index]
         slot_index = 0
         while slot_index < len(slots) and slots[slot_index][0] == 0:
             parts.append(_inline_figure_xhtml(slots[slot_index][1]))
             slot_index += 1
-        for offset, paragraph in enumerate(page_paragraphs, start=1):
-            parts.append(_block_xhtml(paragraph))
+        for offset, (para_idx, paragraph) in enumerate(page_paragraphs, start=1):
+            if para_idx not in footnote_plan.moved_paragraph_indices:
+                targets = footnote_plan.inline_targets_by_paragraph.get(para_idx, ())
+                parts.append(_block_xhtml(paragraph, noteref_targets=targets))
             while slot_index < len(slots) and slots[slot_index][0] == offset:
                 parts.append(_inline_figure_xhtml(slots[slot_index][1]))
                 slot_index += 1
@@ -342,6 +446,8 @@ def _document_xhtml(document: FlowDocument, language: str) -> str:
         paragraph_cursor += len(page_paragraphs)
     if paragraph_cursor != len(document.paragraphs):
         raise ValueError("flow document has paragraphs that start outside its pages")
+    if footnote_plan.linked_footnotes:
+        parts.append(render_epub_footnotes_section(footnote_plan.linked_footnotes))
     return (
         XML_DECL
         + "\n<!DOCTYPE html>\n"

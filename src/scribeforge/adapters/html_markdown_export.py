@@ -9,11 +9,20 @@ from __future__ import annotations
 
 import base64
 import json
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
 from scribeforge.adapters.epub import DEFAULT_THEME, resolve_epub_theme
+from scribeforge.adapters.epub_footnotes import (
+    build_document_footnote_plan,
+    inject_markdown_noterefs,
+    inject_noteref_links,
+    render_html5_footnotes_section,
+    render_table_html,
+    render_table_markdown,
+)
 from scribeforge.adapters.export_common import (
     IMAGES_DIR,
     format_modified,
@@ -215,11 +224,21 @@ def _html5_figure(image: VerifiedImage | VerifiedInlineFigure, css_class: str) -
     return f'<figure class="{css_class}">{img}</figure>'
 
 
-def _html5_block(block: FlowParagraph) -> str:
+def _html5_block(
+    block: FlowParagraph,
+    *,
+    noteref_targets: Sequence[tuple[str, str, str, str]] = (),
+) -> str:
+    if block.role is LineRole.TABLE:
+        return render_table_html(block.text)
     if block.role is LineRole.VERSE:
         lines_html = "<br>".join(render_inline_markup(line) for line in block.text.split("\n"))
+        if noteref_targets:
+            lines_html = inject_noteref_links(lines_html, noteref_targets, epub_mode=False)
         return f'<div class="verse"><p>{lines_html}</p></div>'
     inline = render_inline_markup(block.text)
+    if noteref_targets:
+        inline = inject_noteref_links(inline, noteref_targets, epub_mode=False)
     if block.role is LineRole.HEADING:
         return f"<h2>{inline}</h2>"
     if block.role is LineRole.FOOTNOTE:
@@ -237,6 +256,7 @@ def _html5_document_section(document: FlowDocument) -> str:
         images_by_page.setdefault(image.page_index, []).append(image)
 
     inline_slots = _inline_slots_for_document(document)
+    footnote_plan = build_document_footnote_plan(document)
     parts: list[str] = []
     paragraph_cursor = 0
     for page_index, printed_label in document.page_labels:
@@ -249,15 +269,19 @@ def _html5_document_section(document: FlowDocument) -> str:
             _html5_figure(image, "page-image") for image in images_by_page.get(page_index, ())
         )
         page_paragraphs = [
-            paragraph for paragraph in document.paragraphs if paragraph.start_page == page_index
+            (para_idx, paragraph)
+            for para_idx, paragraph in enumerate(document.paragraphs)
+            if paragraph.start_page == page_index
         ]
         slots = inline_slots[page_index]
         slot_index = 0
         while slot_index < len(slots) and slots[slot_index][0] == 0:
             parts.append(_html5_figure(slots[slot_index][1], "inline-figure"))
             slot_index += 1
-        for offset, paragraph in enumerate(page_paragraphs, start=1):
-            parts.append(_html5_block(paragraph))
+        for offset, (para_idx, paragraph) in enumerate(page_paragraphs, start=1):
+            if para_idx not in footnote_plan.moved_paragraph_indices:
+                targets = footnote_plan.inline_targets_by_paragraph.get(para_idx, ())
+                parts.append(_html5_block(paragraph, noteref_targets=targets))
             while slot_index < len(slots) and slots[slot_index][0] == offset:
                 parts.append(_html5_figure(slots[slot_index][1], "inline-figure"))
                 slot_index += 1
@@ -268,6 +292,9 @@ def _html5_document_section(document: FlowDocument) -> str:
 
     if paragraph_cursor != len(document.paragraphs):
         raise ValueError("flow document has paragraphs that start outside its pages")
+
+    if footnote_plan.linked_footnotes:
+        parts.append(render_html5_footnotes_section(footnote_plan.linked_footnotes))
 
     return (
         f'<article class="sf-doc" id={quoteattr(document.item_id)}>'
@@ -396,21 +423,28 @@ def _markdown_figure(image: VerifiedImage | VerifiedInlineFigure) -> str:
     return line
 
 
-def _markdown_block(block: FlowParagraph) -> str:
+def _markdown_block(
+    block: FlowParagraph,
+    *,
+    noteref_targets: Sequence[tuple[str, str, str, str]] = (),
+) -> str:
+    if block.role is LineRole.TABLE:
+        return render_table_markdown(block.text)
+    text = inject_markdown_noterefs(block.text, noteref_targets) if noteref_targets else block.text
     if block.role is LineRole.VERSE:
-        lines = block.text.split("\n")
+        lines = text.split("\n")
         return "\n".join(
             f"> {line}  " if idx < len(lines) - 1 else f"> {line}" for idx, line in enumerate(lines)
         )
     if block.role is LineRole.HEADING:
-        return f"## {block.text}"
+        return f"## {text}"
     if block.role is LineRole.BLOCKQUOTE:
-        return "\n".join(f"> {line}" for line in block.text.split("\n"))
+        return "\n".join(f"> {line}" for line in text.split("\n"))
     if block.role is LineRole.FOOTNOTE:
-        return f"> *[Footnote]* {block.text}"
+        return f"> *[Footnote]* {text}"
     if block.role is LineRole.MARGINALIA:
-        return f"> *[Marginalia]* {block.text}"
-    return block.text
+        return f"> *[Marginalia]* {text}"
+    return text
 
 
 def build_markdown(
@@ -460,6 +494,7 @@ def build_markdown(
             images_by_page.setdefault(image.page_index, []).append(image)
 
         inline_slots = _inline_slots_for_document(doc)
+        footnote_plan = build_document_footnote_plan(doc)
         if flow.layout == "chapter" and doc.title:
             first_is_same_heading = (
                 bool(doc.paragraphs)
@@ -476,15 +511,19 @@ def build_markdown(
             for image in images_by_page.get(page_index, ()):
                 chunks.append(_markdown_figure(image))
             page_paragraphs = [
-                paragraph for paragraph in doc.paragraphs if paragraph.start_page == page_index
+                (para_idx, paragraph)
+                for para_idx, paragraph in enumerate(doc.paragraphs)
+                if paragraph.start_page == page_index
             ]
             slots = inline_slots[page_index]
             slot_index = 0
             while slot_index < len(slots) and slots[slot_index][0] == 0:
                 chunks.append(_markdown_figure(slots[slot_index][1]))
                 slot_index += 1
-            for offset, paragraph in enumerate(page_paragraphs, start=1):
-                chunks.append(_markdown_block(paragraph))
+            for offset, (para_idx, paragraph) in enumerate(page_paragraphs, start=1):
+                if para_idx not in footnote_plan.moved_paragraph_indices:
+                    targets = footnote_plan.inline_targets_by_paragraph.get(para_idx, ())
+                    chunks.append(_markdown_block(paragraph, noteref_targets=targets))
                 while slot_index < len(slots) and slots[slot_index][0] == offset:
                     chunks.append(_markdown_figure(slots[slot_index][1]))
                     slot_index += 1
@@ -495,6 +534,10 @@ def build_markdown(
 
         if paragraph_cursor != len(doc.paragraphs):
             raise ValueError("flow document has paragraphs that start outside its pages")
+
+        if footnote_plan.linked_footnotes:
+            for note in footnote_plan.linked_footnotes:
+                chunks.append(f"[^{note.note_id}]: {note.paragraph.text}")
 
     return ("\n\n".join(chunks) + "\n").encode("utf-8")
 

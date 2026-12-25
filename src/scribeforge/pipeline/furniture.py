@@ -25,17 +25,24 @@ class PageFurniture:
 def project_furniture_from_runs(
     primary: Mapping[int, PageOCRResult],
     secondary: Mapping[int, PageOCRResult],
+    *,
+    book_title: str | None = None,
 ) -> dict[int, PageFurniture]:
     """Classify furniture from already-loaded latest verification-bound runs."""
-    first = detect_page_furniture(primary)
-    second = detect_page_furniture(secondary)
+    first = detect_page_furniture(primary, book_title=book_title)
+    second = detect_page_furniture(secondary, book_title=book_title)
     return {
         index: PageFurniture(first.get(index, {}), second.get(index, {}))
         for index in first.keys() | second.keys()
     }
 
 
-def project_furniture(store: SQLiteStore, project_id: int) -> Mapping[int, PageFurniture]:
+def project_furniture(
+    store: SQLiteStore,
+    project_id: int,
+    *,
+    book_title: str | None = None,
+) -> Mapping[int, PageFurniture]:
     """Detect each engine independently using only latest verification-bound runs.
 
     Unverified, historical and crop re-reads are not evidence for the latest
@@ -51,7 +58,7 @@ def project_furniture(store: SQLiteStore, project_id: int) -> Mapping[int, PageF
         record = store.load_verification(verification_id)
         primary[page.page_index] = store.load_ocr_run(record.primary_run_id)
         secondary[page.page_index] = store.load_ocr_run(record.secondary_run_id)
-    return project_furniture_from_runs(primary, secondary)
+    return project_furniture_from_runs(primary, secondary, book_title=book_title)
 
 
 def pair_furniture_reason(page: PageFurniture | None, pair: LineAlignment) -> str | None:

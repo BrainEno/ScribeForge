@@ -352,29 +352,26 @@ extension _WorkspaceOutput on _UnifiedWorkspaceState {
                   key: const ValueKey('export-theme-dropdown'),
                   initialValue: _exportTheme,
                   items: const <DropdownMenuItem<String>>[
-                    DropdownMenuItem(
-                      value: 'default',
-                      child: Text('标准默认排版 (Default)'),
-                    ),
+                    DropdownMenuItem(value: 'default', child: Text('默认排版')),
                     DropdownMenuItem(
                       value: 'classic-cjk-vertical',
-                      child: Text('古籍竖排典藏版 (Classic CJK Vertical)'),
+                      child: Text('古籍竖排 (RTL)'),
                     ),
                     DropdownMenuItem(
                       value: 'modern-cjk-literary',
-                      child: Text('现代文学精装版 (Modern CJK Literary)'),
+                      child: Text('现代文学'),
                     ),
                     DropdownMenuItem(
                       value: 'academic-monograph',
-                      child: Text('学术专著标准版 (Academic Monograph)'),
+                      child: Text('学术专著'),
                     ),
                     DropdownMenuItem(
                       value: 'classic-western-serif',
-                      child: Text('经典西文衬线版 (Classic Western Serif)'),
+                      child: Text('西文衬线'),
                     ),
                     DropdownMenuItem(
                       value: 'eink-minimal',
-                      child: Text('墨水屏极简高对比版 (E-Ink Minimal)'),
+                      child: Text('墨水屏高对比'),
                     ),
                   ],
                   onChanged:
@@ -384,7 +381,7 @@ extension _WorkspaceOutput on _UnifiedWorkspaceState {
                         })
                       : null,
                   decoration: const InputDecoration(
-                    labelText: '商业排版主题 (EPUB 3 / HTML5)',
+                    labelText: '排版主题 (EPUB 3 / HTML5)',
                   ),
                 ),
                 const SizedBox(height: ScribeSpacing.x3),

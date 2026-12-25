@@ -689,8 +689,7 @@ def _register_export_parsers(
         choices=("default", *(theme.theme_id for theme in list_publishing_themes())),
         default="default",
         help=(
-            "Commercial publishing theme for EPUB 3 and HTML5 exports "
-            "(default: canonical book stylesheet)."
+            "Typography theme for EPUB 3 and HTML5 exports (default: canonical book stylesheet)."
         ),
     )
     export.add_argument("--language", default="und", help="BCP 47 language tag (default: und).")

@@ -20,9 +20,11 @@ from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 
+from scribeforge.adapters.epub_footnotes import build_document_footnote_plan, parse_table_rows
 from scribeforge.adapters.export_common import epub_image_name, strip_inline_emphasis
 from scribeforge.domain.content import VerifiedBook, VerifiedImage, VerifiedInlineFigure
-from scribeforge.domain.flow import AUTO_LAYOUT, BookFlow, build_flow
+from scribeforge.domain.flow import AUTO_LAYOUT, BookFlow, FlowParagraph, build_flow
+from scribeforge.domain.paragraphs import LineRole
 
 _CONTAINER_NS = {"c": "urn:oasis:names:tc:opendocument:xmlns:container"}
 _OPF_NS = {
@@ -166,9 +168,15 @@ def check_epub(data: bytes, book: VerifiedBook, *, layout: str = AUTO_LAYOUT) ->
             document_name = _resolve(package_name, manifest[expected.item_id])
             rendered = _xhtml_blocks(_parse(archive, document_name))
             _require_xhtml_structure(archive, document_name)
+            footnote_plan = build_document_footnote_plan(expected)
+            expected_ordered = [
+                paragraph
+                for idx, paragraph in enumerate(expected.paragraphs)
+                if idx not in footnote_plan.moved_paragraph_indices
+            ] + [note.paragraph for note in footnote_plan.linked_footnotes]
             _require(
                 rendered.paragraphs
-                == [strip_inline_emphasis(paragraph.text) for paragraph in expected.paragraphs],
+                == [_expected_block_text(paragraph) for paragraph in expected_ordered],
                 f"document {expected.file_name} text differs from the verified book",
             )
             _require(
@@ -214,10 +222,22 @@ def check_epub(data: bytes, book: VerifiedBook, *, layout: str = AUTO_LAYOUT) ->
                 if page.page_index in covered
                 for line in page.lines
             )
-            _require(
-                _squash("".join(rendered.paragraphs)) == _squash(accepted),
-                f"document {expected.file_name} lost or gained text",
+            has_reordered_or_table = bool(footnote_plan.moved_paragraph_indices) or any(
+                paragraph.role is LineRole.TABLE for paragraph in expected.paragraphs
             )
+            if has_reordered_or_table:
+                flow_joined = "".join(
+                    strip_inline_emphasis(paragraph.text) for paragraph in expected.paragraphs
+                )
+                _require(
+                    _squash(flow_joined) == _squash(accepted),
+                    f"document {expected.file_name} lost or gained text",
+                )
+            else:
+                _require(
+                    _squash("".join(rendered.paragraphs)) == _squash(accepted),
+                    f"document {expected.file_name} lost or gained text",
+                )
         _require_no_text_lost(book)
         _require_flow_preserves_pages(book, flow)
         _require_images_referenced_once(book, references)
@@ -450,14 +470,45 @@ class _Rendered:
     images: list[str]
 
 
+def _expected_block_text(paragraph: FlowParagraph) -> str:
+    """Plain text expected from an XHTML block rendered for ``paragraph``."""
+
+    if paragraph.role is LineRole.TABLE:
+        rows = parse_table_rows(paragraph.text)
+        return "\n".join(" ".join(strip_inline_emphasis(cell) for cell in row) for row in rows)
+    return strip_inline_emphasis(paragraph.text)
+
+
+def _table_plain_text(table: ET.Element, xhtml_uri: str) -> str:
+    """Extract cell plain text from an XHTML ``<table>`` in row order."""
+
+    row_texts: list[str] = []
+    for row in table.findall(".//x:tr", _XHTML_NS):
+        cells = [
+            _element_plain_text(cell, xhtml_uri)
+            for cell in row
+            if cell.tag in (f"{{{xhtml_uri}}}th", f"{{{xhtml_uri}}}td")
+        ]
+        row_texts.append(" ".join(cells))
+    return "\n".join(row_texts)
+
+
 def _element_plain_text(element: ET.Element, xhtml_uri: str) -> str:
-    """Extract inline text from an XHTML block, converting ``<br/>`` to ``\\n``."""
+    """Extract inline text from an XHTML block, converting ``<br/>`` to ``\\n``.
+
+    Navigation-only back-links (``role="doc-backlink"``) are skipped so their
+    return arrow does not count as book text.
+    """
 
     parts: list[str] = []
     if element.text:
         parts.append(element.text)
     br_tag = f"{{{xhtml_uri}}}br"
     for child in element:
+        if child.get("role") == "doc-backlink":
+            if child.tail:
+                parts.append(child.tail)
+            continue
         if child.tag == br_tag:
             parts.append("\n")
         else:
@@ -470,7 +521,7 @@ def _element_plain_text(element: ET.Element, xhtml_uri: str) -> str:
 def _xhtml_blocks(document: ET.Element) -> _Rendered:
     """Read a document's rendered blocks back, in document order.
 
-    Headings, body paragraphs, verse blocks, blockquotes, marginalia and
+    Headings, body paragraphs, verse blocks, blockquotes, marginalia, tables and
     footnotes are separate elements, so a flat ``.//p`` query would silently
     skip headings or reorder notes. Reading the section's children in order is
     the only comparison that matches what a reader actually receives.
@@ -492,6 +543,14 @@ def _xhtml_blocks(document: ET.Element) -> _Rendered:
             text.extend(
                 _element_plain_text(element, xhtml) for element in child.findall("x:p", _XHTML_NS)
             )
+        elif child.tag == f"{{{xhtml}}}table":
+            text.append(_table_plain_text(child, xhtml))
+        elif child.tag == f"{{{xhtml}}}section" and child.get("class") == "footnotes":
+            for aside in child.findall("x:aside", _XHTML_NS):
+                text.extend(
+                    _element_plain_text(element, xhtml)
+                    for element in aside.findall("x:p", _XHTML_NS)
+                )
         elif child.tag == f"{{{xhtml}}}span":
             identifier = child.get("id") or ""
             if not identifier.startswith("page-"):

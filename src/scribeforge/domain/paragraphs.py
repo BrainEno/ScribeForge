@@ -56,6 +56,7 @@ class LineRole(str, Enum):
     VERSE = "verse"
     BLOCKQUOTE = "blockquote"
     MARGINALIA = "marginalia"
+    TABLE = "table"
 
     @property
     def is_standalone(self) -> bool:
@@ -373,6 +374,11 @@ def _starts_new_paragraph(
     if not previous.text.strip():
         return True
 
+    if current.role is LineRole.TABLE:
+        # Consecutive table lines stay in one table block until a blank line or
+        # another semantic role begins.
+        return False
+
     if current.role is LineRole.VERSE:
         # Consecutive verse lines belong to the same stanza unless separated by
         # a deliberate vertical stanza gap.
@@ -463,7 +469,7 @@ def assemble_paragraphs(
         if _starts_new_paragraph(previous, current, geometry, vertical=vertical):
             paragraphs.append(Paragraph(role, text))
             role, text = current.role, current.text.strip()
-        elif role is LineRole.VERSE:
+        elif role in (LineRole.VERSE, LineRole.TABLE):
             text = f"{text}\n{current.text.strip()}"
         else:
             text = join_lines(text, current.text.strip())
