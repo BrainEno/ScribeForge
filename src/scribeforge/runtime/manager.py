@@ -73,6 +73,19 @@ class SubprocessExecutor:
             process_env = {
                 key: value for key, value in os.environ.items() if not key.startswith("UV_")
             }
+            # httpx inside managed runtimes raises ImportError when ALL_PROXY is a
+            # socks5* URL without socksio installed, even when HTTP(S)_PROXY works.
+            has_http_proxy = bool(
+                process_env.get("HTTPS_PROXY")
+                or process_env.get("https_proxy")
+                or process_env.get("HTTP_PROXY")
+                or process_env.get("http_proxy")
+            )
+            if has_http_proxy:
+                for socks_key in ("ALL_PROXY", "all_proxy"):
+                    val = process_env.get(socks_key, "")
+                    if val.lower().startswith("socks"):
+                        process_env.pop(socks_key, None)
             process_env.update(env)
         return_code, stdout, stderr = run_runtime_process(
             argv,

@@ -1,0 +1,37 @@
+{
+  "headings": [
+    "1. Empirical Evaluation Methodology",
+    "1.1 Separating Success Rate from Accuracy"
+  ],
+  "chapter_hierarchy": [
+    {
+      "level": 1,
+      "title": "1. Empirical Evaluation Methodology"
+    },
+    {
+      "level": 2,
+      "title": "1.1 Separating Success Rate from Accuracy"
+    }
+  ],
+  "paragraphs": [
+    "Accurate digitization requires separating page processing success rate from character error rate (CER) and structural fidelity.",
+    "Benchmark reports must retain per-sample metrics so aggregate means never mask severe single-page regressions."
+  ],
+  "headers_footers": [],
+  "footnotes": [],
+  "tables": [
+    "Table 1: Engine Comparison",
+    "MinerU DirectML Persistent JSONL",
+    "PaddleOCR CUDA Persistent JSONL"
+  ],
+  "figures": [
+    "Figure 1: Dual-engine alignment workflow diagram."
+  ],
+  "cross_page_paragraphs": [],
+  "multicolumn_order": [],
+  "special_chars": [
+    "(",
+    ")",
+    ":"
+  ]
+}

@@ -53,6 +53,7 @@ class _ScribeForgeDesktopAppState extends State<ScribeForgeDesktopApp> {
       );
     },
     home: UnifiedWorkspace(
+      enableFirstRunTourOverlay: true,
       onLocaleChanged: (locale) => setState(() => _locale = locale),
     ),
   );

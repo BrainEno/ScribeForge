@@ -78,3 +78,269 @@ jobs:
         env:
           PYTHONIOENCODING: utf-8
         run: python .github/scripts/report_pytest_failure.py python-314-tests.xml
+
+  benchmark-v2-ci:
+    name: Benchmark 2.0 Level 1 CI Gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: python -m pip install --upgrade pip
+      - run: pip install -e ".[dev]"
+
+      - name: Set up Java for official EPUBCheck 5.4.0
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Download and verify official EPUBCheck 5.4.0
+        run: |
+          curl --fail --show-error --location --retry 3 \
+            https://github.com/w3c/epubcheck/releases/download/v5.4.0/epubcheck-5.4.0.zip \
+            -o epubcheck-5.4.0.zip
+          echo '33350c61038e71dfb3d45a76aed04bf5481e6d5500cb780f6e98db8bbd15a28c  epubcheck-5.4.0.zip' | sha256sum --check
+          unzip -q epubcheck-5.4.0.zip
+
+      - name: Validate Benchmark 2.0 dataset & PDF fixture authenticity
+        run: python -m scribeforge benchmark-v2-dataset --validate benchmark/v2/dataset.json
+
+      - name: Run Benchmark 2.0 unit & regression tests
+        run: python -m pytest tests/test_benchmark_v2.py -v --no-cov
+
+      - name: Run official EPUBCheck positive and negative controls (gate + Benchmark 2.0 evaluator)
+        run: |
+          python .github/scripts/epubcheck_gate.py epubcheck-5.4.0/epubcheck.jar
+          python - << 'EOF'
+          from datetime import datetime, timezone
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
+          import zipfile
+          from scribeforge.adapters.epub import write_epub
+          from scribeforge.benchmark.v2.evaluators import evaluate_epub_quality
+          from scribeforge.domain.content import VerifiedBook, VerifiedPage
+          from scribeforge.domain.paragraphs import LineRole
+
+          jar = Path("epubcheck-5.4.0/epubcheck.jar")
+          with TemporaryDirectory() as tmp:
+              t = Path(tmp)
+              valid_epub = t / "valid.epub"
+              book = VerifiedBook(
+                  title="EPUBCheck Positive Control",
+                  pages=(
+                      VerifiedPage(
+                          page_index=0,
+                          lines=("Chapter 1", "Verified body content."),
+                          line_roles=(LineRole.HEADING, LineRole.BODY),
+                      ),
+                  ),
+              )
+              write_epub(
+                  book,
+                  valid_epub,
+                  identifier="urn:uuid:bench-v2-ci-pos",
+                  language="en",
+                  modified=datetime(2026, 12, 25, tzinfo=timezone.utc),
+              )
+              pos = evaluate_epub_quality(valid_epub, epubcheck_jar=jar)
+              assert pos.epubcheck_status == "passed" and pos.epubcheck_errors == 0, pos
+
+              invalid_epub = t / "invalid.epub"
+              with zipfile.ZipFile(invalid_epub, "w") as zf:
+                  zf.writestr("mimetype", "application/epub+zip")
+                  zf.writestr("META-INF/container.xml", "<broken")
+              neg = evaluate_epub_quality(invalid_epub, epubcheck_jar=jar)
+              assert neg.epubcheck_status == "failed" and (neg.epubcheck_errors or 0) > 0, neg
+          print("EPUBCheck 5.4.0 positive & negative controls verified via Benchmark 2.0 evaluator.")
+          EOF
+
+      - name: Run Benchmark 2.0 Level 1 CI suite
+        env:
+          CURRENT_REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          python - << 'EOF'
+          import os
+          from scribeforge.benchmark.v2.ci_baseline import validate_branch_name
+
+          validate_branch_name(os.environ.get("CURRENT_REF_NAME", ""))
+          EOF
+          python -m scribeforge benchmark-v2-run \
+            --level level1_ci \
+            --dataset benchmark/v2/dataset.json \
+            --epubcheck-jar epubcheck-5.4.0/epubcheck.jar \
+            --out-json benchmark-v2-ci.json \
+            --out-md benchmark-v2-ci.md \
+            --out-baseline-manifest benchmark-v2-baseline-manifest.json \
+            --baseline-branch "$CURRENT_REF_NAME"
+
+      - name: Record non-PR gate status (not_applicable)
+        if: github.event_name != 'pull_request'
+        env:
+          CURRENT_EVENT_NAME: ${{ github.event_name }}
+          CURRENT_REF_NAME: ${{ github.ref_name }}
+        run: |
+          python - << 'EOF'
+          import json
+          import os
+          from pathlib import Path
+          from scribeforge.benchmark.v2.ci_baseline import GATE_STATE_NOT_APPLICABLE
+
+          Path("benchmark-v2-gate-status.json").write_text(
+              json.dumps(
+                  {
+                      "gate_state": GATE_STATE_NOT_APPLICABLE,
+                      "baseline_reason": "non_pr_event",
+                      "transition_state": None,
+                      "exit_code": 0,
+                      "can_pass_pr_gate": True,
+                      "event_name": os.environ.get("CURRENT_EVENT_NAME", ""),
+                      "ref_name": os.environ.get("CURRENT_REF_NAME", ""),
+                      "message": "PR regression comparison applies only to pull_request events.",
+                  },
+                  ensure_ascii=False,
+                  indent=2,
+              )
+              + "\n",
+              encoding="utf-8",
+          )
+          EOF
+
+      - name: Fetch latest main baseline & run PR regression comparison (fail-closed)
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_REPO: ${{ github.repository }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          PR_HEAD_REF: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+          python - << 'EOF'
+          import os
+          from scribeforge.benchmark.v2.ci_baseline import (
+              validate_branch_name,
+              validate_repo_slug,
+          )
+
+          validate_repo_slug(os.environ.get("TARGET_REPO", ""))
+          validate_branch_name(os.environ.get("PR_BASE_REF", ""))
+          validate_branch_name(os.environ.get("PR_HEAD_REF", ""))
+          EOF
+
+          if [ "$PR_BASE_REF" != "main" ]; then
+            printf '::notice::PR base branch is %s (not main). Benchmark 2.0 PR gate still enforces the canonical main baseline and will never substitute feature-branch artifacts.\n' "$PR_BASE_REF"
+          fi
+
+          BASELINE_DIR="main-baseline"
+          BASELINE_FILE="$BASELINE_DIR/benchmark-v2-baseline-manifest.json"
+          META_FILE="main-baseline-meta.json"
+          GATE_STATUS_FILE="benchmark-v2-gate-status.json"
+
+          set +e
+          python -m scribeforge.benchmark.v2.ci_baseline \
+            --repo "$TARGET_REPO" \
+            --out-dir "$BASELINE_DIR" \
+            --branch main \
+            --workflow "Benchmark 2.0 Main Baseline Bootstrap" \
+            --workflow "CI" \
+            --expected-level level1_ci \
+            --limit 20 \
+            --pr-base-ref "$PR_BASE_REF" \
+            --pr-head-ref "$PR_HEAD_REF" \
+            --out-meta-json "$META_FILE" \
+            --out-gate-status-json "$GATE_STATUS_FILE"
+          DISCOVER_RC=$?
+          set -e
+
+          if [ "$DISCOVER_RC" -eq 0 ]; then
+            BASELINE_COMMIT_SHA=$(python -c "import json; print(json.load(open('$META_FILE', encoding='utf-8'))['head_sha'])")
+            SCHEMA_VER=$(python -c "from scribeforge.benchmark.v2 import SCHEMA_VERSION; print(SCHEMA_VERSION)")
+            echo "Running fail-closed PR comparison against verified main baseline ($BASELINE_COMMIT_SHA, schema v$SCHEMA_VER)."
+            set +e
+            python -m scribeforge benchmark-v2-compare \
+              "$BASELINE_FILE" \
+              benchmark-v2-ci.json \
+              --require-manifest \
+              --expected-branch main \
+              --expected-commit "$BASELINE_COMMIT_SHA" \
+              --expected-level level1_ci \
+              --expected-schema-version "$SCHEMA_VER" \
+              --json \
+              --out benchmark-v2-comparison.json \
+              --fail-on-regression \
+              --fail-on-incomparable
+            JSON_RC=$?
+            python -m scribeforge benchmark-v2-compare \
+              "$BASELINE_FILE" \
+              benchmark-v2-ci.json \
+              --require-manifest \
+              --expected-branch main \
+              --expected-commit "$BASELINE_COMMIT_SHA" \
+              --expected-level level1_ci \
+              --expected-schema-version "$SCHEMA_VER" \
+              --out benchmark-v2-comparison.md \
+              --fail-on-regression \
+              --fail-on-incomparable
+            MD_RC=$?
+            set -e
+            if [ "$JSON_RC" -ne 0 ] || [ "$MD_RC" -ne 0 ]; then
+              CMP_RC="$JSON_RC"
+              if [ "$CMP_RC" -eq 0 ]; then CMP_RC="$MD_RC"; fi
+              CMP_RC="$CMP_RC" python - << 'EOF'
+          import json
+          import os
+          from pathlib import Path
+          from scribeforge.benchmark.v2.ci_baseline import GATE_STATE_REGRESSION
+
+          p = Path("benchmark-v2-gate-status.json")
+          data = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+          data["gate_state"] = GATE_STATE_REGRESSION
+          data["exit_code"] = int(os.environ["CMP_RC"])
+          data["can_pass_pr_gate"] = False
+          p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+          EOF
+              exit "$CMP_RC"
+            fi
+          elif [ "$DISCOVER_RC" -eq 5 ]; then
+            echo "::error::No verified main branch 'benchmark-v2-main-baseline' artifact exists yet. Once Benchmark 2.0 is merged into main, run the dedicated 'Benchmark 2.0 Main Baseline Bootstrap' workflow (.github/workflows/benchmark-v2-bootstrap.yml) on refs/heads/main before PR regression gates can pass."
+            rm -rf "$BASELINE_DIR"
+            set +e
+            python -m scribeforge benchmark-v2-compare \
+              "$BASELINE_FILE" \
+              benchmark-v2-ci.json \
+              --json \
+              --out benchmark-v2-comparison.json
+            JSON_RC=$?
+            python -m scribeforge benchmark-v2-compare \
+              "$BASELINE_FILE" \
+              benchmark-v2-ci.json \
+              --out benchmark-v2-comparison.md
+            MD_RC=$?
+            set -e
+            if [ "$JSON_RC" -ne 0 ]; then exit "$JSON_RC"; fi
+            if [ "$MD_RC" -ne 0 ]; then exit "$MD_RC"; fi
+            exit 5
+          else
+            echo "::error::CI baseline discovery or artifact provenance verification failed (exit=$DISCOVER_RC); failing closed without disguising the error as missing baseline."
+            exit "$DISCOVER_RC"
+          fi
+
+      - name: Upload Benchmark 2.0 CI report artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-v2-ci-report
+          path: |
+            benchmark-v2-ci.json
+            benchmark-v2-ci.md
+            benchmark-v2-baseline-manifest.json
+            benchmark-v2-comparison.json
+            benchmark-v2-comparison.md
+            benchmark-v2-gate-status.json
+          if-no-files-found: warn

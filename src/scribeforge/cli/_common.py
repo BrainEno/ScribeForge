@@ -355,6 +355,7 @@ def default_engine_factory(
     def status(backend: str) -> str:
         return manager.status(backend).state
 
+    persistent_workers = os.environ.get("SCRIBEFORGE_DISABLE_PERSISTENT_WORKERS", "").strip() != "1"
     primary = build_runtime_engine(
         layout,
         "mineru",
@@ -363,6 +364,8 @@ def default_engine_factory(
         name="mineru",
         status=status,
         timeout_seconds=worker_timeout_seconds,
+        vram_mib=2048,
+        persistent=persistent_workers,
     )
     secondary = build_runtime_engine(
         layout,
@@ -372,6 +375,8 @@ def default_engine_factory(
         name="paddleocr",
         status=status,
         timeout_seconds=worker_timeout_seconds,
+        vram_mib=1536,
+        persistent=persistent_workers,
     )
     return Engines(primary=primary, secondary=secondary, reviewer=None)
 

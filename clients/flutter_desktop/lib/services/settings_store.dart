@@ -209,6 +209,19 @@ class DesktopSettingsStore {
     return value is String && value.trim().isNotEmpty ? value.trim() : null;
   }
 
+  /// Whether the first-run interactive beginner onboarding tour was completed
+  /// or explicitly dismissed by the user.
+  Future<bool> loadBeginnerTourCompleted() async {
+    final settings = await _enqueue(_readSettings);
+    return settings['beginner_tour_completed'] == true;
+  }
+
+  Future<SettingsSaveResult> saveBeginnerTourCompleted(bool completed) {
+    return update((settings) {
+      settings['beginner_tour_completed'] = completed;
+    });
+  }
+
   /// Remember [storePath] as the last opened project; an empty value clears
   /// the memory (used when the remembered store turns out to be gone).
   Future<SettingsSaveResult> saveLastProjectStore(String storePath) {

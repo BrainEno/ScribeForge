@@ -1,0 +1,96 @@
+{
+  "schema_version": 2,
+  "dataset_id": "scribeforge-bench-v2-core",
+  "version": "2.0.0",
+  "description": "ScribeForge Benchmark 2.0 core multi-type dataset combining verified author-deterministic PDF fixtures (true multi-page, tables, footnotes, vector figures, two-column layout) and in-place references to existing human-transcribed corpora.",
+  "samples": [
+    {
+      "sample_id": "zh-modern-footnotes-001",
+      "source_path": "samples/zh-modern-footnotes-001/source.pdf",
+      "source_sha256": "57b7f7a861542d80802e22992bc5a9a56e64785a39d532e3a2fbef6881d88b67",
+      "page_range": "1-2",
+      "document_type": "academic-footnotes",
+      "language": "zh",
+      "direction": "horizontal-lr",
+      "ground_truth_origin": "author-deterministic",
+      "ground_truth_text_path": "samples/zh-modern-footnotes-001/ground_truth.txt",
+      "ground_truth_structure_path": "samples/zh-modern-footnotes-001/ground_truth_structure.json",
+      "version": "2.0.0",
+      "notes": "Two-page author-deterministic Chinese PDF fixture containing real headings, CJK punctuation, footnotes, vector figure caption, and genuine cross-page paragraph.",
+      "quality_targets": {
+        "max_cer": 0.02,
+        "min_structure_accuracy": 0.9
+      }
+    },
+    {
+      "sample_id": "en-academic-table-001",
+      "source_path": "samples/en-academic-table-001/source.pdf",
+      "source_sha256": "a30264f3828f3393683101c901028566e1ef98f53a3a934dc812806fdc156c57",
+      "page_range": "1-1",
+      "document_type": "tabular-mixed",
+      "language": "en",
+      "direction": "horizontal-lr",
+      "ground_truth_origin": "author-deterministic",
+      "ground_truth_text_path": "samples/en-academic-table-001/ground_truth.txt",
+      "ground_truth_structure_path": "samples/en-academic-table-001/ground_truth_structure.json",
+      "version": "2.0.0",
+      "notes": "Author-deterministic English academic PDF fixture containing real H1/H2 headings, rendered table with grid borders, and vector figure caption.",
+      "quality_targets": {
+        "max_cer": 0.02,
+        "min_structure_accuracy": 0.9
+      }
+    },
+    {
+      "sample_id": "zh-en-multicolumn-001",
+      "source_path": "samples/zh-en-multicolumn-001/source.pdf",
+      "source_sha256": "4b30ca167faf7728ed93948db2dc1e58c89d0b8dcecf79201ad8fd9b9d401340",
+      "page_range": "1-1",
+      "document_type": "multicolumn",
+      "language": "zh",
+      "direction": "horizontal-lr",
+      "ground_truth_origin": "author-deterministic",
+      "ground_truth_text_path": "samples/zh-en-multicolumn-001/ground_truth.txt",
+      "ground_truth_structure_path": "samples/zh-en-multicolumn-001/ground_truth_structure.json",
+      "version": "2.0.0",
+      "notes": "Author-deterministic bilingual two-column PDF fixture with physically separated left and right columns and strict left-then-right reading order.",
+      "quality_targets": {
+        "max_cer": 0.02,
+        "min_structure_accuracy": 0.9
+      }
+    },
+    {
+      "sample_id": "guji-001-ref",
+      "source_path": "../corpus/guji/images/page_001.png",
+      "source_sha256": "b7f90b9fbd3ca8d5d5293898c3e999aa73836c3a791055231a3ebe6a7431d4dc",
+      "page_range": "1-1",
+      "document_type": "ancient-vertical",
+      "language": "zh-Hant",
+      "direction": "vertical-rl",
+      "ground_truth_origin": "human-single-pass",
+      "ground_truth_text_path": "../corpus/guji/ground_truth/guji-001.txt",
+      "ground_truth_structure_path": null,
+      "version": "1.0.0",
+      "notes": "Referenced in-place from benchmark/corpus/guji (single-pass human transcription).",
+      "quality_targets": {
+        "max_cer": 0.05
+      }
+    },
+    {
+      "sample_id": "v-018-ref",
+      "source_path": "../corpus/v/images/page_018.png",
+      "source_sha256": "2521ce845ceef46d392fc6cc245f49a333f95869603e0b74852c5324661585fd",
+      "page_range": "1-1",
+      "document_type": "modern-novel",
+      "language": "zh",
+      "direction": "horizontal-lr",
+      "ground_truth_origin": "human-single-pass",
+      "ground_truth_text_path": "../corpus/v/ground_truth/v-018.txt",
+      "ground_truth_structure_path": null,
+      "version": "1.0.0",
+      "notes": "Referenced in-place from benchmark/corpus/v (single-pass human transcription of V. page 18).",
+      "quality_targets": {
+        "max_cer": 0.05
+      }
+    }
+  ]
+}

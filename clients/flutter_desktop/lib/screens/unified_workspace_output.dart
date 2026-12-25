@@ -1,7 +1,7 @@
 part of 'unified_workspace.dart';
 
 extension _WorkspaceOutput on _UnifiedWorkspaceState {
-  Future<void> _runExport({
+  Future<bool> _runExport({
     required String outputPath,
     required String language,
     required String title,
@@ -13,8 +13,9 @@ extension _WorkspaceOutput on _UnifiedWorkspaceState {
   }) async {
     if (_projectStorePath == null ||
         _projectStatus == null ||
-        !_projectCanExport)
-      return;
+        !_projectCanExport) {
+      return false;
+    }
     _updateWorkspace(() {
       _busy = true;
       _error = null;
@@ -42,19 +43,22 @@ extension _WorkspaceOutput on _UnifiedWorkspaceState {
         onOutput: buffer.write,
         onError: (chunk) => buffer.write(chunk),
       );
-      if (!mounted) return;
+      if (!mounted) return exitCode == 0;
       final s = DesktopStrings.of(context);
       if (exitCode == 0) {
         _updateWorkspace(() {
           _notice = s.exportSuccessNotice(outputPath);
         });
+        return true;
       } else {
         _updateWorkspace(() => _error = buffer.toString().trim());
+        return false;
       }
     } catch (exc) {
-      if (!mounted) return;
+      if (!mounted) return false;
       final s = DesktopStrings.of(context);
       _updateWorkspace(() => _error = s.exportFailureError(exc));
+      return false;
     } finally {
       if (mounted) _updateWorkspace(() => _busy = false);
     }

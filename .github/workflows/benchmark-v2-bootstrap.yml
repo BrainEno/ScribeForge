@@ -1,0 +1,186 @@
+name: Benchmark 2.0 Main Baseline Bootstrap
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      target_commit_sha:
+        description: "Optional exact 40-char main commit SHA to verify against GITHUB_SHA"
+        required: false
+        default: ""
+        type: string
+      bootstrap_reason:
+        description: "Auditable reason for establishing or refreshing the main baseline"
+        required: true
+        default: "initial-bootstrap"
+        type: choice
+        options:
+          - initial-bootstrap
+          - artifact-expired
+          - schema-upgrade
+          - dataset-update
+
+concurrency:
+  group: benchmark-v2-main-baseline-bootstrap-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  bootstrap-main-baseline:
+    name: Establish & Verify Main Benchmark 2.0 Baseline
+    runs-on: ubuntu-latest
+    environment: benchmark-v2-main-baseline
+    permissions:
+      contents: read
+    steps:
+      - name: Enforce main-only branch and optional target commit SHA lock
+        env:
+          TARGET_COMMIT_SHA: ${{ github.event.inputs.target_commit_sha }}
+          BOOTSTRAP_REASON: ${{ github.event.inputs.bootstrap_reason || 'push-to-main' }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF:-}" != "refs/heads/main" ]; then
+            echo "::error::Formal Benchmark 2.0 main baseline bootstrap is permitted ONLY on refs/heads/main."
+            exit 1
+          fi
+          if ! [[ "${GITHUB_SHA:-}" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo "::error::Invalid GITHUB_SHA format; expected exact 40-character hexadecimal SHA."
+            exit 1
+          fi
+          NORM_HEAD_SHA="$(printf '%s' "$GITHUB_SHA" | tr '[:upper:]' '[:lower:]')"
+          if [ -n "${TARGET_COMMIT_SHA:-}" ]; then
+            if ! [[ "$TARGET_COMMIT_SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then
+              echo "::error::Invalid target_commit_sha input; must be an exact 40-character hexadecimal SHA."
+              exit 1
+            fi
+            NORM_TARGET_SHA="$(printf '%s' "$TARGET_COMMIT_SHA" | tr '[:upper:]' '[:lower:]')"
+            if [ "$NORM_TARGET_SHA" != "$NORM_HEAD_SHA" ]; then
+              echo "::error::Requested target_commit_sha ($NORM_TARGET_SHA) does not match checked-out main HEAD ($NORM_HEAD_SHA). Refusing to bootstrap."
+              exit 1
+            fi
+          fi
+          case "${BOOTSTRAP_REASON:-}" in
+            push-to-main|initial-bootstrap|artifact-expired|schema-upgrade|dataset-update) ;;
+            *)
+              echo "::error::Invalid bootstrap_reason input; refusing to bootstrap."
+              exit 1
+              ;;
+          esac
+          printf 'Bootstrap guard passed: ref=%s sha=%s event=%s reason=%s\n' \
+            "$GITHUB_REF" "$NORM_HEAD_SHA" "${GITHUB_EVENT_NAME:-unknown}" "$BOOTSTRAP_REASON"
+
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: python -m pip install --upgrade pip
+      - run: pip install -e ".[dev]"
+
+      - name: Set up Java for official EPUBCheck 5.4.0
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Download and verify official EPUBCheck 5.4.0
+        run: |
+          curl --fail --show-error --location --retry 3 \
+            https://github.com/w3c/epubcheck/releases/download/v5.4.0/epubcheck-5.4.0.zip \
+            -o epubcheck-5.4.0.zip
+          echo '33350c61038e71dfb3d45a76aed04bf5481e6d5500cb780f6e98db8bbd15a28c  epubcheck-5.4.0.zip' | sha256sum --check
+          unzip -q epubcheck-5.4.0.zip
+
+      - name: Validate Benchmark 2.0 dataset & PDF fixture authenticity
+        run: python -m scribeforge benchmark-v2-dataset --validate benchmark/v2/dataset.json
+
+      - name: Run Benchmark 2.0 unit & regression tests
+        run: python -m pytest tests/test_benchmark_v2.py -v --no-cov
+
+      - name: Run official EPUBCheck positive & negative controls
+        run: python .github/scripts/epubcheck_gate.py epubcheck-5.4.0/epubcheck.jar
+
+      - name: Generate main Benchmark 2.0 Level 1 baseline manifest
+        run: |
+          python -m scribeforge benchmark-v2-run \
+            --level level1_ci \
+            --dataset benchmark/v2/dataset.json \
+            --epubcheck-jar epubcheck-5.4.0/epubcheck.jar \
+            --baseline-establishment \
+            --out-json benchmark-v2-ci.json \
+            --out-md benchmark-v2-ci.md \
+            --out-baseline-manifest benchmark-v2-baseline-manifest.json \
+            --baseline-branch main
+
+      - name: Verify main baseline manifest provenance & write auditable bootstrap record
+        env:
+          TARGET_COMMIT_SHA: ${{ github.event.inputs.target_commit_sha }}
+          BOOTSTRAP_REASON: ${{ github.event.inputs.bootstrap_reason || 'push-to-main' }}
+        run: |
+          python - << 'EOF'
+          import json
+          import os
+          from datetime import datetime, timezone
+          from pathlib import Path
+          from scribeforge.benchmark.v2 import SCHEMA_VERSION, verify_baseline_artifact_manifest
+          from scribeforge.benchmark.v2.ci_baseline import validate_bootstrap_guard
+
+          norm_sha, validated_reason = validate_bootstrap_guard(
+              github_ref=os.environ.get("GITHUB_REF", ""),
+              github_sha=os.environ.get("GITHUB_SHA", ""),
+              target_commit_sha=os.environ.get("TARGET_COMMIT_SHA", ""),
+              bootstrap_reason=os.environ.get("BOOTSTRAP_REASON", "push-to-main"),
+          )
+
+          manifest = verify_baseline_artifact_manifest(
+              Path("benchmark-v2-baseline-manifest.json"),
+              expected_branch="main",
+              expected_commit_sha=norm_sha,
+              expected_level="level1_ci",
+              expected_schema_version=SCHEMA_VERSION,
+          )
+          assert manifest.report.baseline_establishment is True
+          assert manifest.report.is_real_model_accuracy is False
+          assert manifest.report.dimension_statuses["ocr_accuracy"] == "not_measured"
+
+          record = {
+              "workflow": os.environ.get("GITHUB_WORKFLOW", "Benchmark 2.0 Main Baseline Bootstrap"),
+              "run_id": os.environ.get("GITHUB_RUN_ID", ""),
+              "run_url": (
+                  f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/"
+                  f"{os.environ.get('GITHUB_REPOSITORY', '')}/actions/runs/"
+                  f"{os.environ.get('GITHUB_RUN_ID', '')}"
+              ),
+              "event_name": os.environ.get("GITHUB_EVENT_NAME", ""),
+              "actor": os.environ.get("GITHUB_ACTOR", ""),
+              "branch": manifest.branch,
+              "git_commit_sha": manifest.git_commit_sha,
+              "bootstrap_reason": validated_reason,
+              "artifact_name": "benchmark-v2-main-baseline",
+              "dataset_id": manifest.dataset_id,
+              "dataset_fingerprint": manifest.dataset_fingerprint,
+              "benchmark_schema_version": manifest.benchmark_schema_version,
+              "evaluator_version": manifest.evaluator_version,
+              "is_real_model_accuracy": manifest.is_real_model_accuracy,
+              "verified_at_utc": datetime.now(timezone.utc).isoformat(),
+          }
+          record_path = Path("benchmark-v2-bootstrap-record.json")
+          record_path.write_text(
+              json.dumps(record, ensure_ascii=False, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          for artifact_file in (Path("benchmark-v2-baseline-manifest.json"), record_path):
+              assert artifact_file.is_file() and not artifact_file.is_symlink(), artifact_file
+              assert artifact_file.stat().st_size <= 10 * 1024 * 1024, artifact_file
+          print(json.dumps(record, ensure_ascii=False, indent=2))
+          EOF
+
+      - name: Upload canonical main Benchmark 2.0 baseline artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-v2-main-baseline
+          path: |
+            benchmark-v2-baseline-manifest.json
+            benchmark-v2-bootstrap-record.json
+          retention-days: 90
+          if-no-files-found: error

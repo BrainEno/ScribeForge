@@ -22,6 +22,7 @@ CLI_PACKAGE_DIR = Path(cli.__file__).resolve().parent
 EXPECTED_CLI_MODULES = {
     "__init__.py",
     "_benchmark.py",
+    "_benchmark_v2.py",
     "_common.py",
     "_export.py",
     "_format.py",
@@ -65,6 +66,12 @@ EXPECTED_SUBCOMMANDS = {
     "project-studio-snapshot",
     "apply-proofing-decision",
     "scan-restore-preview",
+    "scan-calibrate",
+    "book-continuity",
+    "glossary-manage",
+    "commercial-export",
+    "commercial-dashboard",
+    "batch-ops",
     "review",
     "evidence-search",
     "ocr-evidence",
@@ -82,6 +89,9 @@ EXPECTED_SUBCOMMANDS = {
     "alignment-eval",
     "benchmark-compare",
     "benchmark-trend",
+    "benchmark-v2-dataset",
+    "benchmark-v2-run",
+    "benchmark-v2-compare",
 }
 
 
