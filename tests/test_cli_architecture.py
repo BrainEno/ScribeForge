@@ -22,6 +22,7 @@ CLI_PACKAGE_DIR = Path(cli.__file__).resolve().parent
 EXPECTED_CLI_MODULES = {
     "__init__.py",
     "_benchmark.py",
+    "_benchmark_v2.py",
     "_common.py",
     "_export.py",
     "_format.py",
@@ -88,6 +89,9 @@ EXPECTED_SUBCOMMANDS = {
     "alignment-eval",
     "benchmark-compare",
     "benchmark-trend",
+    "benchmark-v2-dataset",
+    "benchmark-v2-run",
+    "benchmark-v2-compare",
 }
 
 
