@@ -7,6 +7,7 @@ extension _WorkspaceOutput on _UnifiedWorkspaceState {
     required String title,
     String? author,
     String? modified,
+    String? theme,
     bool layoutChapter = true,
     bool strictAcceptance = false,
     bool includePageFurniture = false,
@@ -30,6 +31,7 @@ extension _WorkspaceOutput on _UnifiedWorkspaceState {
         author: author,
         modified: modified,
         includePageFurniture: includePageFurniture,
+        theme: theme,
       );
       // 布局与严格校验：CLI 支持 --layout 与 --strict-acceptance，这里拼接。
       final allArgs = <String>[...arguments];
@@ -315,9 +317,18 @@ extension _WorkspaceOutput on _UnifiedWorkspaceState {
             child: Column(
               children: <Widget>[
                 DropdownButtonFormField<String>(
+                  key: const ValueKey('export-format-dropdown'),
                   initialValue: _exportFormat,
                   items: const <DropdownMenuItem<String>>[
                     DropdownMenuItem(value: 'epub', child: Text('EPUB 3')),
+                    DropdownMenuItem(
+                      value: 'html',
+                      child: Text('HTML5 (单文件精排阅读版)'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'md',
+                      child: Text('Markdown (.md)'),
+                    ),
                     DropdownMenuItem(
                       value: 'mobi',
                       child: Text('MOBI (Kindle)'),
@@ -335,6 +346,45 @@ extension _WorkspaceOutput on _UnifiedWorkspaceState {
                     }
                   }),
                   decoration: InputDecoration(labelText: s.exportFormatLabel),
+                ),
+                const SizedBox(height: ScribeSpacing.x3),
+                DropdownButtonFormField<String>(
+                  key: const ValueKey('export-theme-dropdown'),
+                  initialValue: _exportTheme,
+                  items: const <DropdownMenuItem<String>>[
+                    DropdownMenuItem(
+                      value: 'default',
+                      child: Text('标准默认排版 (Default)'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'classic-cjk-vertical',
+                      child: Text('古籍竖排典藏版 (Classic CJK Vertical)'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'modern-cjk-literary',
+                      child: Text('现代文学精装版 (Modern CJK Literary)'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'academic-monograph',
+                      child: Text('学术专著标准版 (Academic Monograph)'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'classic-western-serif',
+                      child: Text('经典西文衬线版 (Classic Western Serif)'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'eink-minimal',
+                      child: Text('墨水屏极简高对比版 (E-Ink Minimal)'),
+                    ),
+                  ],
+                  onChanged: (_exportFormat == 'epub' || _exportFormat == 'html')
+                      ? (value) => _updateWorkspace(() {
+                          if (value != null) _exportTheme = value;
+                        })
+                      : null,
+                  decoration: const InputDecoration(
+                    labelText: '商业排版主题 (EPUB 3 / HTML5)',
+                  ),
                 ),
                 const SizedBox(height: ScribeSpacing.x3),
                 TextField(
@@ -420,6 +470,9 @@ extension _WorkspaceOutput on _UnifiedWorkspaceState {
                     language: _exportLanguageController.text,
                     title: _exportTitleController.text,
                     author: _exportAuthorController.text,
+                    theme: (_exportFormat == 'epub' || _exportFormat == 'html')
+                        ? _exportTheme
+                        : null,
                     layoutChapter: _exportLayoutChapter,
                     strictAcceptance: _exportStrictAcceptance,
                     includePageFurniture: _exportIncludePageFurniture,

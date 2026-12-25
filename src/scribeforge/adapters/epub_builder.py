@@ -130,6 +130,7 @@ def _package_xml(
     documents: Sequence[EpubDocument],
     images: Sequence[EpubImage],
     has_stylesheet: bool = False,
+    page_progression_direction: str | None = None,
 ) -> str:
     items = [
         '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
@@ -163,6 +164,11 @@ def _package_xml(
         if normalization is None
         else f'<meta property="scribeforge:normalization">{escape(normalization)}</meta>'
     )
+    spine_attr = (
+        ""
+        if page_progression_direction is None
+        else f' page-progression-direction="{page_progression_direction}"'
+    )
     return (
         XML_DECL
         + "\n"
@@ -178,7 +184,7 @@ def _package_xml(
         + cover_meta
         + "</metadata>"
         + f"<manifest>{''.join(items)}</manifest>"
-        + f"<spine>{''.join(spine)}</spine>"
+        + f"<spine{spine_attr}>{''.join(spine)}</spine>"
         + "</package>\n"
     )
 
@@ -249,6 +255,7 @@ def build_epub_package(
     normalization: str | None = None,
     nav_title: str = "Contents",
     stylesheet: str | None = None,
+    page_progression_direction: str | None = None,
     unverified: bool = False,
 ) -> bytes:
     """Render one deterministic EPUB 3 archive from content-agnostic parts.
@@ -266,6 +273,11 @@ def build_epub_package(
     for field, value in (("author", author), ("description", description)):
         if value is not None:
             require_xml_text(value, context=field)
+    if page_progression_direction is not None and page_progression_direction not in {"ltr", "rtl"}:
+        raise ValueError(
+            "page_progression_direction must be 'ltr', 'rtl', or None "
+            f"(got {page_progression_direction!r})"
+        )
     if unverified and UNVERIFIED_CANDIDATE_WARNING not in f"{title}{description or ''}":
         raise ValueError(
             f"unverified candidate metadata must carry the {UNVERIFIED_CANDIDATE_WARNING!r} marker"
@@ -305,6 +317,7 @@ def build_epub_package(
                 documents=documents,
                 images=images,
                 has_stylesheet=stylesheet is not None,
+                page_progression_direction=page_progression_direction,
             ),
             zipfile.ZIP_DEFLATED,
         )

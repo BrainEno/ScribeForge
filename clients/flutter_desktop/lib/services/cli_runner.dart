@@ -181,6 +181,7 @@ class ScribeForgeCli {
     String? author,
     String? modified,
     bool includePageFurniture = false,
+    String? theme,
   }) => <String>[
     'export',
     '--store',
@@ -196,6 +197,10 @@ class ScribeForgeCli {
     if (author != null && author.trim().isNotEmpty) author.trim(),
     if (modified != null && modified.trim().isNotEmpty) '--modified',
     if (modified != null && modified.trim().isNotEmpty) modified.trim(),
+    if (theme != null && theme.trim().isNotEmpty && theme.trim() != 'default')
+      '--theme',
+    if (theme != null && theme.trim().isNotEmpty && theme.trim() != 'default')
+      theme.trim(),
   ];
 
   static List<String> verifyBackupArguments({required String backupPath}) =>

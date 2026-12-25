@@ -16,9 +16,10 @@ from typing import TextIO
 import scribeforge.cli as _cli
 from scribeforge.adapters.candidate_epub import build_candidate_epub
 from scribeforge.adapters.docx import build_docx
-from scribeforge.adapters.epub import build_epub
+from scribeforge.adapters.epub import DEFAULT_THEME, build_epub
 from scribeforge.adapters.export_common import write_atomic
 from scribeforge.adapters.fb2 import build_fb2
+from scribeforge.adapters.html_markdown_export import build_html5, build_markdown
 from scribeforge.adapters.mobi import build_mobi
 from scribeforge.adapters.opencc_text import opencc_simplifier
 from scribeforge.domain.candidate import OcrCandidateBook, OcrCandidatePage
@@ -181,7 +182,7 @@ def _export(args: argparse.Namespace, out: TextIO) -> int:
     from scribeforge.pipeline.layout_evidence import collect_layout_observations
 
     try:
-        embeds_images = args.out.suffix.lower() in (".epub", ".mobi", ".fb2")
+        embeds_images = args.out.suffix.lower() in (".epub", ".html", ".mobi", ".fb2")
         layout_observations = collect_layout_observations(
             store,
             project.id,
@@ -217,13 +218,15 @@ def _export(args: argparse.Namespace, out: TextIO) -> int:
         book = replace(book, title=args.title)
 
     suffix = args.out.suffix.lower()
-    if suffix not in (".epub", ".docx", ".mobi", ".fb2"):
+    if suffix not in (".epub", ".html", ".md", ".docx", ".mobi", ".fb2"):
         print(
             f"error: unsupported export extension {suffix or '(none)'}; "
-            "use .epub, .mobi, .fb2, or .docx",
+            "use .epub, .html, .md, .mobi, .fb2, or .docx",
             file=sys.stderr,
         )
         return EXIT_FATAL
+
+    selected_theme = getattr(args, "theme", None) or DEFAULT_THEME
 
     normalization_policy = NormalizationPolicy(args.normalization)
     if normalization_policy is NormalizationPolicy.SIMPLIFIED:
@@ -242,6 +245,28 @@ def _export(args: argparse.Namespace, out: TextIO) -> int:
     try:
         if suffix == ".epub":
             data = build_epub(
+                book,
+                identifier=f"urn:scribeforge:{project.source_sha256}",
+                language=args.language,
+                modified=modified,
+                author=author,
+                layout=args.layout,
+                normalization=normalization_policy.value,
+                theme=selected_theme,
+            )
+        elif suffix == ".html":
+            data = build_html5(
+                book,
+                identifier=f"urn:scribeforge:{project.source_sha256}",
+                language=args.language,
+                modified=modified,
+                author=author,
+                layout=args.layout,
+                normalization=normalization_policy.value,
+                theme=selected_theme,
+            )
+        elif suffix == ".md":
+            data = build_markdown(
                 book,
                 identifier=f"urn:scribeforge:{project.source_sha256}",
                 language=args.language,
@@ -310,13 +335,15 @@ def _export(args: argparse.Namespace, out: TextIO) -> int:
         return EXIT_FATAL
 
     # DOCX is written page by page, so a layout would be a claim about a file that
-    # was never re-flowed; only flow-based e-book formats report one.
-    is_ebook = suffix in {".epub", ".mobi", ".fb2"}
-    written = build_flow(book, layout=args.layout) if is_ebook else None
+    # was never re-flowed; only flow-based formats report one.
+    is_flow_format = suffix in {".epub", ".html", ".md", ".mobi", ".fb2"}
+    is_ebook = suffix in {".epub", ".html", ".mobi", ".fb2"}
+    written = build_flow(book, layout=args.layout) if is_flow_format else None
     if args.json:
         report = {
             "output": str(args.out),
             "receipt": str(receipt),
+            "theme": selected_theme,
             "pages": len(book.pages),
             "chapters": len(book.chapters),
             "images": len(book.images) if is_ebook else 0,
@@ -332,7 +359,7 @@ def _export(args: argparse.Namespace, out: TextIO) -> int:
                     }
                     for figure in book.inline_figures
                 ]
-                if suffix in {".epub", ".mobi", ".fb2", ".docx"}
+                if suffix in {".epub", ".html", ".mobi", ".fb2", ".docx"}
                 else []
             ),
             "cover_image": (

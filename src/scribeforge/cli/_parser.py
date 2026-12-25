@@ -8,6 +8,7 @@ from pathlib import Path
 from scribeforge import report_comparison
 from scribeforge.domain.export_normalization import NormalizationPolicy
 from scribeforge.domain.jobs import JobStage
+from scribeforge.domain.publishing_themes import list_publishing_themes
 from scribeforge.observability import (
     DEFAULT_LOG_FORMAT,
     DEFAULT_LOG_LEVEL,
@@ -672,7 +673,8 @@ def _register_export_parsers(
     )
 
     export = subparsers.add_parser(
-        "export", help="Write the verified text of a project to EPUB 3 or DOCX."
+        "export",
+        help="Write the verified text of a project to EPUB 3, HTML5, Markdown, MOBI, FB2, or DOCX.",
     )
     export.add_argument("--store", type=Path, required=True, help="Project store directory.")
     _add_include_page_furniture_argument(export)
@@ -680,7 +682,16 @@ def _register_export_parsers(
         "--out",
         type=Path,
         required=True,
-        help="Destination .epub, .mobi, .fb2, or .docx file.",
+        help="Destination .epub, .html, .md, .mobi, .fb2, or .docx file.",
+    )
+    export.add_argument(
+        "--theme",
+        choices=("default", *(theme.theme_id for theme in list_publishing_themes())),
+        default="default",
+        help=(
+            "Commercial publishing theme for EPUB 3 and HTML5 exports "
+            "(default: canonical book stylesheet)."
+        ),
     )
     export.add_argument("--language", default="und", help="BCP 47 language tag (default: und).")
     export.add_argument(

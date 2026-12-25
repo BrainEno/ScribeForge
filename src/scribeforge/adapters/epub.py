@@ -40,6 +40,85 @@ from scribeforge.domain.flow import (
     build_flow,
 )
 from scribeforge.domain.paragraphs import LineRole
+from scribeforge.domain.publishing_themes import (
+    ThemeWritingMode,
+    build_theme_stylesheet,
+    get_publishing_theme,
+    list_publishing_themes,
+)
+
+DEFAULT_THEME = "default"
+AVAILABLE_EXPORT_THEMES: tuple[str, ...] = (
+    DEFAULT_THEME,
+    *(theme.theme_id for theme in list_publishing_themes()),
+)
+
+_SEMANTIC_BLOCKS_CSS = """\
+div.verse {
+  margin: 1.1em 1.8em;
+  padding-left: 0.9em;
+  border-left: 2px solid #b5b0a6;
+  page-break-inside: avoid;
+}
+div.verse p {
+  text-indent: 0;
+  text-align: left;
+  line-height: 1.85;
+  margin: 0.3em 0;
+}
+aside.footnote {
+  margin: 0.8em 0 0.8em 1em;
+  padding-top: 0.35em;
+  border-top: 1px solid #d2cec6;
+  font-size: 0.88em;
+  line-height: 1.55;
+}
+aside.footnote p, aside.marginalia p {
+  text-indent: 0;
+  margin: 0.2em 0;
+}
+aside.marginalia {
+  margin: 0.7em 0;
+  padding: 0.35em 0.75em;
+  font-size: 0.88em;
+  line-height: 1.55;
+}
+figure.page-image, figure.inline-figure {
+  margin: 1.1em auto;
+  text-align: center;
+  page-break-inside: avoid;
+}
+figure img {
+  max-width: 100%;
+  height: auto;
+}
+figcaption {
+  font-size: 0.86em;
+  margin-top: 0.4em;
+}
+"""
+
+
+def resolve_epub_theme(theme: str | None) -> tuple[str, str | None]:
+    """Resolve an export theme into ``(stylesheet_css, page_progression_direction)``.
+
+    ``None`` or ``"default"`` returns the canonical ``BOOK_STYLESHEET`` with no
+    explicit spine progression override (byte-identical to historical exports).
+    Any commercial theme ID from :mod:`scribeforge.domain.publishing_themes`
+    compiles its stylesheet and sets ``"rtl"`` spine progression for vertical
+    CJK themes.
+    """
+
+    if theme is None or not theme.strip() or theme.strip().lower() == DEFAULT_THEME:
+        return BOOK_STYLESHEET, None
+    try:
+        spec = get_publishing_theme(theme)
+    except KeyError as exc:
+        raise ValueError(str(exc)) from exc
+    stylesheet = f"{build_theme_stylesheet(spec.theme_id)}\n{_SEMANTIC_BLOCKS_CSS}"
+    direction = "rtl" if spec.writing_mode is ThemeWritingMode.VERTICAL_RL else None
+    return stylesheet, direction
+
 
 _EPUB_NS = "http://www.idpf.org/2007/ops"
 _XHTML_NS = "http://www.w3.org/1999/xhtml"
@@ -283,12 +362,15 @@ def build_epub(
     author: str | None = None,
     layout: str = AUTO_LAYOUT,
     normalization: str = "preserve",
+    theme: str | None = None,
 ) -> bytes:
     """Render a verified book as a deterministic EPUB 3 archive.
 
     ``layout`` decides whether chapters become documents (the default, which keeps a
     paragraph that spans a page turn in one piece) or every scanned page becomes its
     own document (a facsimile layout for checking against the scans).
+    ``theme`` selects either ``"default"`` or one of the commercial publishing
+    themes from :mod:`scribeforge.domain.publishing_themes`.
     """
 
     if not book.pages:
@@ -297,6 +379,7 @@ def build_epub(
     validate_language(language)
     normalization = validate_normalization_policy(normalization)
     validate_book_text(book, author=author)
+    stylesheet, page_progression_direction = resolve_epub_theme(theme)
 
     flow = build_flow(book, layout=layout)
     documents = [
@@ -338,7 +421,8 @@ def build_epub(
         normalization=normalization,
         documents=documents,
         images=images,
-        stylesheet=BOOK_STYLESHEET,
+        stylesheet=stylesheet,
+        page_progression_direction=page_progression_direction,
         unverified=False,
     )
     check_epub(data, book, layout=layout)
@@ -355,6 +439,7 @@ def write_epub(
     author: str | None = None,
     layout: str = AUTO_LAYOUT,
     normalization: str = "preserve",
+    theme: str | None = None,
 ) -> Path:
     """Write an EPUB atomically so an interrupted export never leaves a torn file."""
 
@@ -368,5 +453,6 @@ def write_epub(
             author=author,
             layout=layout,
             normalization=normalization,
+            theme=theme,
         ),
     )
