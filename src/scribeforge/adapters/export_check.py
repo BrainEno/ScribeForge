@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from scribeforge.adapters.epub_footnotes import build_document_footnote_plan
 from scribeforge.adapters.export_common import epub_image_name, strip_inline_emphasis
 from scribeforge.domain.content import VerifiedBook, VerifiedImage, VerifiedInlineFigure
-from scribeforge.domain.flow import AUTO_LAYOUT, BookFlow, build_flow
+from scribeforge.domain.flow import AUTO_LAYOUT, CHAPTER_LAYOUT, PAGE_LAYOUT, BookFlow, build_flow
 from scribeforge.domain.paragraphs import LineRole
 
 _CONTAINER_NS = {"c": "urn:oasis:names:tc:opendocument:xmlns:container"}
@@ -771,7 +771,7 @@ def _require_no_text_lost(book: VerifiedBook) -> None:
         )
 
 
-def check_docx(data: bytes, book: VerifiedBook) -> None:
+def check_docx(data: bytes, book: VerifiedBook, *, layout: str = PAGE_LAYOUT) -> None:
     """Verify a rendered WordprocessingML package against the verified book."""
 
     with _open(data) as archive:
@@ -829,9 +829,10 @@ def check_docx(data: bytes, book: VerifiedBook) -> None:
                 relationship_targets[relationship_id] = posixpath.normpath(
                     posixpath.join("word", target)
                 )
+        flow = build_flow(book, layout=layout)
         flow_documents = {
             page_index: flow_document
-            for flow_document in build_flow(book, layout="page").documents
+            for flow_document in flow.documents
             for page_index in flow_document.pages
         }
         for paragraph in document.findall("w:body/w:p", _WORD_NS):
@@ -861,15 +862,28 @@ def check_docx(data: bytes, book: VerifiedBook) -> None:
                     "".join(token.text or "" for token in paragraph.iter(f"{{{_WORD_NS_URI}}}t"))
                 )
                 continue
-            page_texts[-1].append(
-                "".join(token.text or "" for token in paragraph.iter(f"{{{_WORD_NS_URI}}}t"))
-            )
-        expected = [
-            [paragraph.text for paragraph in flow_documents[page.page_index].paragraphs]
-            if any(figure.page_index == page.page_index for figure in book.inline_figures)
-            else list(page.paragraphs())
-            for page in book.pages
-        ]
+            pieces: list[str] = []
+            for elem in paragraph.iter():
+                if elem.tag == f"{{{_WORD_NS_URI}}}t":
+                    pieces.append(elem.text or "")
+                elif (
+                    elem.tag == f"{{{_WORD_NS_URI}}}br"
+                    and elem.get(f"{{{_WORD_NS_URI}}}type") != "page"
+                ):
+                    pieces.append("\n")
+            page_texts[-1].append("".join(pieces))
+        if flow.layout == CHAPTER_LAYOUT:
+            expected = [
+                [paragraph.text for paragraph in flow_document.paragraphs]
+                for flow_document in flow.documents
+            ]
+        else:
+            expected = [
+                [paragraph.text for paragraph in flow_documents[page.page_index].paragraphs]
+                if any(figure.page_index == page.page_index for figure in book.inline_figures)
+                else list(page.paragraphs())
+                for page in book.pages
+            ]
         expected_figures = sorted(
             book.inline_figures,
             key=lambda figure: (figure.page_index, figure.reading_position, figure.confirmation_id),
@@ -886,10 +900,10 @@ def check_docx(data: bytes, book: VerifiedBook) -> None:
             len(page_texts) == len(expected),
             f"document has {len(page_texts)} page(s), expected {len(expected)}",
         )
-        for page, actual, expected_page in zip(book.pages, page_texts, expected):
+        for unit_index, (actual, expected_unit) in enumerate(zip(page_texts, expected)):
             _require(
-                actual == expected_page,
-                f"page {page.page_index} text differs from the verified book",
+                actual == expected_unit,
+                f"section {unit_index} text differs from the verified book",
             )
         _require_no_text_lost(book)
 
@@ -1037,13 +1051,20 @@ def check_mobi(data: bytes, book: VerifiedBook, *, layout: str = AUTO_LAYOUT) ->
             f"MOBI img recindex {rec_num} out of range (1..{len(image_records)})",
         )
 
-    plain_text = html_lib.unescape(_HTML_TAG_RE.sub("", html_text))
+    stripped_style = re.sub(r"<style[^>]*>.*?</style>", "", html_text, flags=re.DOTALL)
+    plain_text = html_lib.unescape(_HTML_TAG_RE.sub("", stripped_style))
     squashed_body = _squash(plain_text)
 
     flow = build_flow(book, layout=layout)
     cursor = 0
     for document in flow.documents:
-        for paragraph in document.paragraphs:
+        footnote_plan = build_document_footnote_plan(document)
+        ordered_paragraphs = [
+            paragraph
+            for idx, paragraph in enumerate(document.paragraphs)
+            if idx not in footnote_plan.moved_paragraph_indices
+        ] + [fn.paragraph for fn in footnote_plan.linked_footnotes]
+        for paragraph in ordered_paragraphs:
             expected_piece = _squash(strip_inline_emphasis(paragraph.text))
             pos = squashed_body.find(expected_piece, cursor)
             _require(

@@ -39,6 +39,24 @@ from scribeforge.domain.ocr import BoundingBox, PageDirection
 _TERMINAL_PUNCTUATION = frozenset("。！？；：…!?;:")
 #: Closing marks that may follow terminal punctuation and still end a paragraph.
 _CLOSING_MARKS = frozenset("”’」』）】》〉〕］\"')]")
+#: Ornamental characters used as standalone literary scene-break dividers.
+_SCENE_BREAK_CHARS = frozenset("*＊※◇◈◆●○•·▪▫★☆~～—―–-§❖✦✧")
+
+
+def is_scene_break(text: str) -> bool:
+    """True when ``text`` is a standalone literary scene-break ornament (e.g. ``* * *``)."""
+    stripped = text.strip()
+    if not stripped:
+        return False
+    compact = "".join(ch for ch in stripped if not ch.isspace())
+    if not compact or len(compact) > 15:
+        return False
+    if not all(ch in _SCENE_BREAK_CHARS for ch in compact):
+        return False
+    # Require >= 2 characters for ambiguous dash/tilde marks so a stray hyphen never triggers.
+    return not (len(compact) == 1 and compact in "-–—―~～·•")
+
+
 #: How many characters of indentation count as "a new paragraph".
 INDENT_CHARACTERS = 1.5
 #: A line is "short" when it stops at least this many characters before the measure.
@@ -382,7 +400,7 @@ def _starts_new_paragraph(
     if current.role.is_standalone:
         # A title or a footnote is one unit; two consecutive ones are two units.
         return True
-    if not previous.text.strip():
+    if not previous.text.strip() or is_scene_break(previous.text) or is_scene_break(current.text):
         return True
 
     if current.role is LineRole.TABLE:
