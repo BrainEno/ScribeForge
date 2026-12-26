@@ -130,6 +130,7 @@ class ExportBatchRequest {
     required this.selectedFormats,
     this.includePageFurniture = false,
     this.normalization = 'preserve',
+    this.literatureReflow = true,
   });
 
   final String storePath;
@@ -138,6 +139,7 @@ class ExportBatchRequest {
   final Set<ExportFormatId> selectedFormats;
   final bool includePageFurniture;
   final String normalization;
+  final bool literatureReflow;
 
   /// Build exact CLI arguments for exporting one [format].
   List<String> buildCliArgsFor(
@@ -160,6 +162,8 @@ class ExportBatchRequest {
       outPath,
       '--normalization',
       normalization,
+      '--layout',
+      literatureReflow ? 'chapter' : 'page',
       if (includePageFurniture) '--include-page-furniture',
     ];
   }

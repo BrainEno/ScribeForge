@@ -41,8 +41,24 @@ void main() {
           args,
           containsAllInOrder(<String>['--normalization', 'preserve']),
         );
+        expect(args, containsAllInOrder(<String>['--layout', 'chapter']));
         expect(args, contains('--include-page-furniture'));
       }
+    });
+
+    test('switches --layout between chapter and page via literatureReflow', () {
+      const pageMode = ExportBatchRequest(
+        storePath: '/tmp/book.scribeforge',
+        outputDirectory: '/tmp/out',
+        baseFilename: 'poem',
+        selectedFormats: <ExportFormatId>{ExportFormatId.docx},
+        literatureReflow: false,
+      );
+      final args = pageMode.buildCliArgsFor(
+        ExportFormatId.docx,
+        separator: '/',
+      );
+      expect(args, containsAllInOrder(<String>['--layout', 'page']));
     });
   });
 
@@ -95,6 +111,68 @@ void main() {
         ]);
         expect(find.textContaining('校验通过 (epub)'), findsOneWidget);
         expect(find.textContaining('mock mobi warning'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'literature reflow toggle controls --layout and clears page furniture',
+      (WidgetTester tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 960));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+
+        final capturedArgs = <List<String>>[];
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ScribeTheme.light,
+            home: Scaffold(
+              body: SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: ExportStudioPanel(
+                  storePath: '/tmp/novel.scribeforge',
+                  initialOutputDir: '/tmp/out',
+                  initialBaseName: 'novel',
+                  onExportFormat:
+                      (ExportFormatId format, List<String> args) async {
+                        capturedArgs.add(List<String>.of(args));
+                        return 'ok';
+                      },
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final reflowChip = find.byKey(
+          const ValueKey('export-studio-literature-reflow-chip'),
+        );
+        expect(reflowChip, findsOneWidget);
+
+        // Turn off literature reflow and turn on page furniture.
+        await tester.tap(reflowChip);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('保留页眉/页脚/页码'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('导出所选 1 种格式'));
+        await tester.pumpAndSettle();
+        expect(
+          capturedArgs.last,
+          containsAllInOrder(<String>['--layout', 'page']),
+        );
+        expect(capturedArgs.last, contains('--include-page-furniture'));
+
+        // Re-enable literature reflow: switches back to chapter and disables furniture.
+        await tester.tap(reflowChip);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('导出所选 1 种格式'));
+        await tester.pumpAndSettle();
+        expect(
+          capturedArgs.last,
+          containsAllInOrder(<String>['--layout', 'chapter']),
+        );
+        expect(capturedArgs.last, isNot(contains('--include-page-furniture')));
       },
     );
   });
