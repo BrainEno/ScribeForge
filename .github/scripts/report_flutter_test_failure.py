@@ -8,6 +8,7 @@ Always exits 0 so it never masks the underlying Flutter test exit code.
 
 from __future__ import annotations
 
+import contextlib
 import sys
 from pathlib import Path
 
@@ -28,10 +29,8 @@ _MARKERS = (
 def _configure_utf8_stdout() -> None:
     reconfigure = getattr(sys.stdout, "reconfigure", None)
     if callable(reconfigure):
-        try:
+        with contextlib.suppress(AttributeError, OSError, ValueError):
             reconfigure(encoding="utf-8", errors="replace")
-        except Exception:
-            pass
 
 
 def _write_utf8_line(text: str) -> None:
@@ -99,7 +98,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         message = _escape_annotation("\n".join(selected))
         _write_utf8_line(f"::error title=Flutter test failures::{message}")
-    except Exception as exc:  # pragma: no cover - never fail diagnostic step
+    except (OSError, UnicodeError, ValueError) as exc:  # pragma: no cover
         fallback = _escape_annotation(f"Diagnostic parser warning: {exc}")
         _write_utf8_line(f"::warning title=Flutter test diagnostics::{fallback}")
     return 0
