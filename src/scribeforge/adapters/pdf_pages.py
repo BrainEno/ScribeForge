@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 
@@ -8,6 +9,49 @@ import pypdfium2 as pdfium
 from scribeforge.domain.source import RenderedPage
 
 DEFAULT_DPI = 300
+
+
+@dataclass(frozen=True, slots=True)
+class PdfTocItem:
+    """One bookmark entry extracted from a PDF's embedded outline (TOC)."""
+
+    level: int
+    title: str
+    page_index: int
+
+
+def extract_pdf_toc(path: Path) -> tuple[PdfTocItem, ...]:
+    """Extract embedded outline/bookmark entries from a PDF file via pdfium.
+
+    Returns an empty tuple when the PDF has no embedded bookmarks or cannot be
+    read. Entries with empty titles or out-of-range page destinations are
+    skipped rather than guessed.
+    """
+
+    pdf_path = Path(path)
+    if not pdf_path.is_file():
+        return ()
+    try:
+        document = pdfium.PdfDocument(str(pdf_path))
+    except Exception:  # noqa: BLE001 - unreadable/non-PDF inputs yield no outline
+        return ()
+    try:
+        page_count = len(document)
+        entries: list[PdfTocItem] = []
+        for item in document.get_toc():
+            title = (item.title or "").strip()
+            page_index = item.page_index
+            if not title or page_index is None:
+                continue
+            if not 0 <= int(page_index) < page_count:
+                continue
+            level = max(1, int(item.level) + 1)
+            entries.append(PdfTocItem(level=level, title=title, page_index=int(page_index)))
+        return tuple(entries)
+    except Exception:  # noqa: BLE001 - malformed outline tree yields no outline
+        return ()
+    finally:
+        document.close()
 
 
 class PdfPageSource:

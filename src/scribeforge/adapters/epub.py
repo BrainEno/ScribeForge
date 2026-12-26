@@ -63,10 +63,9 @@ AVAILABLE_EXPORT_THEMES: tuple[str, ...] = (
 
 _SEMANTIC_BLOCKS_CSS = """\
 div.verse {
-  margin: 1.1em 1.8em;
-  padding-left: 0.9em;
-  border-left: 2px solid #b5b0a6;
-  page-break-inside: avoid;
+  margin: 1.0em 1.8em;
+  font-family: "Kaiti SC", "STKaiti", "Noto Serif CJK SC", "Songti SC", "Georgia", serif;
+  font-style: italic;
 }
 div.verse p {
   text-indent: 0;
@@ -194,10 +193,9 @@ em {
   font-style: italic;
 }
 div.verse {
-  margin: 1.1em 1.8em;
-  padding-left: 0.9em;
-  border-left: 2px solid #b5b0a6;
-  page-break-inside: avoid;
+  margin: 1.0em 1.8em;
+  font-family: "Kaiti SC", "STKaiti", "Noto Serif CJK SC", "Songti SC", "Georgia", serif;
+  font-style: italic;
 }
 div.verse p {
   text-indent: 0;
