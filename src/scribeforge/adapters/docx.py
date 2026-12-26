@@ -21,8 +21,13 @@ from scribeforge.adapters.export_common import (
     write_zip_entry,
 )
 from scribeforge.domain.content import IMAGE_MEDIA_TYPES, VerifiedBook, VerifiedInlineFigure
-from scribeforge.domain.flow import PAGE_LAYOUT, FlowParagraph, build_flow
-from scribeforge.domain.paragraphs import LineRole, Paragraph
+from scribeforge.domain.flow import (
+    CHAPTER_LAYOUT,
+    PAGE_LAYOUT,
+    FlowParagraph,
+    build_flow,
+)
+from scribeforge.domain.paragraphs import LineRole, Paragraph, is_scene_break
 
 _CONTENT_TYPES_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
 _RELATIONSHIPS_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -145,6 +150,13 @@ def _block_xml(block: Paragraph | FlowParagraph) -> str:
     apart, so it is not mistaken for the sentence it annotates.
     """
 
+    if block.role is LineRole.VERSE:
+        verse_lines = block.text.split("\n")
+        runs = "<w:r><w:br/></w:r>".join(
+            f'<w:r><w:rPr><w:i/></w:rPr><w:t xml:space="preserve">{escape(line)}</w:t></w:r>'
+            for line in verse_lines
+        )
+        return f'<w:p><w:pPr><w:ind w:left="720"/></w:pPr>{runs}</w:p>'
     text = escape(block.text)
     if block.role is LineRole.HEADING:
         return (
@@ -155,6 +167,16 @@ def _block_xml(block: Paragraph | FlowParagraph) -> str:
         return (
             f'<w:p><w:r><w:rPr><w:vertAlign w:val="subscript"/></w:rPr>'
             f'<w:t xml:space="preserve">{text}</w:t></w:r></w:p>'
+        )
+    if block.role is LineRole.BLOCKQUOTE:
+        return (
+            '<w:p><w:pPr><w:ind w:left="720" w:right="360"/></w:pPr>'
+            f'<w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>'
+        )
+    if is_scene_break(block.text):
+        return (
+            '<w:p><w:pPr><w:jc w:val="center"/></w:pPr>'
+            f'<w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>'
         )
     return f'<w:p><w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>'
 
@@ -194,12 +216,9 @@ def _inline_figure_xml(figure: VerifiedInlineFigure, relationship_id: int, drawi
     )
 
 
-def _document_xml(book: VerifiedBook) -> str:
+def _document_xml(book: VerifiedBook, *, layout: str = PAGE_LAYOUT) -> str:
     paragraphs: list[str] = []
-    flow = build_flow(book, layout=PAGE_LAYOUT)
-    documents_by_page = {
-        page_index: document for document in flow.documents for page_index in document.pages
-    }
+    flow = build_flow(book, layout=layout)
     figures = tuple(
         figure
         for _anchor, figure in sorted(
@@ -215,27 +234,49 @@ def _document_xml(book: VerifiedBook) -> str:
         figure.confirmation_id: index for index, figure in enumerate(figures, start=1)
     }
     drawing_ids = {figure.confirmation_id: index for index, figure in enumerate(figures, start=1)}
-    for index, page in enumerate(book.pages):
-        if index > 0:
-            paragraphs.append('<w:p><w:r><w:br w:type="page"/></w:r></w:p>')
-        document = documents_by_page.get(page.page_index)
-        if document is None or not document.inline_figures:
-            paragraphs.extend(_block_xml(block) for block in page.blocks())
-            continue
-        slots: dict[int, list[VerifiedInlineFigure]] = {}
-        for anchor, figure in document.inline_figures:
-            slots.setdefault(anchor, []).append(figure)
-        for paragraph_index in range(len(document.paragraphs) + 1):
-            for figure in slots.get(paragraph_index, []):
-                paragraphs.append(
-                    _inline_figure_xml(
-                        figure,
-                        relationship_ids[figure.confirmation_id],
-                        drawing_ids[figure.confirmation_id],
+    if flow.layout == CHAPTER_LAYOUT:
+        for doc_index, document in enumerate(flow.documents):
+            if doc_index > 0:
+                paragraphs.append('<w:p><w:r><w:br w:type="page"/></w:r></w:p>')
+            slots: dict[int, list[VerifiedInlineFigure]] = {}
+            for anchor, figure in document.inline_figures:
+                slots.setdefault(anchor, []).append(figure)
+            for paragraph_index in range(len(document.paragraphs) + 1):
+                for figure in slots.get(paragraph_index, []):
+                    paragraphs.append(
+                        _inline_figure_xml(
+                            figure,
+                            relationship_ids[figure.confirmation_id],
+                            drawing_ids[figure.confirmation_id],
+                        )
                     )
-                )
-            if paragraph_index < len(document.paragraphs):
-                paragraphs.append(_block_xml(document.paragraphs[paragraph_index]))
+                if paragraph_index < len(document.paragraphs):
+                    paragraphs.append(_block_xml(document.paragraphs[paragraph_index]))
+    else:
+        documents_by_page = {
+            page_index: document for document in flow.documents for page_index in document.pages
+        }
+        for index, page in enumerate(book.pages):
+            if index > 0:
+                paragraphs.append('<w:p><w:r><w:br w:type="page"/></w:r></w:p>')
+            page_doc = documents_by_page.get(page.page_index)
+            if page_doc is None or not page_doc.inline_figures:
+                paragraphs.extend(_block_xml(block) for block in page.blocks())
+                continue
+            slots = {}
+            for anchor, figure in page_doc.inline_figures:
+                slots.setdefault(anchor, []).append(figure)
+            for paragraph_index in range(len(page_doc.paragraphs) + 1):
+                for figure in slots.get(paragraph_index, []):
+                    paragraphs.append(
+                        _inline_figure_xml(
+                            figure,
+                            relationship_ids[figure.confirmation_id],
+                            drawing_ids[figure.confirmation_id],
+                        )
+                    )
+                if paragraph_index < len(page_doc.paragraphs):
+                    paragraphs.append(_block_xml(page_doc.paragraphs[paragraph_index]))
     return (
         XML_DECL
         + "\n"
@@ -253,6 +294,7 @@ def build_docx(
     language: str,
     modified: datetime,
     author: str | None = None,
+    layout: str = PAGE_LAYOUT,
     normalization: str = "preserve",
 ) -> bytes:
     """Render a verified book as a deterministic WordprocessingML document."""
@@ -271,7 +313,9 @@ def build_docx(
             archive, "[Content_Types].xml", _content_types_xml(book), zipfile.ZIP_DEFLATED
         )
         write_zip_entry(archive, "_rels/.rels", _package_relationships_xml(), zipfile.ZIP_DEFLATED)
-        write_zip_entry(archive, "word/document.xml", _document_xml(book), zipfile.ZIP_DEFLATED)
+        write_zip_entry(
+            archive, "word/document.xml", _document_xml(book, layout=layout), zipfile.ZIP_DEFLATED
+        )
         if book.inline_figures:
             figures = tuple(
                 sorted(
@@ -306,7 +350,10 @@ def build_docx(
             zipfile.ZIP_DEFLATED,
         )
     data = buffer.getvalue()
-    check_docx(data, book)
+    if layout == PAGE_LAYOUT:
+        check_docx(data, book)
+    else:
+        check_docx(data, book, layout=layout)
     return data
 
 
@@ -318,6 +365,7 @@ def write_docx(
     language: str,
     modified: datetime,
     author: str | None = None,
+    layout: str = PAGE_LAYOUT,
     normalization: str = "preserve",
 ) -> Path:
     """Write a DOCX atomically so an interrupted export never leaves a torn file."""
@@ -330,6 +378,7 @@ def write_docx(
             language=language,
             modified=modified,
             author=author,
+            layout=layout,
             normalization=normalization,
         ),
     )

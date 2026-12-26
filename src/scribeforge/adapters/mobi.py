@@ -17,6 +17,10 @@ from datetime import datetime
 from pathlib import Path
 from xml.sax.saxutils import escape, quoteattr
 
+from scribeforge.adapters.epub_footnotes import (
+    build_document_footnote_plan,
+    inject_noteref_links,
+)
 from scribeforge.adapters.export_common import (
     format_modified,
     render_inline_markup,
@@ -37,7 +41,7 @@ from scribeforge.domain.flow import (
     FlowParagraph,
     build_flow,
 )
-from scribeforge.domain.paragraphs import LineRole
+from scribeforge.domain.paragraphs import LineRole, is_scene_break
 
 _PALM_EPOCH_OFFSET = 2_082_844_800  # seconds between 1904-01-01 and 1970-01-01
 _RECORD_CHUNK_SIZE = 4096
@@ -198,11 +202,22 @@ def _build_exth(
     return _pad4(header + bytes(body))
 
 
-def _block_html(block: FlowParagraph) -> str:
+_MOBI_STYLESHEET = (
+    "body { line-height: 1.65; } "
+    "p { text-indent: 2em; margin: 0.25em 0; } "
+    "h1, h2, p.scene-break, div.verse p, blockquote p, p.footnote, p.marginalia { text-indent: 0; } "
+    "p.scene-break { text-align: center; margin: 1.2em 0; letter-spacing: 0.3em; } "
+    "div.verse { margin: 1.0em 1.6em; font-style: italic; } "
+    "blockquote { margin: 0.8em 1.6em; } "
+    "section.footnotes { margin-top: 2em; padding-top: 0.6em; font-size: 0.9em; }"
+)
+
+
+def _block_html(block: FlowParagraph, *, inline_override: str | None = None) -> str:
     if block.role is LineRole.VERSE:
         lines_html = "<br/>".join(render_inline_markup(line) for line in block.text.split("\n"))
         return f'<div class="verse"><p>{lines_html}</p></div>'
-    inline = render_inline_markup(block.text)
+    inline = inline_override if inline_override is not None else render_inline_markup(block.text)
     if block.role is LineRole.HEADING:
         return f"<h2>{inline}</h2>"
     if block.role is LineRole.FOOTNOTE:
@@ -211,6 +226,8 @@ def _block_html(block: FlowParagraph) -> str:
         return f'<p class="marginalia"><small>{inline}</small></p>'
     if block.role is LineRole.BLOCKQUOTE:
         return f"<blockquote><p>{inline}</p></blockquote>"
+    if is_scene_break(block.text):
+        return f'<p class="scene-break">{inline}</p>'
     return f"<p>{inline}</p>"
 
 
@@ -218,14 +235,18 @@ def _render_mobi_html(
     book: VerifiedBook,
     flow: BookFlow,
     image_recindex: dict[str, int],
+    *,
+    language: str = "und",
 ) -> bytes:
+    toc_heading = "目录" if language.lower().startswith("zh") else "Contents"
     parts: list[str] = [
         "<html><head>",
         f"<title>{escape(book.title)}</title>",
+        f"<style>{_MOBI_STYLESHEET}</style>",
         "</head><body>",
     ]
     if len(flow.documents) > 1:
-        parts.append('<div class="toc"><h1>Contents</h1><ul>')
+        parts.append(f'<div class="toc"><h1>{toc_heading}</h1><ul>')
         for document in flow.documents:
             parts.append(
                 f'<li><a href="#{escape(document.item_id)}">{escape(document.title)}</a></li>'
@@ -236,6 +257,7 @@ def _render_mobi_html(
         if doc_idx > 0:
             parts.append("<mbp:pagebreak/>")
         parts.append(f'<div id="{escape(document.item_id)}">')
+        footnote_plan = build_document_footnote_plan(document)
         images_by_page: dict[int, list[VerifiedImage]] = {}
         for image in document.images:
             images_by_page.setdefault(image.page_index, []).append(image)
@@ -264,8 +286,10 @@ def _render_mobi_html(
                 parts.append(f'<p><img recindex="{rec:05d}" alt={quoteattr(image.alt)}/></p>')
                 if image.caption:
                     parts.append(f"<p><small>{escape(image.caption)}</small></p>")
-            page_paragraphs = [
-                paragraph for paragraph in document.paragraphs if paragraph.start_page == page_index
+            page_indexed_paragraphs = [
+                (para_idx, paragraph)
+                for para_idx, paragraph in enumerate(document.paragraphs)
+                if paragraph.start_page == page_index
             ]
             slots = inline_slots[page_index]
             slot_index = 0
@@ -276,8 +300,19 @@ def _render_mobi_html(
                 if fig.caption:
                     parts.append(f"<p><small>{escape(fig.caption)}</small></p>")
                 slot_index += 1
-            for offset, paragraph in enumerate(page_paragraphs, start=1):
-                parts.append(_block_html(paragraph))
+            for offset, (para_idx, paragraph) in enumerate(page_indexed_paragraphs, start=1):
+                if para_idx not in footnote_plan.moved_paragraph_indices:
+                    targets = footnote_plan.inline_targets_by_paragraph.get(para_idx, ())
+                    override = (
+                        inject_noteref_links(
+                            render_inline_markup(paragraph.text),
+                            targets,
+                            epub_mode=False,
+                        )
+                        if targets
+                        else None
+                    )
+                    parts.append(_block_html(paragraph, inline_override=override))
                 while slot_index < len(slots) and slots[slot_index][0] == offset:
                     fig = slots[slot_index][1]
                     rec = image_recindex[fig.file_name]
@@ -292,6 +327,19 @@ def _render_mobi_html(
                 if fig.caption:
                     parts.append(f"<p><small>{escape(fig.caption)}</small></p>")
                 slot_index += 1
+        if footnote_plan.linked_footnotes:
+            parts.append('<section class="footnotes">')
+            for fn in footnote_plan.linked_footnotes:
+                backlinks = "".join(
+                    f' <a class="footnote-backlink" href="#{escape(ref_id)}">&#8617;</a>'
+                    for ref_id in fn.ref_ids
+                )
+                body_html = render_inline_markup(fn.paragraph.text)
+                parts.append(
+                    f'<p id="{escape(fn.note_id)}" class="footnote">'
+                    f"<small>{body_html}{backlinks}</small></p>"
+                )
+            parts.append("</section>")
         parts.append("</div>")
 
     parts.append("</body></html>")
@@ -423,7 +471,7 @@ def build_mobi(
             seen_image_names.add(figure.file_name)
 
     image_recindex = {img.file_name: idx + 1 for idx, img in enumerate(ordered_images)}
-    html_bytes = _render_mobi_html(book, flow, image_recindex)
+    html_bytes = _render_mobi_html(book, flow, image_recindex, language=language)
 
     text_records = [palmdoc_compress(chunk) for chunk in _split_utf8_chunks(html_bytes)]
 

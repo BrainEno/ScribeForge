@@ -384,6 +384,7 @@ def _export(args: argparse.Namespace, out: TextIO) -> int:
                 language=args.language,
                 modified=modified,
                 author=author,
+                layout=args.layout,
                 normalization=normalization_policy.value,
             )
         output = FileFingerprint.from_bytes(data)

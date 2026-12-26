@@ -42,6 +42,7 @@ from scribeforge.domain.paragraphs import (
     TextLine,
     assemble_paragraphs,
     ends_sentence,
+    is_scene_break,
     join_lines,
     measure_page,
 )
@@ -155,7 +156,7 @@ def _previous_page_ended_the_paragraph(previous: VerifiedPage) -> bool:
     last = _last_body_line(previous)
     if last is None:
         return False
-    if ends_sentence(last.text):
+    if ends_sentence(last.text) or is_scene_break(last.text):
         return False
     metrics = measure_page([line for line in previous.text_lines() if line.text.strip()])
     if metrics is None or last.box is None:
@@ -170,7 +171,7 @@ def _next_page_continues_the_paragraph(
     """True when the page's first line is set like a continuation, not a new start."""
 
     first = _first_line(next_page)
-    if first is None:
+    if first is None or is_scene_break(first.text):
         return False
     metrics = measure_page([line for line in next_page.text_lines() if line.text.strip()])
     if metrics is None or first.box is None:
@@ -236,6 +237,47 @@ def _group_pages(book: VerifiedBook) -> list[tuple[str, int, tuple[int, ...]]] |
     # Anything after the last chapter is already inside it (its span runs to the
     # end of the book), so there is no separate back-matter document to build.
     return grouped
+
+
+_CONTINUOUS_SECTION_TARGET_CHARS = 30_000
+
+
+def _group_continuous_reflow(book: VerifiedBook) -> list[tuple[str, int, tuple[int, ...]]]:
+    """Pack a chapterless book into continuous reflowable sections.
+
+    Used when the caller explicitly requests ``layout="chapter"`` on a scanned
+    book that has no embedded outline or detected chapter tree. Keeps short
+    books in a single continuous document, and splits very long books near
+    ``_CONTINUOUS_SECTION_TARGET_CHARS`` only at closed-sentence page
+    boundaries so mobile e-readers stay responsive without PDF-style pagination.
+    """
+
+    if not book.pages:
+        return []
+    groups: list[tuple[str, int, tuple[int, ...]]] = []
+    bucket: list[int] = []
+    bucket_chars = 0
+    for idx, page in enumerate(book.pages):
+        bucket.append(page.page_index)
+        bucket_chars += sum(len(line) for line in page.lines)
+        is_last = idx == len(book.pages) - 1
+        if is_last:
+            break
+        if (
+            bucket_chars >= _CONTINUOUS_SECTION_TARGET_CHARS
+            and not _previous_page_ended_the_paragraph(page)
+        ):
+            section_num = len(groups) + 1
+            groups.append((f"{book.title} ({section_num})", 1, tuple(bucket)))
+            bucket = []
+            bucket_chars = 0
+    if bucket:
+        if not groups:
+            groups.append((book.title or "Book", 1, tuple(bucket)))
+        else:
+            section_num = len(groups) + 1
+            groups.append((f"{book.title} ({section_num})", 1, tuple(bucket)))
+    return groups
 
 
 def _page_inline_figures(book: VerifiedBook) -> dict[int, tuple[VerifiedInlineFigure, ...]]:
@@ -392,6 +434,8 @@ def build_flow(book: VerifiedBook, *, layout: str = AUTO_LAYOUT) -> BookFlow:
         raise ValueError(f"unknown layout: {layout}")
     spans = _page_spans(book)
     grouped = _group_pages(book) if layout != PAGE_LAYOUT else None
+    if grouped is None and layout == CHAPTER_LAYOUT and book.pages:
+        grouped = _group_continuous_reflow(book)
     # Facsimile layout groups one scanned page per document no matter what the
     # chapter tree says: that shape exists precisely to compare against the scans.
     chapter_layout = grouped is not None
