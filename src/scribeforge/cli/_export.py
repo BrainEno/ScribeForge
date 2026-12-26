@@ -8,7 +8,7 @@ import json
 import re
 import sqlite3
 import sys
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TextIO
@@ -16,9 +16,10 @@ from typing import TextIO
 import scribeforge.cli as _cli
 from scribeforge.adapters.candidate_epub import build_candidate_epub
 from scribeforge.adapters.docx import build_docx
-from scribeforge.adapters.epub import build_epub
+from scribeforge.adapters.epub import DEFAULT_THEME, build_epub
 from scribeforge.adapters.export_common import write_atomic
 from scribeforge.adapters.fb2 import build_fb2
+from scribeforge.adapters.html_markdown_export import build_html5, build_markdown
 from scribeforge.adapters.mobi import build_mobi
 from scribeforge.adapters.opencc_text import opencc_simplifier
 from scribeforge.domain.candidate import OcrCandidateBook, OcrCandidatePage
@@ -51,6 +52,88 @@ from ._common import (
     _open_store,
 )
 from ._review import _parse_modified
+
+
+@dataclass(frozen=True, slots=True)
+class ExportFormatCapabilities:
+    """Authoritative per-format capabilities for layout and image handling."""
+
+    extension: str
+    is_flow: bool
+    embeds_page_images: bool
+    embeds_inline_figures: bool
+    image_mode: str  # "embedded" | "embedded_data_uri" | "inline_only" | "relative_reference"
+    assets_copied: bool
+    relative_image_dir: str | None = None
+    image_note: str = ""
+
+
+EXPORT_FORMAT_CAPABILITIES: dict[str, ExportFormatCapabilities] = {
+    ".epub": ExportFormatCapabilities(
+        extension=".epub",
+        is_flow=True,
+        embeds_page_images=True,
+        embeds_inline_figures=True,
+        image_mode="embedded",
+        assets_copied=True,
+        image_note="Page images and confirmed inline figures are embedded inside OEBPS/images/.",
+    ),
+    ".html": ExportFormatCapabilities(
+        extension=".html",
+        is_flow=True,
+        embeds_page_images=True,
+        embeds_inline_figures=True,
+        image_mode="embedded_data_uri",
+        assets_copied=True,
+        image_note=(
+            "Page images and confirmed inline figures are embedded as self-contained "
+            "base64 data URIs inside the HTML5 file."
+        ),
+    ),
+    ".mobi": ExportFormatCapabilities(
+        extension=".mobi",
+        is_flow=True,
+        embeds_page_images=True,
+        embeds_inline_figures=True,
+        image_mode="embedded",
+        assets_copied=True,
+        image_note="Page images and confirmed inline figures are embedded inside the MOBI package.",
+    ),
+    ".fb2": ExportFormatCapabilities(
+        extension=".fb2",
+        is_flow=True,
+        embeds_page_images=True,
+        embeds_inline_figures=True,
+        image_mode="embedded",
+        assets_copied=True,
+        image_note="Page images and confirmed inline figures are embedded as FB2 <binary> sections.",
+    ),
+    ".docx": ExportFormatCapabilities(
+        extension=".docx",
+        is_flow=False,
+        embeds_page_images=False,
+        embeds_inline_figures=True,
+        image_mode="inline_only",
+        assets_copied=True,
+        image_note=(
+            "DOCX embeds confirmed inline figures inside word/media/ and omits whole-page "
+            "plate images."
+        ),
+    ),
+    ".md": ExportFormatCapabilities(
+        extension=".md",
+        is_flow=True,
+        embeds_page_images=False,
+        embeds_inline_figures=False,
+        image_mode="relative_reference",
+        assets_copied=False,
+        relative_image_dir="images",
+        image_note=(
+            "Markdown writes relative links (images/<file_name>) resolved relative to the "
+            ".md output directory and does NOT copy image asset files automatically."
+        ),
+    ),
+}
 
 
 def _verify_export(args: argparse.Namespace, out: TextIO) -> int:
@@ -180,19 +263,20 @@ def _export(args: argparse.Namespace, out: TextIO) -> int:
 
     from scribeforge.pipeline.layout_evidence import collect_layout_observations
 
+    suffix = args.out.suffix.lower()
+    capabilities = EXPORT_FORMAT_CAPABILITIES.get(suffix)
     try:
-        embeds_images = args.out.suffix.lower() in (".epub", ".mobi", ".fb2")
         layout_observations = collect_layout_observations(
             store,
             project.id,
             embedded_pages=(
                 frozenset(image.page_index for image in book.images)
-                if embeds_images
+                if (capabilities is not None and capabilities.embeds_page_images)
                 else frozenset()
             ),
             confirmed_regions=(
                 frozenset((figure.run_id, figure.block_index) for figure in book.inline_figures)
-                if embeds_images
+                if (capabilities is not None and capabilities.embeds_inline_figures)
                 else frozenset()
             ),
         )
@@ -216,14 +300,15 @@ def _export(args: argparse.Namespace, out: TextIO) -> int:
     if args.title is not None:
         book = replace(book, title=args.title)
 
-    suffix = args.out.suffix.lower()
-    if suffix not in (".epub", ".docx", ".mobi", ".fb2"):
+    if capabilities is None:
         print(
             f"error: unsupported export extension {suffix or '(none)'}; "
-            "use .epub, .mobi, .fb2, or .docx",
+            "use .epub, .html, .md, .mobi, .fb2, or .docx",
             file=sys.stderr,
         )
         return EXIT_FATAL
+
+    selected_theme = getattr(args, "theme", None) or DEFAULT_THEME
 
     normalization_policy = NormalizationPolicy(args.normalization)
     if normalization_policy is NormalizationPolicy.SIMPLIFIED:
@@ -242,6 +327,28 @@ def _export(args: argparse.Namespace, out: TextIO) -> int:
     try:
         if suffix == ".epub":
             data = build_epub(
+                book,
+                identifier=f"urn:scribeforge:{project.source_sha256}",
+                language=args.language,
+                modified=modified,
+                author=author,
+                layout=args.layout,
+                normalization=normalization_policy.value,
+                theme=selected_theme,
+            )
+        elif suffix == ".html":
+            data = build_html5(
+                book,
+                identifier=f"urn:scribeforge:{project.source_sha256}",
+                language=args.language,
+                modified=modified,
+                author=author,
+                layout=args.layout,
+                normalization=normalization_policy.value,
+                theme=selected_theme,
+            )
+        elif suffix == ".md":
+            data = build_markdown(
                 book,
                 identifier=f"urn:scribeforge:{project.source_sha256}",
                 language=args.language,
@@ -310,16 +417,16 @@ def _export(args: argparse.Namespace, out: TextIO) -> int:
         return EXIT_FATAL
 
     # DOCX is written page by page, so a layout would be a claim about a file that
-    # was never re-flowed; only flow-based e-book formats report one.
-    is_ebook = suffix in {".epub", ".mobi", ".fb2"}
-    written = build_flow(book, layout=args.layout) if is_ebook else None
+    # was never re-flowed; only flow-based formats report one.
+    written = build_flow(book, layout=args.layout) if capabilities.is_flow else None
     if args.json:
         report = {
             "output": str(args.out),
             "receipt": str(receipt),
+            "theme": selected_theme,
             "pages": len(book.pages),
             "chapters": len(book.chapters),
-            "images": len(book.images) if is_ebook else 0,
+            "images": len(book.images) if capabilities.embeds_page_images else 0,
             "inline_figures": (
                 [
                     {
@@ -332,12 +439,20 @@ def _export(args: argparse.Namespace, out: TextIO) -> int:
                     }
                     for figure in book.inline_figures
                 ]
-                if suffix in {".epub", ".mobi", ".fb2", ".docx"}
+                if capabilities.embeds_inline_figures
                 else []
             ),
+            "image_handling": {
+                "mode": capabilities.image_mode,
+                "embeds_page_images": capabilities.embeds_page_images,
+                "embeds_inline_figures": capabilities.embeds_inline_figures,
+                "assets_copied": capabilities.assets_copied,
+                "relative_image_dir": capabilities.relative_image_dir,
+                "note": capabilities.image_note,
+            },
             "cover_image": (
                 None
-                if not is_ebook or book.cover_image is None
+                if not capabilities.embeds_page_images or book.cover_image is None
                 else {
                     "page": book.cover_image.page_index,
                     "file": book.cover_image.file_name,
@@ -441,11 +556,18 @@ def _export(args: argparse.Namespace, out: TextIO) -> int:
                 file=out,
             )
     if book.images:
-        if is_ebook:
+        if capabilities.embeds_page_images:
             covers = sum(1 for image in book.images if image.is_cover)
             print(
                 f"page images: {len(book.images)} embedded "
                 f"(cover {covers}, plate {len(book.images) - covers})",
+                file=out,
+            )
+        elif capabilities.image_mode == "relative_reference":
+            print(
+                f"page images: {len(book.images)} referenced via relative links "
+                f"({capabilities.relative_image_dir}/<file_name>, resolved relative to "
+                f"{args.out.parent}); asset files are not copied automatically",
                 file=out,
             )
         else:
@@ -455,10 +577,17 @@ def _export(args: argparse.Namespace, out: TextIO) -> int:
                 file=sys.stderr,
             )
     if book.inline_figures:
-        if suffix in {".epub", ".mobi", ".fb2", ".docx"}:
+        if capabilities.embeds_inline_figures:
             print(
                 f"confirmed inline figures: {len(book.inline_figures)} embedded "
                 "at their recorded reading anchors",
+                file=out,
+            )
+        elif capabilities.image_mode == "relative_reference":
+            print(
+                f"confirmed inline figures: {len(book.inline_figures)} referenced via relative "
+                f"links ({capabilities.relative_image_dir}/<file_name>, resolved relative to "
+                f"{args.out.parent}); asset files are not copied automatically",
                 file=out,
             )
         else:

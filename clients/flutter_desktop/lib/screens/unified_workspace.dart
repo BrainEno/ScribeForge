@@ -217,6 +217,7 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
   final _exportTitleController = TextEditingController();
   final _exportAuthorController = TextEditingController();
   var _exportFormat = 'epub';
+  var _exportTheme = 'default';
   var _exportLayoutChapter = true;
   var _exportStrictAcceptance = false;
   var _exportIncludePageFurniture = false;

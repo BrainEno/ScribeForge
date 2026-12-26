@@ -109,7 +109,11 @@ def assemble_verified_content(
     require_completed_import(store, project_id)
     structure = store.load_book_structure(project_id)
     labels = structure.printed_labels_by_page()
-    furniture = {} if include_page_furniture else project_furniture(store, project_id)
+    furniture = (
+        {}
+        if include_page_furniture
+        else project_furniture(store, project_id, book_title=project.title)
+    )
     confirmations = store.latest_page_confirmations(project_id)
     measured_ink = {
         entry.page_index: entry.ink_ratio
@@ -613,6 +617,8 @@ def _pair_role(primary: PageOCRResult, secondary: PageOCRResult, pair: LineAlign
                 return LineRole.FOOTNOTE
             if block.block_type is BlockType.MARGINALIA:
                 return LineRole.MARGINALIA
+            if block.block_type is BlockType.TABLE:
+                return LineRole.TABLE
     return LineRole.BODY
 
 

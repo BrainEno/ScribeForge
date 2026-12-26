@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO, Literal
 
-FORMAT_SUFFIXES = (".epub", ".docx", ".mobi", ".fb2")
+FORMAT_SUFFIXES = (".epub", ".html", ".md", ".docx", ".mobi", ".fb2")
 _DIGEST = re.compile(r"[a-f0-9]{64}\Z")
 _CHUNK_SIZE = 1024 * 1024
 _RECEIPT_LIMIT = 128 * 1024
@@ -313,7 +313,7 @@ def _check_normalization(
 def verify_export_artifact(path: Path, *, expected_source: str | None = None) -> dict[str, object]:
     suffix = path.suffix.lower()
     if suffix not in FORMAT_SUFFIXES:
-        raise ValueError("choose an EPUB, MOBI, FB2, or DOCX file")
+        raise ValueError("choose an EPUB, HTML5, Markdown, MOBI, FB2, or DOCX file")
     if expected_source is not None:
         _digest(expected_source, "expected project source SHA-256")
     measured = fingerprint(path)
