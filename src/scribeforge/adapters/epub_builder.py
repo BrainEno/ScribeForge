@@ -105,12 +105,13 @@ def _nav_entries(documents: Sequence[EpubDocument]) -> str:
 def _nav_xhtml(nav_title: str, language: str, documents: Sequence[EpubDocument]) -> str:
     lang = quoteattr(language)
     entries = _nav_entries(documents)
+    heading = "目录" if language.lower().startswith("zh") else "Contents"
     return (
         XML_DECL
         + "\n<!DOCTYPE html>\n"
         + f'<html xmlns="{XHTML_NS}" xmlns:epub="{EPUB_NS}" lang={lang} xml:lang={lang}>'
         + f"<head><title>{escape(nav_title)}</title></head>"
-        + f'<body><nav epub:type="toc" id="toc"><h1>Contents</h1>{entries}</nav></body>'
+        + f'<body><nav epub:type="toc" id="toc" role="doc-toc"><h1>{heading}</h1>{entries}</nav></body>'
         + "</html>\n"
     )
 

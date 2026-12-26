@@ -151,11 +151,22 @@ def measure_page(lines: Sequence[TextLine]) -> PageMetrics | None:
 
     left_margin = min(box.x for box in boxes)
     measure_right = max(box.x + box.width for box in boxes)
-    widths = [
-        (box.width / len(line.text))
-        for line, box in measured
-        if box is not None and len(line.text) > 0 and box.width > 0
-    ]
+    positive_heights = sorted(box.height for box in boxes if box.height > 0)
+    base_height = positive_heights[0] if positive_heights else 0.0
+    single_line_widths: list[float] = []
+    multiline_widths: list[float] = []
+    for line, box in measured:
+        if box is None or not line.text or box.width <= 0:
+            continue
+        # Paragraph-level OCR engines emit multi-line paragraphs as a single tall
+        # bounding box; prefer genuine single-line boxes when present and account
+        # for leading (~1.45x line height) when only multi-line boxes exist.
+        if base_height > 0 and box.height > base_height * 1.8:
+            approx_lines = max(2, round(box.height / (base_height * 1.45)))
+            multiline_widths.append((box.width * approx_lines) / len(line.text))
+        else:
+            single_line_widths.append(box.width / len(line.text))
+    widths = single_line_widths or multiline_widths
     character_width = _median(widths) if widths else 0.02
 
     gaps: list[float] = []
@@ -457,7 +468,7 @@ def assemble_paragraphs(
         if not text:
             role, text, previous = current.role, current.text.strip(), current
             continue
-        if _closing_only(current.text):
+        if _closing_only(current.text) and current.role is role:
             # A line of nothing but quotation marks belongs to the sentence it
             # closes, and it also ends that sentence: leaving the marks in their own
             # paragraph would orphan them, joining the next line onto them would

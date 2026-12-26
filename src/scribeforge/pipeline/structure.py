@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from scribeforge.adapters.page_ink import InkMeasurement, measure_page_ink
+from scribeforge.adapters.pdf_pages import PdfTocItem, extract_pdf_toc
 from scribeforge.domain.ocr import BlockType, OCRLine, PageOCRResult
 from scribeforge.domain.structure import (
     BLANK_INK_RATIO,
@@ -67,17 +68,24 @@ class StructureReport:
 
 
 def _margin_candidates(result: PageOCRResult) -> list[OCRLine]:
-    """Lines in the top or bottom band, preferring declared header/footer blocks."""
+    """Lines in the top or bottom band, preferring declared header/footer blocks.
 
-    declared = [
-        result.lines[index]
+    Declared furniture blocks are checked first, followed by any undeclared
+    lines sitting in the outer top/bottom margin bands (e.g. when an engine
+    labels the running header as ``header`` but leaves the bottom folio as
+    ``unknown``).
+    """
+
+    declared_indexes = [
+        index
         for index in range(len(result.lines))
         if (block := result.block_of_line(index)) is not None and block.block_type.is_page_furniture
     ]
-    if declared:
-        return declared
-    candidates: list[OCRLine] = []
-    for line in result.lines:
+    seen = set(declared_indexes)
+    candidates = [result.lines[index] for index in declared_indexes]
+    for index, line in enumerate(result.lines):
+        if index in seen:
+            continue
         top = line.box.y
         bottom = line.box.y + line.box.height
         if top <= _MARGIN_BAND or bottom >= 1.0 - _MARGIN_BAND:
@@ -111,15 +119,30 @@ def _body_height(result: PageOCRResult) -> float:
     no chapter is ever detected.
     """
 
-    heights = sorted(
-        line.box.height
-        for index, line in enumerate(result.lines)
-        if line.box.height > 0
-        and not (
-            (block := result.block_of_line(index)) is not None
-            and block.block_type is BlockType.TITLE
-        )
-    )
+    single_line_heights: list[float] = []
+    fallback_heights: list[float] = []
+    for index, line in enumerate(result.lines):
+        if line.box.height <= 0:
+            continue
+        block = result.block_of_line(index)
+        if block is not None and block.block_type is BlockType.TITLE:
+            continue
+        if looks_like_heading(line.text):
+            continue
+        if (
+            line.box.y <= _MARGIN_BAND or line.box.y + line.box.height >= 1.0 - _MARGIN_BAND
+        ) and parse_page_label(line.text).is_numbered:
+            continue
+        text_len = len(line.text.strip())
+        # Paragraph-level OCR engines (such as MinerU) emit multi-line body
+        # paragraphs as a single tall box. Estimate single-line height so tall
+        # paragraph boxes never drown out genuine chapter headings.
+        if text_len > 48 and line.box.height > 0.04:
+            approx_lines = max(2, round(text_len / 34))
+            fallback_heights.append(line.box.height / approx_lines)
+        else:
+            single_line_heights.append(line.box.height)
+    heights = sorted(single_line_heights or fallback_heights)
     if not heights:
         return 0.0
     return heights[len(heights) // 2]
@@ -144,7 +167,19 @@ def detect_chapters(result: PageOCRResult, page_index: int) -> tuple[tuple[int, 
         declared_title = block is not None and block.block_type is BlockType.TITLE
         if not declared_title and not looks_like_heading(line.text):
             continue
-        if not declared_title and body > 0 and line.box.height < body * (_HEADING_LEVEL_MIN_RATIO):
+        has_chapter_sink = (
+            index == 0
+            and len(result.lines) >= 2
+            and line.box.y <= 0.18
+            and (result.lines[1].box.y - (line.box.y + line.box.height)) >= 0.12
+            and line.box.height >= 0.016
+        )
+        if (
+            not declared_title
+            and not has_chapter_sink
+            and body > 0
+            and line.box.height < body * (_HEADING_LEVEL_MIN_RATIO)
+        ):
             continue
         ratio = (line.box.height / body) if body > 0 else 1.0
         level = 1 if ratio >= 1.6 else 2 if ratio >= 1.3 else 3
@@ -195,12 +230,98 @@ class _PageEvidence:
         return tuple(title for _, title in self.headings)
 
 
+def _chapters_from_pdf_outline(
+    outline: tuple[PdfTocItem, ...],
+    valid_pages: set[int],
+    resolved_labels: Mapping[int, PageLabel],
+) -> tuple[Chapter, ...]:
+    """Convert embedded PDF bookmark items into ordered ``Chapter`` nodes."""
+
+    chapters: list[Chapter] = []
+    seen_pages: set[int] = set()
+    for item in outline:
+        if item.page_index not in valid_pages or item.page_index in seen_pages:
+            continue
+        seen_pages.add(item.page_index)
+        label = resolved_labels.get(item.page_index, UNNUMBERED)
+        chapters.append(
+            Chapter(
+                ordinal=len(chapters),
+                level=item.level,
+                title=item.title,
+                start_page_index=item.page_index,
+                printed_page=label.printed_label,
+                source="toc",
+            )
+        )
+    chapters.sort(key=lambda ch: ch.start_page_index)
+    return tuple(
+        Chapter(
+            ordinal=idx,
+            level=ch.level,
+            title=ch.title,
+            start_page_index=ch.start_page_index,
+            printed_page=ch.printed_page,
+            source=ch.source,
+        )
+        for idx, ch in enumerate(chapters)
+    )
+
+
+def _merge_front_matter_headings(
+    toc_chapters: tuple[Chapter, ...],
+    heading_chapters: tuple[Chapter, ...],
+    roles: Mapping[int, PageRole],
+) -> tuple[Chapter, ...]:
+    """Prepend genuine front-matter section headings before the first TOC chapter."""
+
+    if not toc_chapters:
+        return toc_chapters
+    first_toc_page = toc_chapters[0].start_page_index
+    front: list[Chapter] = []
+    seen_pages: set[int] = {ch.start_page_index for ch in toc_chapters}
+    for ch in heading_chapters:
+        if ch.start_page_index >= first_toc_page or ch.start_page_index in seen_pages:
+            continue
+        if roles.get(ch.start_page_index) is PageRole.TABLE_OF_CONTENTS:
+            continue
+        if not looks_like_heading(ch.title):
+            continue
+        seen_pages.add(ch.start_page_index)
+        front.append(
+            Chapter(
+                ordinal=ch.ordinal,
+                level=1,
+                title=ch.title,
+                start_page_index=ch.start_page_index,
+                printed_page=ch.printed_page,
+                source=ch.source,
+            )
+        )
+    if not front:
+        return toc_chapters
+    combined = [*front, *toc_chapters]
+    combined.sort(key=lambda ch: ch.start_page_index)
+    return tuple(
+        Chapter(
+            ordinal=idx,
+            level=ch.level,
+            title=ch.title,
+            start_page_index=ch.start_page_index,
+            printed_page=ch.printed_page,
+            source=ch.source,
+        )
+        for idx, ch in enumerate(combined)
+    )
+
+
 def build_book_structure(
     store: SQLiteStore,
     project_id: int,
     *,
     engine: str,
     measure_ink_ratio: bool = True,
+    source_pdf: Path | None = None,
 ) -> BookStructure:
     """Read the latest OCR run of each page and derive the whole-book structure.
 
@@ -265,11 +386,16 @@ def build_book_structure(
 
     toc_entries, mapping = _read_toc(evidence, roles)
     heading_chapters = _chapters_from_headings(evidence, roles)
-    # A contents page is the author's own list of chapters, so it wins whenever its
-    # entries can be proved against the pages themselves; per-page typography is
-    # the fallback, not the other way round.
-    if len(mapping.chapters) >= 2:
-        chapters = mapping.chapters
+    pdf_chapters: tuple[Chapter, ...] = ()
+    if source_pdf is not None:
+        pdf_outline = extract_pdf_toc(source_pdf)
+        if pdf_outline:
+            pdf_chapters = _chapters_from_pdf_outline(pdf_outline, set(results.keys()), resolved)
+    # Priority: embedded PDF outline > printed contents page > per-page headings.
+    if pdf_chapters:
+        chapters = pdf_chapters
+    elif len(mapping.chapters) >= 2:
+        chapters = _merge_front_matter_headings(mapping.chapters, heading_chapters, roles)
     else:
         chapters = heading_chapters
     return BookStructure(

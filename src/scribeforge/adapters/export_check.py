@@ -237,15 +237,44 @@ def check_epub(data: bytes, book: VerifiedBook, *, layout: str = AUTO_LAYOUT) ->
                 if page.page_index in covered
                 for line in page.lines
             )
-            has_reordered_or_table = bool(footnote_plan.moved_paragraph_indices) or any(
-                paragraph.role is LineRole.TABLE for paragraph in expected.paragraphs
+            has_aside_stream = any(
+                paragraph.role in (LineRole.FOOTNOTE, LineRole.MARGINALIA)
+                for paragraph in expected.paragraphs
+            )
+            has_reordered_or_table = (
+                bool(footnote_plan.moved_paragraph_indices)
+                or has_aside_stream
+                or any(paragraph.role is LineRole.TABLE for paragraph in expected.paragraphs)
             )
             if has_reordered_or_table:
-                flow_joined = "".join(
-                    strip_inline_emphasis(paragraph.text) for paragraph in expected.paragraphs
+                aside_roles = (LineRole.FOOTNOTE, LineRole.MARGINALIA)
+                accepted_main = "".join(
+                    strip_inline_emphasis(line.text)
+                    for page in book.pages
+                    if page.page_index in covered
+                    for line in page.text_lines()
+                    if line.role not in aside_roles
+                )
+                accepted_aside = "".join(
+                    strip_inline_emphasis(line.text)
+                    for page in book.pages
+                    if page.page_index in covered
+                    for line in page.text_lines()
+                    if line.role in aside_roles
+                )
+                flow_main = "".join(
+                    strip_inline_emphasis(paragraph.text)
+                    for paragraph in expected.paragraphs
+                    if paragraph.role not in aside_roles
+                )
+                flow_aside = "".join(
+                    strip_inline_emphasis(paragraph.text)
+                    for paragraph in expected.paragraphs
+                    if paragraph.role in aside_roles
                 )
                 _require(
-                    _squash(flow_joined) == _squash(accepted),
+                    _squash(flow_main) == _squash(accepted_main)
+                    and _squash(flow_aside) == _squash(accepted_aside),
                     f"document {expected.file_name} lost or gained text",
                 )
             else:
