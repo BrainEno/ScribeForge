@@ -761,59 +761,12 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
         ),
         const SizedBox(height: ScribeSpacing.x3),
         ScribeSectionCard(
-          icon: Icons.monitor_heart_outlined,
-          title: '检测结果与存储',
-          description: '只读的环境诊断；展开可见硬件、目录与单引擎状态。',
+          icon: Icons.smart_toy_outlined,
+          title: 'AI 校对与视觉复核',
+          description: '推荐通过 MCP 将校对任务外包给 OpenCode 等本地 Agent；内置 VLM 复核默认关闭。',
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              _buildEnvironmentDetails(),
-              const SizedBox(height: ScribeSpacing.x2),
-              Wrap(
-                spacing: ScribeSpacing.x2,
-                runSpacing: ScribeSpacing.x2,
-                children: <Widget>[
-                  TextButton.icon(
-                    key: const ValueKey('settings-runtime-clean'),
-                    onPressed: _runtimeLoading || _runtimeCleaning
-                        ? null
-                        : _cleanRuntimeArtifacts,
-                    icon: _runtimeCleaning
-                        ? const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.delete_sweep_outlined, size: 18),
-                    label: const Text('清理临时文件（保留模型与缓存）'),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: ScribeSpacing.x3),
-        ScribeSectionCard(
-          icon: Icons.tune_outlined,
-          title: '复核与高级配置',
-          description: '视觉模型复核默认关闭；命令行工具仅供开发者手动指定。',
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('视觉模型复核'),
-                subtitle: Text(
-                  _vlmSettings.enabled
-                      ? '已启用：处理时会按配置发送复核裁切图。'
-                      : '默认关闭；未明确启用时不会发送复核裁切图。',
-                ),
-                trailing: TextButton(
-                  onPressed: _busy ? null : _openVlmSettings,
-                  child: const Text('配置 VLM 复核'),
-                ),
-              ),
-              const Divider(),
               ListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('AI Agent 视觉校对接入 (MCP)'),
@@ -830,40 +783,99 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
               const Divider(),
               ListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('命令行工具'),
+                title: const Text('视觉模型复核'),
                 subtitle: Text(
-                  '$_cliExecutable\n来源：$_backendOriginLabel'
-                  '${_cliProbeMessage == null ? '' : '\n$_cliProbeMessage '}',
+                  _vlmSettings.enabled
+                      ? '已启用：处理时会按配置发送复核裁切图。'
+                      : '默认关闭；未明确启用时不会发送复核裁切图。',
                 ),
-                trailing: IconButton(
-                  icon: const Icon(Icons.edit),
-                  tooltip: '手动指定命令行工具',
-                  onPressed: _busy || _cliProbing ? null : _editCliExecutable,
+                trailing: TextButton(
+                  onPressed: _busy ? null : _openVlmSettings,
+                  child: const Text('配置 VLM 复核'),
                 ),
-              ),
-              const Divider(),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('运行时配置 (setup)'),
-                subtitle: const Text('查看后端、阶段与步骤进度，或修复单个后端'),
-                trailing: _runtimeLoading
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.play_arrow),
-                onTap: _runtimeLoading ? null : _openRuntimeSetup,
               ),
             ],
           ),
         ),
         const SizedBox(height: ScribeSpacing.x3),
-        _buildBackendEnvironmentCard(),
-        if (_runtimeStatus != null) ...<Widget>[
-          const SizedBox(height: ScribeSpacing.x3),
-          _buildRuntimeStatusDetailsCard(),
-        ],
+        ScribeSectionCard(
+          icon: Icons.developer_mode_outlined,
+          title: '高级 / 开发者选项',
+          description: '日常阅读与转书无需修改；仅在排查环境、指定源码或清理临时文件时展开。',
+          child: Theme(
+            data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+            child: ExpansionTile(
+              key: const ValueKey('settings-developer-advanced-tile'),
+              tilePadding: EdgeInsets.zero,
+              childrenPadding: const EdgeInsets.only(top: ScribeSpacing.x2),
+              initiallyExpanded:
+                  !_backendConnected || _runtimeStatusError != null,
+              title: const Text('展开环境诊断、命令行与后端源码配置'),
+              subtitle: Text(
+                '当前处理核心来源：$_backendOriginLabel',
+                style: const TextStyle(
+                  fontSize: ScribeType.caption,
+                  color: ScribePalette.mutedInk,
+                ),
+              ),
+              children: <Widget>[
+                _buildEnvironmentDetails(),
+                const SizedBox(height: ScribeSpacing.x2),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    key: const ValueKey('settings-runtime-clean'),
+                    onPressed: _runtimeLoading || _runtimeCleaning
+                        ? null
+                        : _cleanRuntimeArtifacts,
+                    icon: _runtimeCleaning
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.delete_sweep_outlined, size: 18),
+                    label: const Text('清理临时文件（保留模型与缓存）'),
+                  ),
+                ),
+                const Divider(),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('命令行工具'),
+                  subtitle: Text(
+                    '$_cliExecutable\n来源：$_backendOriginLabel'
+                    '${_cliProbeMessage == null ? '' : '\n$_cliProbeMessage '}',
+                  ),
+                  trailing: IconButton(
+                    icon: const Icon(Icons.edit),
+                    tooltip: '手动指定命令行工具',
+                    onPressed: _busy || _cliProbing ? null : _editCliExecutable,
+                  ),
+                ),
+                const Divider(),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('运行时配置 (setup)'),
+                  subtitle: const Text('查看后端、阶段与步骤进度，或修复单个后端'),
+                  trailing: _runtimeLoading
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.play_arrow),
+                  onTap: _runtimeLoading ? null : _openRuntimeSetup,
+                ),
+                const SizedBox(height: ScribeSpacing.x2),
+                _buildBackendEnvironmentCard(),
+                if (_runtimeStatus != null) ...<Widget>[
+                  const SizedBox(height: ScribeSpacing.x2),
+                  _buildRuntimeStatusDetailsCard(),
+                ],
+              ],
+            ),
+          ),
+        ),
       ],
     );
   }

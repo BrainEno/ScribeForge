@@ -127,6 +127,31 @@ class ReviewHistoryRecord {
 
   String get orderLabel => latestForPair ? '此页组的最后一条记录' : '此页组还有更新记录';
 
+  /// True when this decision was submitted through ScribeForge's MCP server.
+  bool get isMcpAgentDecision =>
+      evidenceRefs.any((ref) => ref.startsWith('mcp_agent:'));
+
+  /// Agent identifier tagged in `evidence_refs` (e.g. `opencode`), if present.
+  String? get mcpAgentName {
+    for (final ref in evidenceRefs) {
+      if (ref.startsWith('mcp_agent:')) {
+        final name = ref.substring('mcp_agent:'.length).trim();
+        return name.isEmpty ? 'mcp-agent' : name;
+      }
+    }
+    return null;
+  }
+
+  /// Decision choice tagged by MCP (`primary` / `secondary` / `custom`).
+  String? get mcpChoice {
+    for (final ref in evidenceRefs) {
+      if (ref.startsWith('mcp_choice:')) {
+        return ref.substring('mcp_choice:'.length).trim();
+      }
+    }
+    return null;
+  }
+
   bool comparableTo(ReviewHistoryRecord other) =>
       pageIndex == other.pageIndex &&
       pairIndex == other.pairIndex &&

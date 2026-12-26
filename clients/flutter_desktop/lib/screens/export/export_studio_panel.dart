@@ -269,12 +269,151 @@ class _ExportStudioPanelState extends State<ExportStudioPanel> {
               ),
             ],
           ),
+          const SizedBox(height: ScribeSpacing.x3),
+          _buildLiteraryReadingHealthCard(context),
           if (_records.isNotEmpty) ...[
             const SizedBox(height: ScribeSpacing.x3),
             const Divider(height: 1),
             const SizedBox(height: ScribeSpacing.x2),
             for (final record in _records.values) _buildRecordRow(record),
           ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLiteraryReadingHealthCard(BuildContext context) {
+    final reflowOk = _literatureReflow;
+    final furnitureOk = !_includeFurniture;
+    final tocOk = _selected.any(
+      (f) =>
+          f == ExportFormatId.epub ||
+          f == ExportFormatId.mobi ||
+          f == ExportFormatId.docx,
+    );
+    final verseAndFootnoteOk = _literatureReflow;
+    final passedCount = <bool>[
+      reflowOk,
+      furnitureOk,
+      tocOk,
+      verseAndFootnoteOk,
+    ].where((ok) => ok).length;
+    final allReady = passedCount == 4;
+
+    return Container(
+      key: const ValueKey('export-literary-health-card'),
+      padding: const EdgeInsets.all(ScribeSpacing.x3),
+      decoration: BoxDecoration(
+        color: allReady
+            ? ScribePalette.successSurface
+            : ScribePalette.amberSurface,
+        borderRadius: BorderRadius.circular(ScribeRadii.card),
+        border: Border.all(
+          color: (allReady ? ScribePalette.success : ScribePalette.amber)
+              .withValues(alpha: 0.35),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(
+                allReady
+                    ? Icons.verified_outlined
+                    : Icons.health_and_safety_outlined,
+                size: 18,
+                color: allReady ? ScribePalette.success : ScribePalette.amber,
+              ),
+              const SizedBox(width: ScribeSpacing.x2),
+              Expanded(
+                child: Text(
+                  allReady
+                      ? '导出前文学阅读体检：$passedCount/4 已达手机 / 电纸书阅读标准'
+                      : '导出前文学阅读体检：$passedCount/4 项达标（建议开启一键文学纯文字重排）',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w600,
+                    fontSize: ScribeType.label,
+                    color: allReady
+                        ? ScribePalette.success
+                        : ScribePalette.amber,
+                  ),
+                ),
+              ),
+              if (!allReady)
+                TextButton.icon(
+                  key: const ValueKey('export-literary-health-autofix'),
+                  onPressed: _running
+                      ? null
+                      : () => setState(() {
+                          _literatureReflow = true;
+                          _includeFurniture = false;
+                          if (_selected.isEmpty) {
+                            _selected.add(ExportFormatId.epub);
+                          }
+                        }),
+                  icon: const Icon(Icons.auto_fix_high, size: 16),
+                  label: const Text('一键达标'),
+                ),
+            ],
+          ),
+          const SizedBox(height: ScribeSpacing.x2),
+          Wrap(
+            spacing: ScribeSpacing.x2,
+            runSpacing: ScribeSpacing.x15,
+            children: <Widget>[
+              _healthBadge(
+                ok: reflowOk,
+                label: reflowOk ? '跨页连贯重排：已开启' : '跨页连贯重排：未开启',
+              ),
+              _healthBadge(
+                ok: furnitureOk,
+                label: furnitureOk ? '页眉页脚剔除：已自动剔除' : '页眉页脚剔除：将保留页码',
+              ),
+              _healthBadge(
+                ok: tocOk,
+                label: tocOk
+                    ? '可跳转目录：PDF目录 / 视觉聚章'
+                    : '可跳转目录：请勾选 EPUB/MOBI/DOCX',
+              ),
+              _healthBadge(
+                ok: verseAndFootnoteOk,
+                label: verseAndFootnoteOk
+                    ? '诗歌与脚注：无边框斜体 + 可点击脚注'
+                    : '诗歌与脚注：标准模式',
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _healthBadge({required bool ok, required String label}) {
+    final fg = ok ? ScribePalette.success : ScribePalette.amber;
+    return Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: ScribeSpacing.x2,
+        vertical: ScribeSpacing.x1,
+      ),
+      decoration: BoxDecoration(
+        color: ScribePalette.paper,
+        borderRadius: BorderRadius.circular(ScribeRadii.chip),
+        border: Border.all(color: fg.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Icon(
+            ok ? Icons.check_circle : Icons.warning_amber_rounded,
+            size: 14,
+            color: fg,
+          ),
+          const SizedBox(width: ScribeSpacing.x1),
+          Text(
+            label,
+            style: TextStyle(fontSize: ScribeType.micro, color: fg),
+          ),
         ],
       ),
     );

@@ -186,11 +186,24 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  Future<void> expandDeveloperOptions(WidgetTester tester) async {
+    final tile = find.byKey(const ValueKey('settings-developer-advanced-tile'));
+    await tester.ensureVisible(tile);
+    await tester.pumpAndSettle();
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+  }
+
   testWidgets('provides runtime inspection and setup in settings', (
     tester,
   ) async {
     await showDesktopWorkspace(tester);
     await openTab(tester, '设置');
+
+    // Developer options start collapsed when the backend is connected.
+    expect(find.text('AI Agent 视觉校对接入 (MCP)'), findsOneWidget);
+    expect(find.text('命令行工具'), findsNothing);
+    await expandDeveloperOptions(tester);
 
     expect(find.text('命令行工具'), findsOneWidget);
     expect(
@@ -265,6 +278,7 @@ void main() {
   ) async {
     await showDesktopWorkspace(tester);
     await openTab(tester, '设置');
+    await expandDeveloperOptions(tester);
 
     expect(find.text('后端环境（Python 虚拟环境）'), findsOneWidget);
     expect(find.text('选择 Python 解释器'), findsOneWidget);
@@ -279,6 +293,7 @@ void main() {
   testWidgets('opens the Flutter-native runtime setup guide', (tester) async {
     await showDesktopWorkspace(tester);
     await openTab(tester, '设置');
+    await expandDeveloperOptions(tester);
     await tester.ensureVisible(find.text('运行时配置 (setup)'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('运行时配置 (setup)'));

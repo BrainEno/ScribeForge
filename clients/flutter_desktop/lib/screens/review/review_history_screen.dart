@@ -42,6 +42,20 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
   bool _loading = false;
   String? _error;
   int _request = 0;
+  bool _mcpAgentOnly = false;
+  bool _spotCheckMode = false;
+
+  List<ReviewHistoryRecord> get _visibleRecords {
+    final base = _mcpAgentOnly
+        ? _records.where((r) => r.isMcpAgentDecision).toList()
+        : _records;
+    if (!_spotCheckMode || base.length <= 15) return base;
+    // Spread up to 15 spot-check samples evenly across loaded records.
+    final step = base.length / 15.0;
+    return <ReviewHistoryRecord>[
+      for (var i = 0; i < 15; i++) base[(i * step).floor()],
+    ];
+  }
 
   @override
   void initState() {
@@ -145,11 +159,66 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
                 icon: const Icon(Icons.filter_alt_outlined),
                 label: const Text('按页组或来源筛选'),
               ),
+              FilterChip(
+                key: const ValueKey('history-mcp-agent-only'),
+                avatar: const Icon(Icons.smart_toy_outlined, size: 16),
+                label: const Text('仅看 AI Agent (MCP)'),
+                selected: _mcpAgentOnly,
+                onSelected: (selected) {
+                  setState(() {
+                    _mcpAgentOnly = selected;
+                    if (!selected) _spotCheckMode = false;
+                  });
+                  if (selected && _filter.actor != ReviewHistoryActor.vlm) {
+                    _filter = ReviewHistoryFilter(
+                      pageIndex: _filter.pageIndex,
+                      pairIndex: _filter.pairIndex,
+                      actor: ReviewHistoryActor.vlm,
+                    );
+                    unawaited(_load());
+                  } else if (!selected &&
+                      _filter.actor == ReviewHistoryActor.vlm) {
+                    _filter = ReviewHistoryFilter(
+                      pageIndex: _filter.pageIndex,
+                      pairIndex: _filter.pairIndex,
+                    );
+                    unawaited(_load());
+                  }
+                },
+              ),
+              ActionChip(
+                key: const ValueKey('history-spot-check-button'),
+                avatar: Icon(
+                  _spotCheckMode ? Icons.close : Icons.fact_check_outlined,
+                  size: 16,
+                ),
+                label: Text(_spotCheckMode ? '退出抽检' : '抽检 15 条 Agent 裁决'),
+                onPressed: () {
+                  final nextSpotCheck = !_spotCheckMode;
+                  setState(() {
+                    _spotCheckMode = nextSpotCheck;
+                    if (nextSpotCheck) _mcpAgentOnly = true;
+                  });
+                  if (nextSpotCheck &&
+                      _filter.actor != ReviewHistoryActor.vlm) {
+                    _filter = ReviewHistoryFilter(
+                      pageIndex: _filter.pageIndex,
+                      pairIndex: _filter.pairIndex,
+                      actor: ReviewHistoryActor.vlm,
+                    );
+                    unawaited(_load());
+                  }
+                },
+              ),
               if (!_filter.isEmpty)
                 InputChip(
                   label: Text(_filter.description),
                   deleteButtonTooltipMessage: '清除历史筛选',
                   onDeleted: () {
+                    setState(() {
+                      _mcpAgentOnly = false;
+                      _spotCheckMode = false;
+                    });
                     _filter = const ReviewHistoryFilter();
                     unawaited(_load());
                   },
@@ -158,7 +227,9 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
           ),
           if (_records.isNotEmpty)
             Text(
-              '已加载 ${_records.length} 条 · 从新到旧',
+              _spotCheckMode
+                  ? '抽检模式：从已加载的 ${_records.where((r) => r.isMcpAgentDecision).length} 条 AI Agent 裁决中均匀抽取 ${_visibleRecords.length} 条'
+                  : '已显示 ${_visibleRecords.length} / ${_records.length} 条 · 从新到旧',
               style: Theme.of(context).textTheme.bodySmall,
             ),
         ],
@@ -216,11 +287,12 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
     ),
     body: ListView.builder(
       controller: _scroll,
-      itemCount: _records.length + 2,
+      itemCount: _visibleRecords.length + 2,
       itemBuilder: (context, index) {
         if (index == 0) return _header(context);
-        if (index > _records.length) return _footer();
-        final record = _records[index - 1];
+        if (index > _visibleRecords.length) return _footer();
+        final record = _visibleRecords[index - 1];
+        final agentBadge = record.mcpAgentName;
         return Card(
           margin: const EdgeInsets.symmetric(
             horizontal: ScribeSpacing.x3,
@@ -228,7 +300,33 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
           ),
           child: ListTile(
             key: ValueKey('history-decision-${record.id}'),
-            title: Text('#${record.id} · ${record.location}'),
+            title: Wrap(
+              spacing: ScribeSpacing.x2,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: <Widget>[
+                Text('#${record.id} · ${record.location}'),
+                if (agentBadge != null)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: ScribeSpacing.x15,
+                      vertical: ScribeSpacing.x05,
+                    ),
+                    decoration: BoxDecoration(
+                      color: ScribePalette.infoSurface,
+                      borderRadius: BorderRadius.circular(ScribeRadii.chip),
+                    ),
+                    child: Text(
+                      'AI Agent: $agentBadge'
+                      '${record.mcpChoice == null ? '' : ' (${record.mcpChoice})'}',
+                      style: const TextStyle(
+                        fontSize: ScribeType.micro,
+                        color: ScribePalette.info,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
             subtitle: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[

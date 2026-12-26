@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../models/review_queue.dart';
@@ -59,6 +61,9 @@ class _ReviewWorkspacePageState extends State<ReviewWorkspacePage> {
   final _marks = <ReviewItemKey>{};
   var _query = const ReviewTriageQuery();
   String? _jumpError;
+  bool _watchingAgentProgress = false;
+  Timer? _agentPollTimer;
+  int? _watchInitialQueueCount;
 
   @override
   void didUpdateWidget(covariant ReviewWorkspacePage oldWidget) {
@@ -68,12 +73,44 @@ class _ReviewWorkspacePageState extends State<ReviewWorkspacePage> {
       _marks.clear();
       _jump.clear();
       _jumpError = null;
+      _stopAgentWatch();
       _scrollToEvidenceStart();
     }
   }
 
+  void _stopAgentWatch() {
+    _agentPollTimer?.cancel();
+    _agentPollTimer = null;
+    _watchingAgentProgress = false;
+    _watchInitialQueueCount = null;
+  }
+
+  void _toggleAgentWatch(bool enabled) {
+    if (!enabled) {
+      setState(_stopAgentWatch);
+      return;
+    }
+    _agentPollTimer?.cancel();
+    setState(() {
+      _watchingAgentProgress = true;
+      _watchInitialQueueCount = widget.queue.length;
+    });
+    _agentPollTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (!mounted ||
+          !_watchingAgentProgress ||
+          widget.loading ||
+          widget.busy ||
+          widget.storePath == null ||
+          widget.projectId == null) {
+        return;
+      }
+      unawaited(widget.onRefresh());
+    });
+  }
+
   @override
   void dispose() {
+    _agentPollTimer?.cancel();
     _jump.dispose();
     _jumpFocus.dispose();
     _evidenceScroll.dispose();
@@ -247,10 +284,80 @@ class _ReviewWorkspacePageState extends State<ReviewWorkspacePage> {
               icon: const Icon(Icons.smart_toy_outlined, size: 18),
               label: const Text('交给 AI Agent (MCP) 校对'),
             ),
+          FilterChip(
+            key: const ValueKey('review-watch-agent-progress'),
+            avatar: Icon(
+              _watchingAgentProgress ? Icons.sync : Icons.sensors_outlined,
+              size: 16,
+            ),
+            label: Text(
+              _watchingAgentProgress ? '监听 Agent 进度中（5秒刷新）' : '监听 Agent 进度',
+            ),
+            selected: _watchingAgentProgress,
+            onSelected: widget.storePath == null || widget.projectId == null
+                ? null
+                : _toggleAgentWatch,
+          ),
           if (!_query.isDefault)
             TextButton(onPressed: _clearFilters, child: const Text('清除筛选')),
         ],
       ),
+      if (_watchingAgentProgress) ...<Widget>[
+        const SizedBox(height: ScribeSpacing.x2),
+        Builder(
+          builder: (context) {
+            final startCount = _watchInitialQueueCount ?? widget.queue.length;
+            final resolvedDelta = startCount > widget.queue.length
+                ? startCount - widget.queue.length
+                : 0;
+            final done = widget.queue.isEmpty;
+            return Container(
+              key: const ValueKey('review-agent-watch-banner'),
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(
+                horizontal: ScribeSpacing.x3,
+                vertical: ScribeSpacing.x2,
+              ),
+              decoration: BoxDecoration(
+                color: done
+                    ? ScribePalette.successSurface
+                    : ScribePalette.infoSurface,
+                borderRadius: BorderRadius.circular(ScribeRadii.control),
+                border: Border.all(
+                  color: done
+                      ? ScribePalette.success.withValues(alpha: 0.35)
+                      : ScribePalette.info.withValues(alpha: 0.35),
+                ),
+              ),
+              child: Row(
+                children: <Widget>[
+                  Icon(
+                    done
+                        ? Icons.check_circle_outline
+                        : Icons.smart_toy_outlined,
+                    size: 18,
+                    color: done ? ScribePalette.success : ScribePalette.info,
+                  ),
+                  const SizedBox(width: ScribeSpacing.x2),
+                  Expanded(
+                    child: Text(
+                      done
+                          ? '队列已清空（本次监听期间减少 $resolvedDelta 条），可直接前往导出页面检验成品。'
+                          : '正在每 5 秒监听外部 AI Agent 校对进度 · 本次已解决 $resolvedDelta 条，剩余 ${widget.queue.length} 条。',
+                      style: TextStyle(
+                        fontSize: ScribeType.caption,
+                        color: done
+                            ? ScribePalette.success
+                            : ScribePalette.info,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+      ],
       const SizedBox(height: ScribeSpacing.x2),
       Text(
         _query.filtersItems
