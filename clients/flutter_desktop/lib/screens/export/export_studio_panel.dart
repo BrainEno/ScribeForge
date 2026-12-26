@@ -42,8 +42,26 @@ class _ExportStudioPanelState extends State<ExportStudioPanel> {
   bool _literatureReflow = true;
   bool _includeFurniture = false;
   bool _running = false;
+  String? _autofixNotice;
+  String? _verifiedConfigSignature;
+  final Set<ExportFormatId> _verifiedFormats = <ExportFormatId>{};
   final Map<ExportFormatId, ExportTaskRecord> _records =
       <ExportFormatId, ExportTaskRecord>{};
+
+  String get _currentConfigSignature =>
+      '$_normalization|$_literatureReflow|$_includeFurniture';
+
+  Set<ExportFormatId> get _activeVerifiedFormats =>
+      _verifiedConfigSignature == _currentConfigSignature
+      ? _verifiedFormats
+      : const <ExportFormatId>{};
+
+  void _invalidateVerificationIfConfigChanged() {
+    if (_verifiedConfigSignature != _currentConfigSignature) {
+      _verifiedFormats.clear();
+      _verifiedConfigSignature = null;
+    }
+  }
 
   @override
   void initState() {
@@ -60,8 +78,53 @@ class _ExportStudioPanelState extends State<ExportStudioPanel> {
     super.dispose();
   }
 
+  void _applyLiteraryAutofix() {
+    final beforeSelected = Set<ExportFormatId>.of(_selected);
+    final needsReflowFormat = !_selected.any(
+      (f) => exportFormatSpecOf(f).supportsChapterReflow,
+    );
+    final needsTocFormat = !_selected.any(
+      (f) => exportFormatSpecOf(f).supportsNavigableToc,
+    );
+    final needsVerseAndFootnoteFormat = !_selected.any(
+      (f) =>
+          exportFormatSpecOf(f).supportsPoetry &&
+          exportFormatSpecOf(f).supportsClickableFootnotes,
+    );
+    final needsEpub =
+        _selected.isEmpty ||
+        needsReflowFormat ||
+        needsTocFormat ||
+        needsVerseAndFootnoteFormat;
+
+    setState(() {
+      _literatureReflow = true;
+      _includeFurniture = false;
+      var addedEpub = false;
+      if (needsEpub && !_selected.contains(ExportFormatId.epub)) {
+        _selected.add(ExportFormatId.epub);
+        addedEpub = true;
+      }
+      if (addedEpub) {
+        if (beforeSelected.isEmpty) {
+          _autofixNotice = '已启用文学纯文字重排与页眉页脚剔除，并自动勾选推荐格式 EPUB 3；请点击导出完成成品验证。';
+        } else {
+          final preserved = beforeSelected
+              .map((f) => exportFormatSpecOf(f).displayName)
+              .join('、');
+          _autofixNotice =
+              '已保留原有格式（$preserved），并额外勾选推荐格式 EPUB 3 以补齐可跳转目录与可点击脚注能力；请点击导出完成成品验证。';
+        }
+      } else {
+        _autofixNotice = '已补齐文学阅读导出配置（跨页连贯重排已开启、页眉页脚已剔除）；请点击导出完成成品验证。';
+      }
+      _invalidateVerificationIfConfigChanged();
+    });
+  }
+
   Future<void> _runBatchExport() async {
     if (_selected.isEmpty || _running) return;
+    final runSignature = _currentConfigSignature;
     final request = ExportBatchRequest(
       storePath: widget.storePath,
       outputDirectory: _dirController.text.trim(),
@@ -74,6 +137,10 @@ class _ExportStudioPanelState extends State<ExportStudioPanel> {
 
     setState(() {
       _running = true;
+      if (_verifiedConfigSignature != runSignature) {
+        _verifiedFormats.clear();
+        _verifiedConfigSignature = runSignature;
+      }
       for (final fmt in _selected) {
         final args = request.buildCliArgsFor(
           fmt,
@@ -113,6 +180,10 @@ class _ExportStudioPanelState extends State<ExportStudioPanel> {
             status: ExportTaskStatus.succeeded,
             message: msg.isEmpty ? '导出并校验通过' : msg,
           );
+          if (_currentConfigSignature == runSignature) {
+            _verifiedConfigSignature = runSignature;
+            _verifiedFormats.add(fmt);
+          }
         });
       } catch (error) {
         if (!mounted) return;
@@ -122,6 +193,7 @@ class _ExportStudioPanelState extends State<ExportStudioPanel> {
             status: ExportTaskStatus.failed,
             message: '$error',
           );
+          _verifiedFormats.remove(fmt);
         });
       }
     }
@@ -172,6 +244,7 @@ class _ExportStudioPanelState extends State<ExportStudioPanel> {
                         _selected = Set<ExportFormatId>.of(
                           ExportFormatId.values,
                         );
+                        _autofixNotice = null;
                       }),
                 child: const Text('全选 4 种格式'),
               ),
@@ -227,7 +300,11 @@ class _ExportStudioPanelState extends State<ExportStudioPanel> {
                     ? null
                     : (sel) {
                         if (sel.isEmpty) return;
-                        setState(() => _normalization = sel.first);
+                        setState(() {
+                          _normalization = sel.first;
+                          _autofixNotice = null;
+                          _invalidateVerificationIfConfigChanged();
+                        });
                       },
               ),
               FilterChip(
@@ -243,6 +320,8 @@ class _ExportStudioPanelState extends State<ExportStudioPanel> {
                         if (val) {
                           _includeFurniture = false;
                         }
+                        _autofixNotice = null;
+                        _invalidateVerificationIfConfigChanged();
                       }),
               ),
               FilterChip(
@@ -250,7 +329,11 @@ class _ExportStudioPanelState extends State<ExportStudioPanel> {
                 selected: _includeFurniture,
                 onSelected: _running
                     ? null
-                    : (val) => setState(() => _includeFurniture = val),
+                    : (val) => setState(() {
+                        _includeFurniture = val;
+                        _autofixNotice = null;
+                        _invalidateVerificationIfConfigChanged();
+                      }),
               ),
               FilledButton.icon(
                 onPressed: _running || _selected.isEmpty
@@ -283,105 +366,85 @@ class _ExportStudioPanelState extends State<ExportStudioPanel> {
   }
 
   Widget _buildLiteraryReadingHealthCard(BuildContext context) {
-    final reflowOk = _literatureReflow;
-    final furnitureOk = !_includeFurniture;
-    final tocOk = _selected.any(
-      (f) =>
-          f == ExportFormatId.epub ||
-          f == ExportFormatId.mobi ||
-          f == ExportFormatId.docx,
+    final report = evaluateLiteraryReadingHealth(
+      selectedFormats: _selected,
+      literatureReflow: _literatureReflow,
+      includePageFurniture: _includeFurniture,
+      verifiedFormatsForCurrentConfig: _activeVerifiedFormats,
     );
-    final verseAndFootnoteOk = _literatureReflow;
-    final passedCount = <bool>[
-      reflowOk,
-      furnitureOk,
-      tocOk,
-      verseAndFootnoteOk,
-    ].where((ok) => ok).length;
-    final allReady = passedCount == 4;
+
+    final Color bg;
+    final Color fg;
+    final IconData icon;
+    final String headline;
+    if (report.allVerified) {
+      bg = ScribePalette.successSurface;
+      fg = ScribePalette.success;
+      icon = Icons.verified_outlined;
+      headline = '导出前文学阅读体检：4/4 已导出验证（达到手机 / 电纸书阅读标准）';
+    } else if (report.allConfigured) {
+      bg = ScribePalette.infoSurface;
+      fg = ScribePalette.info;
+      icon = Icons.fact_check_outlined;
+      headline = '导出前文学阅读体检：4/4 配置已就绪（待导出后验证成品）';
+    } else {
+      bg = ScribePalette.amberSurface;
+      fg = ScribePalette.amber;
+      icon = Icons.health_and_safety_outlined;
+      headline = '导出前文学阅读体检：${report.configuredCount}/4 配置就绪（建议点击一键达标补齐配置）';
+    }
 
     return Container(
       key: const ValueKey('export-literary-health-card'),
       padding: const EdgeInsets.all(ScribeSpacing.x3),
       decoration: BoxDecoration(
-        color: allReady
-            ? ScribePalette.successSurface
-            : ScribePalette.amberSurface,
+        color: bg,
         borderRadius: BorderRadius.circular(ScribeRadii.card),
-        border: Border.all(
-          color: (allReady ? ScribePalette.success : ScribePalette.amber)
-              .withValues(alpha: 0.35),
-        ),
+        border: Border.all(color: fg.withValues(alpha: 0.35)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Row(
             children: <Widget>[
-              Icon(
-                allReady
-                    ? Icons.verified_outlined
-                    : Icons.health_and_safety_outlined,
-                size: 18,
-                color: allReady ? ScribePalette.success : ScribePalette.amber,
-              ),
+              Icon(icon, size: 18, color: fg),
               const SizedBox(width: ScribeSpacing.x2),
               Expanded(
                 child: Text(
-                  allReady
-                      ? '导出前文学阅读体检：$passedCount/4 已达手机 / 电纸书阅读标准'
-                      : '导出前文学阅读体检：$passedCount/4 项达标（建议开启一键文学纯文字重排）',
+                  headline,
                   style: TextStyle(
                     fontWeight: FontWeight.w600,
                     fontSize: ScribeType.label,
-                    color: allReady
-                        ? ScribePalette.success
-                        : ScribePalette.amber,
+                    color: fg,
                   ),
                 ),
               ),
-              if (!allReady)
+              if (report.needsAutofix)
                 TextButton.icon(
                   key: const ValueKey('export-literary-health-autofix'),
-                  onPressed: _running
-                      ? null
-                      : () => setState(() {
-                          _literatureReflow = true;
-                          _includeFurniture = false;
-                          if (_selected.isEmpty) {
-                            _selected.add(ExportFormatId.epub);
-                          }
-                        }),
+                  onPressed: _running ? null : _applyLiteraryAutofix,
                   icon: const Icon(Icons.auto_fix_high, size: 16),
                   label: const Text('一键达标'),
                 ),
             ],
           ),
+          if (_autofixNotice != null) ...<Widget>[
+            const SizedBox(height: ScribeSpacing.x15),
+            Text(
+              _autofixNotice!,
+              key: const ValueKey('export-literary-autofix-notice'),
+              style: const TextStyle(
+                fontSize: ScribeType.caption,
+                color: ScribePalette.ink,
+              ),
+            ),
+          ],
           const SizedBox(height: ScribeSpacing.x2),
           Wrap(
             spacing: ScribeSpacing.x2,
             runSpacing: ScribeSpacing.x15,
             children: <Widget>[
-              _healthBadge(
-                ok: reflowOk,
-                label: reflowOk ? '跨页连贯重排：已开启' : '跨页连贯重排：未开启',
-              ),
-              _healthBadge(
-                ok: furnitureOk,
-                label: furnitureOk ? '页眉页脚剔除：已自动剔除' : '页眉页脚剔除：将保留页码',
-              ),
-              _healthBadge(
-                ok: tocOk,
-                label: tocOk
-                    ? '可跳转目录：PDF目录 / 视觉聚章'
-                    : '可跳转目录：请勾选 EPUB/MOBI/DOCX',
-              ),
-              _healthBadge(
-                ok: verseAndFootnoteOk,
-                label: verseAndFootnoteOk
-                    ? '诗歌与脚注：无边框斜体 + 可点击脚注'
-                    : '诗歌与脚注：标准模式',
-              ),
+              for (final check in report.checks) _healthBadge(check),
             ],
           ),
         ],
@@ -389,9 +452,22 @@ class _ExportStudioPanelState extends State<ExportStudioPanel> {
     );
   }
 
-  Widget _healthBadge({required bool ok, required String label}) {
-    final fg = ok ? ScribePalette.success : ScribePalette.amber;
+  Widget _healthBadge(LiteraryHealthCheck check) {
+    final Color fg;
+    final IconData icon;
+    switch (check.status) {
+      case LiteraryHealthStatus.verified:
+        fg = ScribePalette.success;
+        icon = Icons.check_circle;
+      case LiteraryHealthStatus.configuredPendingVerification:
+        fg = ScribePalette.info;
+        icon = Icons.schedule;
+      case LiteraryHealthStatus.notReady:
+        fg = ScribePalette.amber;
+        icon = Icons.warning_amber_rounded;
+    }
     return Container(
+      key: ValueKey('export-health-badge-${check.id}'),
       padding: const EdgeInsets.symmetric(
         horizontal: ScribeSpacing.x2,
         vertical: ScribeSpacing.x1,
@@ -404,15 +480,13 @@ class _ExportStudioPanelState extends State<ExportStudioPanel> {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          Icon(
-            ok ? Icons.check_circle : Icons.warning_amber_rounded,
-            size: 14,
-            color: fg,
-          ),
+          Icon(icon, size: 14, color: fg),
           const SizedBox(width: ScribeSpacing.x1),
-          Text(
-            label,
-            style: TextStyle(fontSize: ScribeType.micro, color: fg),
+          Flexible(
+            child: Text(
+              check.detail,
+              style: TextStyle(fontSize: ScribeType.micro, color: fg),
+            ),
           ),
         ],
       ),
@@ -424,6 +498,7 @@ class _ExportStudioPanelState extends State<ExportStudioPanel> {
     return SizedBox(
       width: 310,
       child: InkWell(
+        key: ValueKey('export-format-card-${spec.id.name}'),
         borderRadius: BorderRadius.circular(ScribeRadii.card),
         onTap: _running
             ? null
@@ -434,6 +509,7 @@ class _ExportStudioPanelState extends State<ExportStudioPanel> {
                   } else {
                     _selected.add(spec.id);
                   }
+                  _autofixNotice = null;
                 });
               },
         child: Container(
@@ -458,7 +534,7 @@ class _ExportStudioPanelState extends State<ExportStudioPanel> {
                         ? ScribePalette.forest
                         : ScribePalette.mutedInk,
                   ),
-                  const SizedBox(width: 6),
+                  const SizedBox(width: ScribeSpacing.x15),
                   Expanded(
                     child: Text(
                       spec.displayName,
@@ -467,14 +543,14 @@ class _ExportStudioPanelState extends State<ExportStudioPanel> {
                       style: Theme.of(context).textTheme.titleSmall,
                     ),
                   ),
-                  const SizedBox(width: 6),
+                  const SizedBox(width: ScribeSpacing.x15),
                   Text(
                     '.${spec.extension}',
                     style: ScribeTheme.monoStyle(fontSize: ScribeType.micro),
                   ),
                 ],
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: ScribeSpacing.x15),
               Text(
                 spec.tagline,
                 style: const TextStyle(
@@ -482,7 +558,7 @@ class _ExportStudioPanelState extends State<ExportStudioPanel> {
                   color: ScribePalette.ink,
                 ),
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: ScribeSpacing.x15),
               Text(
                 '适用：${spec.bestFor}',
                 style: const TextStyle(
@@ -490,13 +566,17 @@ class _ExportStudioPanelState extends State<ExportStudioPanel> {
                   color: ScribePalette.mutedInk,
                 ),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: ScribeSpacing.x2),
               Wrap(
-                spacing: 4,
-                runSpacing: 4,
+                spacing: ScribeSpacing.x1,
+                runSpacing: ScribeSpacing.x1,
                 children: <Widget>[
+                  if (spec.supportsNavigableToc) _capBadge('可跳转目录'),
                   if (spec.supportsPoetry) _capBadge('诗歌缩进'),
-                  if (spec.supportsFootnotes) _capBadge('脚注'),
+                  if (spec.supportsClickableFootnotes)
+                    _capBadge('可点击脚注')
+                  else if (spec.supportsFootnotes)
+                    _capBadge('脚注文本'),
                   if (spec.supportsSmallCapsAndItalics) _capBadge('斜体/小字'),
                   if (spec.supportsEmbeddedImages) _capBadge('插图'),
                 ],
@@ -553,7 +633,7 @@ class _ExportStudioPanelState extends State<ExportStudioPanel> {
       child: Row(
         children: <Widget>[
           Icon(icon, size: 16, color: color),
-          const SizedBox(width: 8),
+          const SizedBox(width: ScribeSpacing.x2),
           SizedBox(
             width: 96,
             child: Text(

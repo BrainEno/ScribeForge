@@ -63,26 +63,90 @@ class _ReviewWorkspacePageState extends State<ReviewWorkspacePage> {
   String? _jumpError;
   bool _watchingAgentProgress = false;
   Timer? _agentPollTimer;
-  int? _watchInitialQueueCount;
+  bool _refreshInFlight = false;
+  int _refreshGeneration = 0;
+  Set<ReviewItemKey> _watchLastKnownKeys = <ReviewItemKey>{};
+  final Set<ReviewItemKey> _watchResolvedKeys = <ReviewItemKey>{};
+  final Set<ReviewItemKey> _watchAddedKeys = <ReviewItemKey>{};
+  String? _watchLastError;
+  int _watchFailureCount = 0;
 
   @override
   void didUpdateWidget(covariant ReviewWorkspacePage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.storePath != widget.storePath) {
+    if (oldWidget.storePath != widget.storePath ||
+        oldWidget.projectId != widget.projectId) {
       _query = const ReviewTriageQuery();
       _marks.clear();
       _jump.clear();
       _jumpError = null;
       _stopAgentWatch();
       _scrollToEvidenceStart();
+      return;
     }
+    if (_watchingAgentProgress) {
+      _reconcileWatchedQueue();
+    }
+  }
+
+  void _reconcileWatchedQueue() {
+    final currentKeys = widget.queue.map(reviewItemKey).toSet();
+    final removed = _watchLastKnownKeys.difference(currentKeys);
+    final added = currentKeys.difference(_watchLastKnownKeys);
+    _watchResolvedKeys.addAll(removed);
+    _watchResolvedKeys.removeAll(added);
+    _watchAddedKeys.addAll(added);
+    _watchLastKnownKeys = currentKeys;
   }
 
   void _stopAgentWatch() {
     _agentPollTimer?.cancel();
     _agentPollTimer = null;
+    _refreshGeneration++;
     _watchingAgentProgress = false;
-    _watchInitialQueueCount = null;
+    _watchLastKnownKeys = <ReviewItemKey>{};
+    _watchResolvedKeys.clear();
+    _watchAddedKeys.clear();
+    _watchLastError = null;
+    _watchFailureCount = 0;
+  }
+
+  Future<void> _triggerRefresh({required bool fromAutoWatch}) async {
+    if (!mounted ||
+        _refreshInFlight ||
+        widget.loading ||
+        widget.busy ||
+        widget.storePath == null ||
+        widget.projectId == null) {
+      return;
+    }
+    if (fromAutoWatch && !_watchingAgentProgress) return;
+    final generation = _refreshGeneration;
+    setState(() {
+      _refreshInFlight = true;
+    });
+    try {
+      await widget.onRefresh();
+      if (!mounted || generation != _refreshGeneration) return;
+      setState(() {
+        _watchLastError = null;
+        _watchFailureCount = 0;
+      });
+    } on Object catch (error) {
+      if (!mounted || generation != _refreshGeneration) return;
+      setState(() {
+        _watchLastError = '$error';
+        _watchFailureCount++;
+      });
+    } finally {
+      if (mounted) {
+        setState(() {
+          _refreshInFlight = false;
+        });
+      } else {
+        _refreshInFlight = false;
+      }
+    }
   }
 
   void _toggleAgentWatch(bool enabled) {
@@ -91,26 +155,25 @@ class _ReviewWorkspacePageState extends State<ReviewWorkspacePage> {
       return;
     }
     _agentPollTimer?.cancel();
+    _refreshGeneration++;
     setState(() {
       _watchingAgentProgress = true;
-      _watchInitialQueueCount = widget.queue.length;
+      _watchLastKnownKeys = widget.queue.map(reviewItemKey).toSet();
+      _watchResolvedKeys.clear();
+      _watchAddedKeys.clear();
+      _watchLastError = null;
+      _watchFailureCount = 0;
     });
     _agentPollTimer = Timer.periodic(const Duration(seconds: 5), (_) {
-      if (!mounted ||
-          !_watchingAgentProgress ||
-          widget.loading ||
-          widget.busy ||
-          widget.storePath == null ||
-          widget.projectId == null) {
-        return;
-      }
-      unawaited(widget.onRefresh());
+      unawaited(_triggerRefresh(fromAutoWatch: true));
     });
   }
 
   @override
   void dispose() {
     _agentPollTimer?.cancel();
+    _agentPollTimer = null;
+    _refreshGeneration++;
     _jump.dispose();
     _jumpFocus.dispose();
     _evidenceScroll.dispose();
@@ -236,15 +299,21 @@ class _ReviewWorkspacePageState extends State<ReviewWorkspacePage> {
         runSpacing: 6,
         children: <Widget>[
           OutlinedButton.icon(
-            icon: Icon(widget.loading ? Icons.hourglass_empty : Icons.refresh),
-            label: Text(widget.loading ? '刷新中…' : '刷新队列'),
+            key: const ValueKey('review-manual-refresh'),
+            icon: Icon(
+              widget.loading || _refreshInFlight
+                  ? Icons.hourglass_empty
+                  : Icons.refresh,
+            ),
+            label: Text(widget.loading || _refreshInFlight ? '刷新中…' : '刷新队列'),
             onPressed:
                 widget.loading ||
                     widget.busy ||
+                    _refreshInFlight ||
                     widget.storePath == null ||
                     widget.projectId == null
                 ? null
-                : widget.onRefresh,
+                : () => unawaited(_triggerRefresh(fromAutoWatch: false)),
           ),
           FilterChip(
             key: const ValueKey('review-include-page-furniture'),
@@ -306,11 +375,29 @@ class _ReviewWorkspacePageState extends State<ReviewWorkspacePage> {
         const SizedBox(height: ScribeSpacing.x2),
         Builder(
           builder: (context) {
-            final startCount = _watchInitialQueueCount ?? widget.queue.length;
-            final resolvedDelta = startCount > widget.queue.length
-                ? startCount - widget.queue.length
-                : 0;
-            final done = widget.queue.isEmpty;
+            final resolvedCount = _watchResolvedKeys.length;
+            final addedCount = _watchAddedKeys.length;
+            final addedSuffix = addedCount > 0 ? '，新增 $addedCount 条' : '';
+            final hasError = _watchLastError != null;
+            final done = !hasError && widget.queue.isEmpty;
+            final Color bg = hasError
+                ? ScribePalette.amberSurface
+                : (done
+                      ? ScribePalette.successSurface
+                      : ScribePalette.infoSurface);
+            final Color fg = hasError
+                ? ScribePalette.amber
+                : (done ? ScribePalette.success : ScribePalette.info);
+            final IconData icon = hasError
+                ? Icons.warning_amber_rounded
+                : (done
+                      ? Icons.check_circle_outline
+                      : Icons.smart_toy_outlined);
+            final String message = hasError
+                ? '监听刷新失败（第 $_watchFailureCount 次）：$_watchLastError · 将在 5 秒后自动重试（已处理 $resolvedCount 条$addedSuffix，剩余 ${widget.queue.length} 条）。'
+                : (done
+                      ? '队列已清空（本次监听期间已处理 $resolvedCount 条$addedSuffix），可直接前往导出页面检验成品。'
+                      : '正在每 5 秒监听外部 AI Agent 校对进度 · 本次已处理 $resolvedCount 条$addedSuffix，剩余 ${widget.queue.length} 条。');
             return Container(
               key: const ValueKey('review-agent-watch-banner'),
               width: double.infinity,
@@ -319,43 +406,59 @@ class _ReviewWorkspacePageState extends State<ReviewWorkspacePage> {
                 vertical: ScribeSpacing.x2,
               ),
               decoration: BoxDecoration(
-                color: done
-                    ? ScribePalette.successSurface
-                    : ScribePalette.infoSurface,
+                color: bg,
                 borderRadius: BorderRadius.circular(ScribeRadii.control),
-                border: Border.all(
-                  color: done
-                      ? ScribePalette.success.withValues(alpha: 0.35)
-                      : ScribePalette.info.withValues(alpha: 0.35),
-                ),
+                border: Border.all(color: fg.withValues(alpha: 0.35)),
               ),
               child: Row(
                 children: <Widget>[
-                  Icon(
-                    done
-                        ? Icons.check_circle_outline
-                        : Icons.smart_toy_outlined,
-                    size: 18,
-                    color: done ? ScribePalette.success : ScribePalette.info,
-                  ),
+                  Icon(icon, size: 18, color: fg),
                   const SizedBox(width: ScribeSpacing.x2),
                   Expanded(
                     child: Text(
-                      done
-                          ? '队列已清空（本次监听期间减少 $resolvedDelta 条），可直接前往导出页面检验成品。'
-                          : '正在每 5 秒监听外部 AI Agent 校对进度 · 本次已解决 $resolvedDelta 条，剩余 ${widget.queue.length} 条。',
-                      style: TextStyle(
-                        fontSize: ScribeType.caption,
-                        color: done
-                            ? ScribePalette.success
-                            : ScribePalette.info,
-                      ),
+                      message,
+                      style: TextStyle(fontSize: ScribeType.caption, color: fg),
                     ),
                   ),
+                  if (hasError)
+                    TextButton(
+                      key: const ValueKey('review-agent-watch-retry'),
+                      onPressed:
+                          _refreshInFlight || widget.loading || widget.busy
+                          ? null
+                          : () => unawaited(
+                              _triggerRefresh(fromAutoWatch: false),
+                            ),
+                      child: const Text('立即重试'),
+                    ),
                 ],
               ),
             );
           },
+        ),
+      ] else if (_watchLastError != null) ...<Widget>[
+        const SizedBox(height: ScribeSpacing.x2),
+        Container(
+          key: const ValueKey('review-agent-watch-error'),
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(
+            horizontal: ScribeSpacing.x3,
+            vertical: ScribeSpacing.x2,
+          ),
+          decoration: BoxDecoration(
+            color: ScribePalette.amberSurface,
+            borderRadius: BorderRadius.circular(ScribeRadii.control),
+            border: Border.all(
+              color: ScribePalette.amber.withValues(alpha: 0.35),
+            ),
+          ),
+          child: Text(
+            '刷新队列失败：$_watchLastError',
+            style: const TextStyle(
+              fontSize: ScribeType.caption,
+              color: ScribePalette.amber,
+            ),
+          ),
         ),
       ],
       const SizedBox(height: ScribeSpacing.x2),

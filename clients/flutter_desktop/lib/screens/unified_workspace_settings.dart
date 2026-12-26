@@ -691,6 +691,24 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
     );
   }
 
+  void _syncDeveloperOptionsTileController() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      try {
+        if (_developerOptionsExpanded &&
+            !_developerOptionsController.isExpanded) {
+          _developerOptionsController.expand();
+        } else if (!_developerOptionsExpanded &&
+            _developerOptionsController.isExpanded) {
+          _developerOptionsController.collapse();
+        }
+      } on Object {
+        // ExpansionTile may not be mounted yet when on another workspace tab;
+        // `initiallyExpanded` applies the tracked state once Settings opens.
+      }
+    });
+  }
+
   Widget _buildSettingsPage() {
     return ScribePageBody(
       children: <Widget>[
@@ -767,32 +785,68 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('AI Agent 视觉校对接入 (MCP)'),
-                subtitle: const Text(
-                  '生成 OpenCode / Claude Code / Cursor 接入配置与通用校对提示词，把人工校对外包给本地 Agent。',
-                ),
-                trailing: FilledButton.tonalIcon(
-                  key: const ValueKey('settings-open-mcp-setup'),
-                  onPressed: _openMcpAgentSetup,
-                  icon: const Icon(Icons.smart_toy_outlined, size: 18),
-                  label: const Text('配置 MCP 接入'),
-                ),
+              Wrap(
+                spacing: ScribeSpacing.x3,
+                runSpacing: ScribeSpacing.x2,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: <Widget>[
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 520),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          'AI Agent 视觉校对接入 (MCP)',
+                          style: Theme.of(context).textTheme.titleSmall,
+                        ),
+                        const SizedBox(height: ScribeSpacing.x05),
+                        Text(
+                          '生成 OpenCode / Claude Code / Cursor 接入配置与通用校对提示词，把人工校对外包给本地 Agent。',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                  FilledButton.tonalIcon(
+                    key: const ValueKey('settings-open-mcp-setup'),
+                    onPressed: _openMcpAgentSetup,
+                    icon: const Icon(Icons.smart_toy_outlined, size: 18),
+                    label: const Text('配置 MCP 接入'),
+                  ),
+                ],
               ),
-              const Divider(),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('视觉模型复核'),
-                subtitle: Text(
-                  _vlmSettings.enabled
-                      ? '已启用：处理时会按配置发送复核裁切图。'
-                      : '默认关闭；未明确启用时不会发送复核裁切图。',
-                ),
-                trailing: TextButton(
-                  onPressed: _busy ? null : _openVlmSettings,
-                  child: const Text('配置 VLM 复核'),
-                ),
+              const Divider(height: ScribeSpacing.x5),
+              Wrap(
+                spacing: ScribeSpacing.x3,
+                runSpacing: ScribeSpacing.x2,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: <Widget>[
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 520),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          '视觉模型复核',
+                          style: Theme.of(context).textTheme.titleSmall,
+                        ),
+                        const SizedBox(height: ScribeSpacing.x05),
+                        Text(
+                          _vlmSettings.enabled
+                              ? '已启用：处理时会按配置发送复核裁切图。'
+                              : '默认关闭；未明确启用时不会发送复核裁切图。',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: _busy ? null : _openVlmSettings,
+                    child: const Text('配置 VLM 复核'),
+                  ),
+                ],
               ),
             ],
           ),
@@ -806,10 +860,15 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
             data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
             child: ExpansionTile(
               key: const ValueKey('settings-developer-advanced-tile'),
+              controller: _developerOptionsController,
+              maintainState: true,
               tilePadding: EdgeInsets.zero,
               childrenPadding: const EdgeInsets.only(top: ScribeSpacing.x2),
-              initiallyExpanded:
-                  !_backendConnected || _runtimeStatusError != null,
+              initiallyExpanded: _developerOptionsExpanded,
+              onExpansionChanged: (expanded) {
+                _developerOptionsExpanded = expanded;
+                _developerOptionsUserOverride = true;
+              },
               title: const Text('展开环境诊断、命令行与后端源码配置'),
               subtitle: Text(
                 '当前处理核心来源：$_backendOriginLabel',

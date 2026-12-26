@@ -21,6 +21,72 @@ class ReviewHistoryService {
     int? beforeId,
   }) => _request(filter: filter, snapshotId: snapshotId, beforeId: beforeId);
 
+  /// Scans up to [maxPages] pages of `actor == vlm` history within a single
+  /// consistent snapshot, keeps only verified MCP Agent records, and returns a
+  /// deterministic uniform sample of up to [sampleSize] items along with exact
+  /// population metadata (whether the full snapshot was covered).
+  Future<McpSpotCheckResult> sampleMcpAgentDecisions({
+    ReviewHistoryFilter filter = const ReviewHistoryFilter(),
+    int sampleSize = 15,
+    int maxPages = 20,
+  }) async {
+    final vlmFilter = ReviewHistoryFilter(
+      pageIndex: filter.pageIndex,
+      pairIndex: filter.pairIndex,
+      actor: ReviewHistoryActor.vlm,
+    );
+    final matched = <ReviewHistoryRecord>[];
+    int? snapshotId;
+    int? beforeId;
+    var projectTitle = '';
+    var resolvedProjectId = projectId;
+    var scannedPages = 0;
+    var scannedVlmRecords = 0;
+    var reachedEnd = false;
+
+    for (var page = 0; page < maxPages; page++) {
+      final batch = await list(
+        filter: vlmFilter,
+        snapshotId: snapshotId,
+        beforeId: beforeId,
+      );
+      snapshotId ??= batch.snapshotId;
+      projectTitle = batch.projectTitle;
+      resolvedProjectId = batch.projectId;
+      scannedPages++;
+      scannedVlmRecords += batch.records.length;
+
+      for (final record in batch.records) {
+        if (record.isMcpAgentDecision) {
+          matched.add(record);
+        }
+      }
+
+      if (batch.nextBeforeId == null) {
+        reachedEnd = true;
+        beforeId = null;
+        break;
+      }
+      beforeId = batch.nextBeforeId;
+    }
+
+    // Ensure deterministic newest-to-oldest order by decision id before sampling.
+    matched.sort((a, b) => b.id.compareTo(a.id));
+    final samples = selectDeterministicUniformSample(matched, sampleSize);
+
+    return McpSpotCheckResult(
+      projectId: resolvedProjectId,
+      projectTitle: projectTitle,
+      snapshotId: snapshotId ?? 0,
+      samples: List<ReviewHistoryRecord>.unmodifiable(samples),
+      totalMatchedInScanned: matched.length,
+      scannedPages: scannedPages,
+      scannedVlmRecords: scannedVlmRecords,
+      reachedSnapshotEnd: reachedEnd,
+      nextBeforeId: beforeId,
+    );
+  }
+
   Future<ReviewHistoryRecord> detail(int id, {required int snapshotId}) async {
     final response = await _request(decisionId: id, snapshotId: snapshotId);
     if (response.records.length != 1 || response.records.single.id != id) {

@@ -12,6 +12,19 @@ enum ReviewHistoryActor {
   final String label;
 }
 
+/// Distinguishes human decisions, automatic decisions, built-in VLM decisions,
+/// and external MCP Agent decisions (which share `actor == 'vlm'` on disk).
+enum ReviewDecisionOrigin {
+  human('人工确认'),
+  automatic('机器接受'),
+  builtinVlm('内置视觉模型接受'),
+  mcpAgent('AI Agent (MCP)'),
+  other('其他来源');
+
+  const ReviewDecisionOrigin(this.label);
+  final String label;
+}
+
 enum ReviewHistoryBinding {
   current('current', '引用当前核验批次'),
   historical('historical', '引用历史核验批次'),
@@ -36,6 +49,37 @@ class ReviewHistoryFilter {
     if (pairIndex != null) '第 ${pairIndex! + 1} 组',
     if (actor != null) actor!.label,
   ].join(' · ');
+}
+
+const Set<String> _kValidMcpChoices = <String>{
+  'primary',
+  'secondary',
+  'custom',
+};
+
+final RegExp _kControlChars = RegExp(r'[\x00-\x1F\x7F]');
+
+/// Deterministically selects up to [sampleSize] evenly spaced items from an
+/// already ordered list, always covering the first and last items when
+/// `orderedItems.length > sampleSize > 1`.
+List<T> selectDeterministicUniformSample<T>(
+  List<T> orderedItems,
+  int sampleSize,
+) {
+  if (sampleSize <= 0 || orderedItems.isEmpty) {
+    return <T>[];
+  }
+  if (orderedItems.length <= sampleSize) {
+    return List<T>.of(orderedItems);
+  }
+  if (sampleSize == 1) {
+    return <T>[orderedItems.first];
+  }
+  final lastIndex = orderedItems.length - 1;
+  final step = lastIndex / (sampleSize - 1);
+  return <T>[
+    for (var i = 0; i < sampleSize; i++) orderedItems[(i * step).round()],
+  ];
 }
 
 class ReviewHistoryRecord {
@@ -118,39 +162,75 @@ class ReviewHistoryRecord {
 
   String get location => '第 ${pageIndex + 1} 页 · 第 ${pairIndex + 1} 组';
 
-  String get actorLabel =>
-      ReviewHistoryActor.values
-          .where((value) => value.value == actor)
-          .firstOrNull
-          ?.label ??
-      actor;
-
-  String get orderLabel => latestForPair ? '此页组的最后一条记录' : '此页组还有更新记录';
-
-  /// True when this decision was submitted through ScribeForge's MCP server.
-  bool get isMcpAgentDecision =>
-      evidenceRefs.any((ref) => ref.startsWith('mcp_agent:'));
-
-  /// Agent identifier tagged in `evidence_refs` (e.g. `opencode`), if present.
+  /// Agent identifier tagged in `evidence_refs` (e.g. `mcp_agent:opencode`).
+  ///
+  /// Requires `actor == 'vlm'` (PR #312 data contract) and a non-empty,
+  /// single-line agent name so built-in VLM or malformed tags are never
+  /// misclassified as external MCP Agent decisions.
   String? get mcpAgentName {
+    if (actor != ReviewHistoryActor.vlm.value) return null;
     for (final ref in evidenceRefs) {
       if (ref.startsWith('mcp_agent:')) {
         final name = ref.substring('mcp_agent:'.length).trim();
-        return name.isEmpty ? 'mcp-agent' : name;
+        if (name.isEmpty || _kControlChars.hasMatch(name)) {
+          return null;
+        }
+        return name;
       }
     }
     return null;
   }
 
+  /// True strictly when this decision carries valid MCP Agent provenance under
+  /// `actor == 'vlm'`.
+  bool get isMcpAgentDecision => mcpAgentName != null;
+
+  /// True when this decision came from the built-in VLM reviewer (not MCP).
+  bool get isBuiltinVlmDecision =>
+      actor == ReviewHistoryActor.vlm.value && !isMcpAgentDecision;
+
   /// Decision choice tagged by MCP (`primary` / `secondary` / `custom`).
+  /// Returns `null` when missing, empty, or malformed.
   String? get mcpChoice {
+    if (!isMcpAgentDecision) return null;
     for (final ref in evidenceRefs) {
       if (ref.startsWith('mcp_choice:')) {
-        return ref.substring('mcp_choice:'.length).trim();
+        final choice = ref.substring('mcp_choice:'.length).trim().toLowerCase();
+        if (_kValidMcpChoices.contains(choice)) {
+          return choice;
+        }
+        return null;
       }
     }
     return null;
   }
+
+  ReviewDecisionOrigin get origin {
+    if (actor == ReviewHistoryActor.human.value) {
+      return ReviewDecisionOrigin.human;
+    }
+    if (actor == ReviewHistoryActor.automatic.value) {
+      return ReviewDecisionOrigin.automatic;
+    }
+    if (actor == ReviewHistoryActor.vlm.value) {
+      return isMcpAgentDecision
+          ? ReviewDecisionOrigin.mcpAgent
+          : ReviewDecisionOrigin.builtinVlm;
+    }
+    return ReviewDecisionOrigin.other;
+  }
+
+  String get actorLabel {
+    return switch (origin) {
+      ReviewDecisionOrigin.human => ReviewDecisionOrigin.human.label,
+      ReviewDecisionOrigin.automatic => ReviewDecisionOrigin.automatic.label,
+      ReviewDecisionOrigin.builtinVlm => ReviewDecisionOrigin.builtinVlm.label,
+      ReviewDecisionOrigin.mcpAgent => ReviewDecisionOrigin.mcpAgent.label,
+      ReviewDecisionOrigin.other => actor,
+    };
+  }
+
+  String get orderLabel => latestForPair ? '此页组的最后一条记录' : '此页组还有更新记录';
 
   bool comparableTo(ReviewHistoryRecord other) =>
       pageIndex == other.pageIndex &&
@@ -225,6 +305,32 @@ class ReviewHistoryBatch {
   final int snapshotId;
   final int? nextBeforeId;
   final List<ReviewHistoryRecord> records;
+}
+
+/// Result of a bounded cross-page deterministic spot-check scan over MCP Agent
+/// decisions within a single consistent history snapshot.
+class McpSpotCheckResult {
+  const McpSpotCheckResult({
+    required this.projectId,
+    required this.projectTitle,
+    required this.snapshotId,
+    required this.samples,
+    required this.totalMatchedInScanned,
+    required this.scannedPages,
+    required this.scannedVlmRecords,
+    required this.reachedSnapshotEnd,
+    required this.nextBeforeId,
+  });
+
+  final int projectId;
+  final String projectTitle;
+  final int snapshotId;
+  final List<ReviewHistoryRecord> samples;
+  final int totalMatchedInScanned;
+  final int scannedPages;
+  final int scannedVlmRecords;
+  final bool reachedSnapshotEnd;
+  final int? nextBeforeId;
 }
 
 int? _id(

@@ -39,6 +39,7 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
   final _records = <ReviewHistoryRecord>[];
   late ReviewHistoryFilter _filter;
   ReviewHistoryBatch? _batch;
+  McpSpotCheckResult? _spotCheckResult;
   bool _loading = false;
   String? _error;
   int _request = 0;
@@ -46,16 +47,20 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
   bool _spotCheckMode = false;
 
   List<ReviewHistoryRecord> get _visibleRecords {
-    final base = _mcpAgentOnly
-        ? _records.where((r) => r.isMcpAgentDecision).toList()
-        : _records;
-    if (!_spotCheckMode || base.length <= 15) return base;
-    // Spread up to 15 spot-check samples evenly across loaded records.
-    final step = base.length / 15.0;
-    return <ReviewHistoryRecord>[
-      for (var i = 0; i < 15; i++) base[(i * step).floor()],
-    ];
+    if (_spotCheckMode) {
+      return _spotCheckResult?.samples ?? const <ReviewHistoryRecord>[];
+    }
+    if (_mcpAgentOnly) {
+      return _records.where((r) => r.isMcpAgentDecision).toList();
+    }
+    return _records;
   }
+
+  int? get _activeSnapshotId =>
+      _spotCheckMode ? _spotCheckResult?.snapshotId : _batch?.snapshotId;
+
+  String? get _activeProjectTitle =>
+      _spotCheckMode ? _spotCheckResult?.projectTitle : _batch?.projectTitle;
 
   @override
   void initState() {
@@ -103,6 +108,34 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
     }
   }
 
+  Future<void> _loadSpotCheck() async {
+    final filter = _filter;
+    final version = ++_request;
+    setState(() {
+      _spotCheckMode = true;
+      _mcpAgentOnly = true;
+      _spotCheckResult = null;
+      _loading = true;
+      _error = null;
+    });
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    try {
+      final result = await widget.service.sampleMcpAgentDecisions(
+        filter: filter,
+        sampleSize: 15,
+      );
+      if (!mounted || version != _request) return;
+      setState(() {
+        _spotCheckResult = result;
+      });
+    } on Object catch (error) {
+      if (!mounted || version != _request) return;
+      setState(() => _error = '$error');
+    } finally {
+      if (mounted && version == _request) setState(() => _loading = false);
+    }
+  }
+
   Future<void> _editFilter() async {
     final result = await showDialog<ReviewHistoryFilter>(
       context: context,
@@ -110,11 +143,15 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
     );
     if (!mounted || result == null) return;
     _filter = result;
-    await _load();
+    if (_spotCheckMode) {
+      await _loadSpotCheck();
+    } else {
+      await _load();
+    }
   }
 
   void _openRecord(ReviewHistoryRecord record) {
-    final snapshot = _batch?.snapshotId;
+    final snapshot = _activeSnapshotId;
     if (snapshot == null) return;
     unawaited(
       Navigator.of(context).push<void>(
@@ -129,8 +166,34 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
     );
   }
 
+  String? _summaryLine() {
+    if (_spotCheckMode) {
+      final result = _spotCheckResult;
+      if (result == null) return null;
+      final scope = result.reachedSnapshotEnd
+          ? '全快照已扫描，共 ${result.scannedPages} 页'
+          : '已扫描前 ${result.scannedPages} 页，未达快照末尾';
+      if (result.totalMatchedInScanned == 0) {
+        return '抽检模式（$scope）：未发现 AI Agent (MCP) 裁决。';
+      }
+      if (result.totalMatchedInScanned <= 15) {
+        return '抽检模式（$scope）：共发现 ${result.totalMatchedInScanned} 条 AI Agent (MCP) 裁决，全部展示 ${result.samples.length} 条（不足 15 条）。';
+      }
+      return '抽检模式（$scope）：从 ${result.totalMatchedInScanned} 条 AI Agent (MCP) 裁决中确定性均匀抽取 ${result.samples.length} 条。';
+    }
+    if (_records.isEmpty) return null;
+    if (_mcpAgentOnly) {
+      if (_visibleRecords.isEmpty && _batch?.nextBeforeId != null) {
+        return '当前已加载的 ${_records.length} 条视觉模型记录中无 AI Agent (MCP) 裁决；可点击下方“加载更早的记录”继续查找，或点击“抽检 15 条 Agent 裁决”跨页扫描。';
+      }
+      return '已显示 ${_visibleRecords.length} 条 AI Agent (MCP) 裁决（来自已加载的 ${_records.length} 条视觉模型记录）· 从新到旧';
+    }
+    return '已显示 ${_visibleRecords.length} / ${_records.length} 条 · 从新到旧';
+  }
+
   Widget _header(BuildContext context) {
-    final batch = _batch;
+    final title = _activeProjectTitle;
+    final summary = _summaryLine();
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         ScribeSpacing.x4,
@@ -141,16 +204,13 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          if (batch != null)
-            Text(
-              batch.projectTitle,
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
+          if (title != null && title.isNotEmpty)
+            Text(title, style: Theme.of(context).textTheme.titleMedium),
           const Text('只读。时间线包含已被替代或引用旧核验的记录，不代表最终导出内容。'),
           const SizedBox(height: ScribeSpacing.x15),
           Wrap(
-            spacing: 8,
-            runSpacing: 4,
+            spacing: ScribeSpacing.x2,
+            runSpacing: ScribeSpacing.x1,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: <Widget>[
               OutlinedButton.icon(
@@ -167,7 +227,10 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
                 onSelected: (selected) {
                   setState(() {
                     _mcpAgentOnly = selected;
-                    if (!selected) _spotCheckMode = false;
+                    if (!selected) {
+                      _spotCheckMode = false;
+                      _spotCheckResult = null;
+                    }
                   });
                   if (selected && _filter.actor != ReviewHistoryActor.vlm) {
                     _filter = ReviewHistoryFilter(
@@ -176,12 +239,13 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
                       actor: ReviewHistoryActor.vlm,
                     );
                     unawaited(_load());
-                  } else if (!selected &&
-                      _filter.actor == ReviewHistoryActor.vlm) {
-                    _filter = ReviewHistoryFilter(
-                      pageIndex: _filter.pageIndex,
-                      pairIndex: _filter.pairIndex,
-                    );
+                  } else if (!selected) {
+                    if (_filter.actor == ReviewHistoryActor.vlm) {
+                      _filter = ReviewHistoryFilter(
+                        pageIndex: _filter.pageIndex,
+                        pairIndex: _filter.pairIndex,
+                      );
+                    }
                     unawaited(_load());
                   }
                 },
@@ -194,19 +258,19 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
                 ),
                 label: Text(_spotCheckMode ? '退出抽检' : '抽检 15 条 Agent 裁决'),
                 onPressed: () {
-                  final nextSpotCheck = !_spotCheckMode;
-                  setState(() {
-                    _spotCheckMode = nextSpotCheck;
-                    if (nextSpotCheck) _mcpAgentOnly = true;
-                  });
-                  if (nextSpotCheck &&
-                      _filter.actor != ReviewHistoryActor.vlm) {
+                  if (_spotCheckMode) {
+                    setState(() {
+                      _spotCheckMode = false;
+                      _spotCheckResult = null;
+                    });
+                    unawaited(_load());
+                  } else {
                     _filter = ReviewHistoryFilter(
                       pageIndex: _filter.pageIndex,
                       pairIndex: _filter.pairIndex,
                       actor: ReviewHistoryActor.vlm,
                     );
-                    unawaited(_load());
+                    unawaited(_loadSpotCheck());
                   }
                 },
               ),
@@ -218,6 +282,7 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
                     setState(() {
                       _mcpAgentOnly = false;
                       _spotCheckMode = false;
+                      _spotCheckResult = null;
                     });
                     _filter = const ReviewHistoryFilter();
                     unawaited(_load());
@@ -225,13 +290,14 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
                 ),
             ],
           ),
-          if (_records.isNotEmpty)
+          if (summary != null) ...<Widget>[
+            const SizedBox(height: ScribeSpacing.x15),
             Text(
-              _spotCheckMode
-                  ? '抽检模式：从已加载的 ${_records.where((r) => r.isMcpAgentDecision).length} 条 AI Agent 裁决中均匀抽取 ${_visibleRecords.length} 条'
-                  : '已显示 ${_visibleRecords.length} / ${_records.length} 条 · 从新到旧',
+              summary,
+              key: const ValueKey('history-summary-line'),
               style: Theme.of(context).textTheme.bodySmall,
             ),
+          ],
         ],
       ),
     );
@@ -239,15 +305,30 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
 
   Widget _footer() {
     final error = _error;
-    if (_loading)
+    if (_loading) {
       return const Padding(
         padding: EdgeInsets.all(ScribeSpacing.x4),
         child: LinearProgressIndicator(),
       );
+    }
     if (error != null) {
       return _HistoryError(
         message: error,
-        onRetry: () => _load(next: _records.isNotEmpty),
+        onRetry: _spotCheckMode
+            ? _loadSpotCheck
+            : () => _load(next: _records.isNotEmpty),
+      );
+    }
+    if (_spotCheckMode) {
+      final result = _spotCheckResult;
+      if (result == null) return const SizedBox.shrink();
+      return Padding(
+        padding: const EdgeInsets.all(ScribeSpacing.x4),
+        child: Text(
+          result.reachedSnapshotEnd
+              ? '已完成当前快照的跨页抽检扫描（共扫描 ${result.scannedPages} 页、${result.scannedVlmRecords} 条视觉模型记录）。'
+              : '已达到单次抽检扫描上限（前 ${result.scannedPages} 页），更早记录尚未纳入本次抽样总体。',
+        ),
       );
     }
     if (_batch?.nextBeforeId != null) {
@@ -268,7 +349,9 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
       child: Text(
         _records.isEmpty
             ? (_filter.isEmpty ? '这本书还没有已写入的决策。' : '没有符合筛选的决策。')
-            : '已到这份快照的最早记录。',
+            : (_mcpAgentOnly && _visibleRecords.isEmpty
+                  ? '这份快照中没有 AI Agent (MCP) 裁决。'
+                  : '已到这份快照的最早记录。'),
       ),
     );
   }
@@ -280,7 +363,9 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
       actions: <Widget>[
         IconButton(
           tooltip: '读取最新决策',
-          onPressed: _loading ? null : () => _load(),
+          onPressed: _loading
+              ? null
+              : () => _spotCheckMode ? _loadSpotCheck() : _load(),
           icon: const Icon(Icons.refresh),
         ),
       ],
@@ -292,7 +377,10 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
         if (index == 0) return _header(context);
         if (index > _visibleRecords.length) return _footer();
         final record = _visibleRecords[index - 1];
-        final agentBadge = record.mcpAgentName;
+        final agentBadge = record.isMcpAgentDecision
+            ? record.mcpAgentName
+            : null;
+        final choice = record.mcpChoice;
         return Card(
           margin: const EdgeInsets.symmetric(
             horizontal: ScribeSpacing.x3,
@@ -317,7 +405,7 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
                     ),
                     child: Text(
                       'AI Agent: $agentBadge'
-                      '${record.mcpChoice == null ? '' : ' (${record.mcpChoice})'}',
+                      '${choice == null ? '' : ' ($choice)'}',
                       style: const TextStyle(
                         fontSize: ScribeType.micro,
                         color: ScribePalette.info,

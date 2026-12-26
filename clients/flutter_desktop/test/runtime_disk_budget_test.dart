@@ -328,10 +328,6 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const ValueKey('disk-budget-line')), findsOneWidget);
-    expect(find.text('MinerU：未安装（基本处理必需）'), findsOneWidget);
-    expect(find.text('PaddleOCR-VL：未安装（可选，不影响基本处理）'), findsOneWidget);
-    expect(find.textContaining('完整安装预估：网络下载 5.6 GB'), findsOneWidget);
-    expect(find.textContaining('当前无法判断可升级版本或增量大小'), findsOneWidget);
     expect(find.textContaining('还差约'), findsWidgets);
     expect(
       find.byKey(const ValueKey('disk-insufficient-advice')),
@@ -341,6 +337,19 @@ void main() {
       find.byKey(const ValueKey('initialize-runtime-button')),
     );
     expect(initButton.onPressed, isNull);
+
+    // Low-frequency environment diagnostics live inside the collapsible
+    // developer options tile when the backend is connected.
+    final devHeader = find.text('展开环境诊断、命令行与后端源码配置');
+    await tester.ensureVisible(devHeader);
+    await tester.pumpAndSettle();
+    await tester.tap(devHeader);
+    await tester.pumpAndSettle();
+
+    expect(find.text('MinerU：未安装（基本处理必需）'), findsOneWidget);
+    expect(find.text('PaddleOCR-VL：未安装（可选，不影响基本处理）'), findsOneWidget);
+    expect(find.textContaining('完整安装预估：网络下载 5.6 GB'), findsOneWidget);
+    expect(find.textContaining('当前无法判断可升级版本或增量大小'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -365,6 +374,12 @@ void main() {
     await tester.pumpAndSettle();
     final rail = find.byType(NavigationRail);
     await tester.tap(find.descendant(of: rail, matching: find.text('设置')));
+    await tester.pumpAndSettle();
+
+    final devHeader = find.text('展开环境诊断、命令行与后端源码配置');
+    await tester.ensureVisible(devHeader);
+    await tester.pumpAndSettle();
+    await tester.tap(devHeader);
     await tester.pumpAndSettle();
 
     final cleanTile = find.text('清理临时文件（保留模型与缓存）');
