@@ -154,7 +154,7 @@ def _record_agent_decision(
     if expected_page.page_index != page_index:
         raise ValueError("verification does not match decision page")
 
-    clean_agent = agent_name.strip().replace(" ", "_") or "mcp-agent"
+    clean_agent = "_".join(agent_name.split()) or "mcp-agent"
     refs = list(_evidence_refs(context.record, context.reading))
     refs.append(f"mcp_agent:{clean_agent}")
     refs.append(f"mcp_choice:{choice}")
@@ -262,25 +262,40 @@ def _render_crop_png_base64(
 
     with Image.open(image_path) as img:
         rgb = img.convert("RGB")
-        px = _pixel_box(box, rgb.width, rgb.height, padding_fraction)
-        cropped = rgb.crop((px.x, px.y, px.x + px.width, px.y + px.height))
-        if scale > 1:
-            target_w = min(_MAX_CROP_EDGE_PX, cropped.width * scale)
-            target_h = min(_MAX_CROP_EDGE_PX, cropped.height * scale)
-            cropped = cropped.resize((target_w, target_h), Image.Resampling.LANCZOS)
-        buf = io.BytesIO()
-        cropped.save(buf, format="PNG")
-        encoded = base64.b64encode(buf.getvalue()).decode("ascii")
-        meta = {
-            "page_index": page_index,
-            "pair_index": pair_index,
-            "width": cropped.width,
-            "height": cropped.height,
-            "primary_text": detail.primary_text,
-            "secondary_text": detail.secondary_text,
-            "reasons": [r.value for r in detail.reasons],
-        }
-        return encoded, meta
+        try:
+            px = _pixel_box(box, rgb.width, rgb.height, padding_fraction)
+            if px.width <= 0 or px.height <= 0:
+                raise ValueError(
+                    f"degenerate crop geometry for page {page_index} pair {pair_index}"
+                )
+            cropped = rgb.crop((px.x, px.y, px.x + px.width, px.y + px.height))
+            try:
+                if scale > 1 and max(cropped.width, cropped.height) > 0:
+                    max_edge = max(cropped.width, cropped.height)
+                    effective_scale = min(float(scale), _MAX_CROP_EDGE_PX / max_edge)
+                    if effective_scale > 1.0:
+                        target_w = max(1, round(cropped.width * effective_scale))
+                        target_h = max(1, round(cropped.height * effective_scale))
+                        resized = cropped.resize((target_w, target_h), Image.Resampling.LANCZOS)
+                        cropped.close()
+                        cropped = resized
+                buf = io.BytesIO()
+                cropped.save(buf, format="PNG")
+                encoded = base64.b64encode(buf.getvalue()).decode("ascii")
+                meta = {
+                    "page_index": page_index,
+                    "pair_index": pair_index,
+                    "width": cropped.width,
+                    "height": cropped.height,
+                    "primary_text": detail.primary_text,
+                    "secondary_text": detail.secondary_text,
+                    "reasons": [r.value for r in detail.reasons],
+                }
+                return encoded, meta
+            finally:
+                cropped.close()
+        finally:
+            rgb.close()
 
 
 class ScribeForgeProofreadMCPServer:
@@ -780,12 +795,24 @@ class ScribeForgeProofreadMCPServer:
     def _tool_submit_batch_decisions(self, args: dict[str, Any]) -> dict[str, Any]:
         store, pid = self._open_store()
         default_agent = str(args.get("agent_name", "opencode"))
-        decisions = list(args.get("decisions", []))
+        raw_decisions = args.get("decisions", [])
+        if not isinstance(raw_decisions, list):
+            raise TypeError("decisions must be a list of decision objects")
+        decisions = list(raw_decisions)
         if len(decisions) > 50:
             raise ValueError("at most 50 decisions may be submitted per batch")
         accepted: list[dict[str, Any]] = []
         rejected: list[dict[str, Any]] = []
         for entry in decisions:
+            if not isinstance(entry, dict):
+                rejected.append(
+                    {
+                        "page_index": None,
+                        "pair_index": None,
+                        "error": "each decision entry must be a JSON object",
+                    }
+                )
+                continue
             try:
                 res = _record_agent_decision(
                     store,
@@ -804,7 +831,7 @@ class ScribeForgeProofreadMCPServer:
                     allow_large_rewrite=bool(entry.get("allow_large_rewrite", False)),
                 )
                 accepted.append(res)
-            except (AgentDecisionGuardError, ValueError, KeyError) as exc:
+            except (AgentDecisionGuardError, ValueError, KeyError, TypeError) as exc:
                 rejected.append(
                     {
                         "page_index": entry.get("page_index"),
@@ -822,9 +849,25 @@ class ScribeForgeProofreadMCPServer:
     def handle_request(self, request: dict[str, Any]) -> dict[str, Any] | None:
         """Process one JSON-RPC 2.0 request and return a response dict (or None for notifications)."""
 
+        if not isinstance(request, dict):
+            return {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32600, "message": "Invalid Request: expected JSON object"},
+            }
         req_id = request.get("id")
         method = request.get("method", "")
-        params = request.get("params") or {}
+        raw_params = request.get("params")
+        if raw_params is None:
+            params: dict[str, Any] = {}
+        elif isinstance(raw_params, dict):
+            params = raw_params
+        else:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32602, "message": "Invalid params: expected JSON object"},
+            }
 
         if method == "notifications/initialized":
             return None
@@ -848,11 +891,30 @@ class ScribeForgeProofreadMCPServer:
             }
         if method == "tools/call":
             tool_name = str(params.get("name", ""))
-            tool_args = params.get("arguments") or {}
+            raw_args = params.get("arguments")
+            if raw_args is None:
+                tool_args: dict[str, Any] = {}
+            elif isinstance(raw_args, dict):
+                tool_args = raw_args
+            else:
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {
+                        "code": -32602,
+                        "message": "Invalid params: arguments must be a JSON object",
+                    },
+                }
             try:
                 result = self.call_tool(tool_name, tool_args)
                 return {"jsonrpc": "2.0", "id": req_id, "result": result}
-            except (AgentDecisionGuardError, ValueError, FileNotFoundError, KeyError) as exc:
+            except (
+                AgentDecisionGuardError,
+                ValueError,
+                FileNotFoundError,
+                KeyError,
+                TypeError,
+            ) as exc:
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,

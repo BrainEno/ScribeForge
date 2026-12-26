@@ -406,3 +406,158 @@ def test_cli_print_opencode_config(tmp_path: Path) -> None:
     assert parsed == expected
     assert parsed["mcp"][SERVER_NAME]["type"] == "local"
     assert parsed["mcp"][SERVER_NAME]["command"][1] == "mcp-server"
+
+
+def test_stdio_subprocess_real_handshake_and_clean_stdout(tmp_path: Path) -> None:
+    import os
+    import subprocess
+    import sys
+
+    store_dir, _store, _project_id = _build_demo_store(tmp_path)
+    requests = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "scribeforge_project_summary", "arguments": {}},
+        },
+    ]
+    payload = "\n".join(json.dumps(req) for req in requests) + "\n"
+    env = os.environ.copy()
+    src_dir = str(Path(__file__).resolve().parents[1] / "src")
+    env["PYTHONPATH"] = src_dir + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    proc = subprocess.run(
+        [sys.executable, "-m", "scribeforge", "mcp-server", "--store", str(store_dir)],
+        input=payload,
+        text=True,
+        capture_output=True,
+        timeout=30,
+        env=env,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    lines = [line for line in proc.stdout.splitlines() if line.strip()]
+    assert len(lines) == 3
+    parsed = [json.loads(line) for line in lines]
+    assert parsed[0]["id"] == 1
+    assert parsed[0]["result"]["protocolVersion"] == MCP_PROTOCOL_VERSION
+    assert parsed[1]["id"] == 2
+    assert len(parsed[1]["result"]["tools"]) == 7
+    assert parsed[2]["id"] == 3
+    summary = json.loads(parsed[2]["result"]["content"][0]["text"])
+    assert summary["unresolved_review_items"] == 3
+
+
+def test_malformed_jsonrpc_and_bad_argument_types_do_not_crash_server(tmp_path: Path) -> None:
+    store_dir, _store, _project_id = _build_demo_store(tmp_path)
+    server = ScribeForgeProofreadMCPServer(store_dir)
+    stream_in = io.StringIO(
+        "\n".join(
+            [
+                "[]",
+                '"not-an-object"',
+                json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": []}),
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {"name": "scribeforge_submit_review_decision", "arguments": []},
+                    }
+                ),
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "scribeforge_submit_batch_decisions",
+                            "arguments": {"decisions": ["bad-entry", {"page_index": None}]},
+                        },
+                    }
+                ),
+                json.dumps({"jsonrpc": "2.0", "id": 4, "method": "ping"}),
+            ]
+        )
+        + "\n"
+    )
+    stream_out = io.StringIO()
+    assert server.serve_stdio(stdin=stream_in, stdout=stream_out) == 0
+    responses = [json.loads(line) for line in stream_out.getvalue().splitlines() if line.strip()]
+    assert responses[0]["error"]["code"] == -32600
+    assert responses[1]["error"]["code"] == -32600
+    assert responses[2]["error"]["code"] == -32602
+    assert responses[3]["error"]["code"] == -32602
+    batch_payload = json.loads(responses[4]["result"]["content"][0]["text"])
+    assert batch_payload["accepted_count"] == 0
+    assert batch_payload["rejected_count"] == 2
+    assert responses[5] == {"jsonrpc": "2.0", "id": 4, "result": {}}
+
+
+def test_multiline_agent_name_normalized_to_single_line_provenance(tmp_path: Path) -> None:
+    store_dir, store, project_id = _build_demo_store(tmp_path)
+    server = ScribeForgeProofreadMCPServer(store_dir)
+    res = server.call_tool(
+        "scribeforge_submit_review_decision",
+        {
+            "page_index": 0,
+            "pair_index": 1,
+            "choice": "secondary",
+            "agent_name": "opencode\nv2\tlocal",
+        },
+    )
+    assert res["isError"] is False
+    decision = store.latest_decision(project_id, 0, 1)
+    assert decision is not None
+    assert "mcp_agent:opencode_v2_local" in decision.evidence_refs
+
+
+def test_crop_scaling_preserves_aspect_ratio_when_clamped_to_max_edge(tmp_path: Path) -> None:
+    store_dir = tmp_path / "wide.scribeforge"
+    pages_dir = store_dir / "pages"
+    pages_dir.mkdir(parents=True)
+    store = SQLiteStore(store_dir / "project.sqlite3")
+    store.initialize()
+    project_id = store.create_project("Wide", "wide.pdf", "cafebabe")
+    img_rel = "pages/0.png"
+    Image.new("RGB", (2000, 400), color=(250, 250, 250)).save(store_dir / img_rel)
+    store.add_page(project_id, 0, img_rel, 2000, 400)
+    box = BoundingBox(0.1, 0.4, 0.7, 0.15)
+    p_line = OCRLine("宽行原始文本", box, (OCRToken("宽行原始文本", 0.9, box),))
+    s_line = OCRLine("宽行对照文本", box, (OCRToken("宽行对照文本", 0.9, box),))
+    p_id = store.record_ocr(project_id, PageOCRResult(0, "mineru", "1.0", (p_line,)))
+    s_id = store.record_ocr(project_id, PageOCRResult(0, "paddleocr", "1.0", (s_line,)))
+    al = PageAlignment(
+        0,
+        "mineru",
+        "paddleocr",
+        (
+            LineAlignment(
+                0,
+                0,
+                0.7,
+                0.0,
+                (AlignmentConflict(ConflictKind.SUBSTITUTION, "原始", "对照", 2, 4, 2, 4),),
+            ),
+        ),
+    )
+    ver_id = store.record_verification(
+        p_id,
+        s_id,
+        al,
+        (PairRisk(0, 0.5, (RiskReason.TEXT_DISAGREEMENT,)),),
+        (ReviewCandidate(0, 0, 0.5, (RiskReason.TEXT_DISAGREEMENT,), box),),
+    )
+    adjudicate_verification(store, project_id, ver_id)
+    server = ScribeForgeProofreadMCPServer(store_dir)
+    crop = server.call_tool(
+        "scribeforge_get_review_crop_image",
+        {"page_index": 0, "pair_index": 0, "scale": 3},
+    )
+    meta = json.loads(crop["content"][1]["text"])
+    assert meta["width"] == 1600
+    # Unscaled crop is ~1460 x 72 (ratio ~20.3); proportional clamp to 1600 must keep height ~79, not 216.
+    assert meta["height"] < 120
