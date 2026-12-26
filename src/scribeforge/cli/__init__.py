@@ -390,6 +390,17 @@ def _dispatch(
         return _benchmark_compare(args, out)
     if args.command == "benchmark-trend":
         return _benchmark_trend(args, out)
+    if args.command == "mcp-server":
+        from scribeforge.mcp_server import ScribeForgeProofreadMCPServer, opencode_mcp_config
+
+        if getattr(args, "print_opencode_config", False):
+            print(
+                json.dumps(opencode_mcp_config(args.store.resolve()), ensure_ascii=False, indent=2),
+                file=out,
+            )
+            return 0
+        server = ScribeForgeProofreadMCPServer(args.store, project_id=args.project_id)
+        return server.serve_stdio(stdout=out)
     if args.command in (
         "scan-audit",
         "layout-analyze",
