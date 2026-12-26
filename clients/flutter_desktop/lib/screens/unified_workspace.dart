@@ -200,6 +200,10 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
   bool _runtimeCleaning = false;
   bool _discoveringModels = false;
   ModelDiscoveryReport? _discoveryReport;
+  final ExpansibleController _developerOptionsController =
+      ExpansibleController();
+  bool _developerOptionsExpanded = false;
+  bool _developerOptionsUserOverride = false;
 
   // 复核队列（来自 `scribeforge review --json` 的稳定契约）
   final List<ReviewQueueItem> _reviewQueue = [];
@@ -270,6 +274,7 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
     _exportTitleController.dispose();
     _exportAuthorController.dispose();
     _reviewDecisionFocusNode.dispose();
+    _developerOptionsController.dispose();
     _workspacePreferences.dispose();
     for (final controller in _reviewControllers.values) {
       controller.dispose();

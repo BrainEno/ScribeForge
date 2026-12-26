@@ -134,6 +134,21 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  /// Expands the collapsed developer-options tile in Settings before
+  /// interacting with low-frequency backend provisioning controls.
+  Future<void> expandDeveloperOptions(WidgetTester tester) async {
+    final tile = find.byKey(const ValueKey('settings-developer-advanced-tile'));
+    await tester.ensureVisible(tile);
+    await tester.pumpAndSettle();
+    if (find
+        .byKey(const ValueKey('provision-backend-button'))
+        .evaluate()
+        .isEmpty) {
+      await tester.tap(find.text('展开环境诊断、命令行与后端源码配置'));
+      await tester.pumpAndSettle();
+    }
+  }
+
   Future<void> importBook(WidgetTester tester) async {
     await openTab(tester, '书籍');
     await tester.tap(find.text('导入书籍'));
@@ -1008,6 +1023,7 @@ void main() {
         ),
       );
       await openTab(tester, '设置');
+      await expandDeveloperOptions(tester);
       await tapVisible(
         tester,
         find.byKey(const ValueKey('provision-backend-button')),
@@ -1051,6 +1067,7 @@ void main() {
       ),
     );
     await openTab(tester, '设置');
+    await expandDeveloperOptions(tester);
     await tapVisible(
       tester,
       find.byKey(const ValueKey('provision-backend-button')),

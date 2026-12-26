@@ -55,10 +55,19 @@ extension _WorkspaceProcessing on _UnifiedWorkspaceState {
       });
     } finally {
       if (mounted) {
+        final shouldAutoExpand =
+            !_backendConnected || _runtimeStatusError != null;
         _updateWorkspace(() {
           _runtimeLoading = false;
           _runtimeChecked = true;
+          if (shouldAutoExpand) {
+            _developerOptionsExpanded = true;
+            _developerOptionsUserOverride = false;
+          } else if (!_developerOptionsUserOverride) {
+            _developerOptionsExpanded = false;
+          }
         });
+        _syncDeveloperOptionsTileController();
       }
     }
   }
