@@ -647,6 +647,23 @@ def _register_review_parsers(
     )
     confirm_figure.add_argument("--json", action="store_true", help="Structured receipt.")
 
+    mcp_server = subparsers.add_parser(
+        "mcp-server",
+        help="Run the MCP (Model Context Protocol) stdio proofreading server for local AI agents.",
+    )
+    mcp_server.add_argument("--store", type=Path, required=True, help="Project store directory.")
+    mcp_server.add_argument(
+        "--project-id",
+        type=int,
+        default=None,
+        help="Project ID (defaults to the first project in the store).",
+    )
+    mcp_server.add_argument(
+        "--print-opencode-config",
+        action="store_true",
+        help="Print a ready-to-paste OpenCode opencode.json MCP snippet and exit.",
+    )
+
 
 def _register_export_parsers(
     subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
