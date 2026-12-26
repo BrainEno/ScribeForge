@@ -16,6 +16,7 @@ from xml.sax.saxutils import escape, quoteattr
 
 from scribeforge.adapters.epub import DEFAULT_THEME, resolve_epub_theme
 from scribeforge.adapters.epub_footnotes import (
+    InlineNoterefTarget,
     build_document_footnote_plan,
     inject_markdown_noterefs,
     inject_noteref_links,
@@ -227,10 +228,10 @@ def _html5_figure(image: VerifiedImage | VerifiedInlineFigure, css_class: str) -
 def _html5_block(
     block: FlowParagraph,
     *,
-    noteref_targets: Sequence[tuple[str, str, str, str]] = (),
+    noteref_targets: Sequence[InlineNoterefTarget] = (),
 ) -> str:
     if block.role is LineRole.TABLE:
-        return render_table_html(block.text)
+        return render_table_html(block.text, xhtml=False)
     if block.role is LineRole.VERSE:
         lines_html = "<br>".join(render_inline_markup(line) for line in block.text.split("\n"))
         if noteref_targets:
@@ -426,7 +427,7 @@ def _markdown_figure(image: VerifiedImage | VerifiedInlineFigure) -> str:
 def _markdown_block(
     block: FlowParagraph,
     *,
-    noteref_targets: Sequence[tuple[str, str, str, str]] = (),
+    noteref_targets: Sequence[InlineNoterefTarget] = (),
 ) -> str:
     if block.role is LineRole.TABLE:
         return render_table_markdown(block.text)

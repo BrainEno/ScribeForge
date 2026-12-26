@@ -18,6 +18,7 @@ from xml.sax.saxutils import escape, quoteattr
 from scribeforge.adapters import epub_builder
 from scribeforge.adapters.epub_builder import STYLESHEET_HREF, EpubDocument, EpubImage
 from scribeforge.adapters.epub_footnotes import (
+    InlineNoterefTarget,
     build_document_footnote_plan,
     inject_noteref_links,
     render_epub_footnotes_section,
@@ -343,12 +344,12 @@ def _inline_figure_xhtml(figure: VerifiedInlineFigure) -> str:
 def _block_xhtml(
     block: FlowParagraph,
     *,
-    noteref_targets: Sequence[tuple[str, str, str, str]] = (),
+    noteref_targets: Sequence[InlineNoterefTarget] = (),
 ) -> str:
     """Render one paragraph according to its semantic role and inline markup."""
 
     if block.role is LineRole.TABLE:
-        return render_table_html(block.text)
+        return render_table_html(block.text, xhtml=True)
     if block.role is LineRole.VERSE:
         lines_html = "<br/>".join(render_inline_markup(line) for line in block.text.split("\n"))
         if noteref_targets:

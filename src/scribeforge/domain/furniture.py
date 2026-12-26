@@ -133,6 +133,11 @@ def _declared_title(result: PageOCRResult, index: int) -> bool:
     return block is not None and block.block_type is BlockType.TITLE
 
 
+def _declared_footnote(result: PageOCRResult, index: int) -> bool:
+    block = result.block_of_line(index)
+    return block is not None and block.block_type is BlockType.FOOTNOTE
+
+
 def _extract_folio_from_margin_line(text: str) -> str | None:
     """Try to read a folio embedded in a margin line.
 
@@ -346,6 +351,7 @@ def _is_small_bottom_explanatory_note(result: PageOCRResult, index: int) -> bool
         not stripped
         or len(stripped) > SMALL_TOP_NOTE_MAX_CHARS
         or _looks_like_footnote_line(stripped)
+        or (len(stripped) >= 20 and stripped[-1] in "。！？.!?")
     ):
         return False
 
@@ -454,6 +460,8 @@ def margin_line_keys(
 
     keys: dict[str, list[int]] = {}
     for index in range(len(result.lines)):
+        if _declared_title(result, index) or _declared_footnote(result, index):
+            continue
         if not _in_margin(result, index, band=band):
             continue
         raw = result.lines[index].text.strip()
@@ -570,6 +578,23 @@ def detect_page_furniture(
         match_cache[cache_key] = matched
         return matched
 
+    # Track which pages carry at least one small-font outer-margin line so the
+    # 2-page alternating odd/even small-header rule only fires when the book
+    # establishes an actual multi-page margin header pattern (>= 3 pages total).
+    small_outer_margin_pages: set[int] = set()
+    for page_index, result in pages.items():
+        if _only_line_on_page(result):
+            continue
+        for line_index in range(len(result.lines)):
+            if (
+                not _declared_footnote(result, line_index)
+                and not _looks_like_footnote_line(result.lines[line_index].text)
+                and _in_margin(result, line_index, band=MARGIN_BAND)
+                and _is_small_margin_font(result, line_index)
+            ):
+                small_outer_margin_pages.add(page_index)
+                break
+
     for page_index, result in pages.items():
         if _only_line_on_page(result):
             # A single line is content by definition: there is nothing else on the
@@ -582,7 +607,11 @@ def detect_page_furniture(
             if _declared_furniture(result, index):
                 found[index] = REASON_DECLARED_BLOCK
                 continue
-            if _declared_title(result, index) or _looks_like_large_heading(result, index):
+            if (
+                _declared_title(result, index)
+                or _declared_footnote(result, index)
+                or _looks_like_large_heading(result, index)
+            ):
                 continue
             if not _is_edge_margin_line(result, index):
                 continue
@@ -602,12 +631,43 @@ def detect_page_furniture(
                 # running-head rule below. Without an increasing sequence it is
                 # not evidence of a printed folio.
 
-            is_footnote_line = _looks_like_footnote_line(line.text)
+            stripped_text = line.text.strip()
+            is_footnote_line = _looks_like_footnote_line(stripped_text)
+            in_outer_margin = _in_margin(result, index, band=MARGIN_BAND)
             small_margin = not is_footnote_line and _is_small_margin_font(result, index)
-            effective_min_pages = (
-                2
-                if (small_margin and len(pages) >= 4 and repetition_min_pages > 2)
-                else repetition_min_pages
+
+            # Guard against repeated body text sitting inside the extended margin
+            # band (0.08, 0.13] at normal body height with tight body line spacing.
+            if not in_outer_margin and not small_margin and not result.direction.is_vertical:
+                median_h = _median_body_height(result, exclude_index=index)
+                if median_h is not None and median_h > 0.0 and not line.bbox_missing:
+                    line_bottom = line.box.y + line.box.height
+                    tight_neighbor = any(
+                        other_idx != index
+                        and not other.bbox_missing
+                        and (
+                            (
+                                other.box.y >= line_bottom - 1e-6
+                                and other.box.y - line_bottom < median_h * 0.8
+                            )
+                            or (
+                                other.box.y + other.box.height <= line.box.y + 1e-6
+                                and line.box.y - (other.box.y + other.box.height) < median_h * 0.8
+                            )
+                        )
+                        for other_idx, other in enumerate(result.lines)
+                    )
+                    if tight_neighbor:
+                        continue
+
+            allow_alternating_small = (
+                small_margin
+                and in_outer_margin
+                and len(pages) >= 4
+                and len(small_outer_margin_pages) >= 3
+                and repetition_min_pages > 2
+                and len(stripped_text) <= SMALL_TOP_NOTE_MAX_CHARS
+                and not (len(stripped_text) >= 20 and stripped_text[-1] in "。！？.!?")
             )
 
             # Head + folio on one line, e.g. "V. 23": the bare folio part is
@@ -617,24 +677,42 @@ def detect_page_furniture(
             if folio is not None and stripped_head:
                 head = fold_for_comparison(stripped_head)
                 head_pages = _cached_matching_pages(head, parity)
-                if head and len(head_pages) >= effective_min_pages:
+                head_parity_pages = counts.get(head, {}).get(parity, set())
+                if head and (
+                    len(head_pages) >= repetition_min_pages
+                    or (allow_alternating_small and len(head_parity_pages) >= 2)
+                ):
                     found[index] = REASON_PAGE_NUMBER
                     continue
 
-            key = fold_for_comparison(line.text.strip())
+            key = fold_for_comparison(stripped_text)
             pages_for_key = _cached_matching_pages(key, parity)
-            if key and len(pages_for_key) >= effective_min_pages:
+            key_parity_pages = counts.get(key, {}).get(parity, set())
+            if key and (
+                len(pages_for_key) >= repetition_min_pages
+                or (allow_alternating_small and len(key_parity_pages) >= 2)
+            ):
                 found[index] = REASON_REPEATED_IN_MARGIN
                 continue
 
             if (
                 folded_book_title
                 and page_index > 0
+                and len(result.lines) >= 4
                 and not is_footnote_line
+                and (page_index > 2 or small_margin)
                 and _matches_book_title(line.text, folded_book_title)
             ):
-                found[index] = REASON_BOOK_TITLE_HEADER
-                continue
+                median_h = _median_body_height(result, exclude_index=index)
+                taller_than_body = (
+                    median_h is not None
+                    and median_h > 0.0
+                    and not line.bbox_missing
+                    and line.box.height >= median_h * 1.05
+                )
+                if not taller_than_body:
+                    found[index] = REASON_BOOK_TITLE_HEADER
+                    continue
 
             if has_book_small_top_band and index in small_top_candidates.get(page_index, set()):
                 found[index] = REASON_SMALL_TOP_NOTE

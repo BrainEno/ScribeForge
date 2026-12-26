@@ -20,10 +20,10 @@ from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from scribeforge.adapters.epub_footnotes import build_document_footnote_plan, parse_table_rows
+from scribeforge.adapters.epub_footnotes import build_document_footnote_plan
 from scribeforge.adapters.export_common import epub_image_name, strip_inline_emphasis
 from scribeforge.domain.content import VerifiedBook, VerifiedImage, VerifiedInlineFigure
-from scribeforge.domain.flow import AUTO_LAYOUT, BookFlow, FlowParagraph, build_flow
+from scribeforge.domain.flow import AUTO_LAYOUT, BookFlow, build_flow
 from scribeforge.domain.paragraphs import LineRole
 
 _CONTAINER_NS = {"c": "urn:oasis:names:tc:opendocument:xmlns:container"}
@@ -168,6 +168,7 @@ def check_epub(data: bytes, book: VerifiedBook, *, layout: str = AUTO_LAYOUT) ->
             document_name = _resolve(package_name, manifest[expected.item_id])
             rendered = _xhtml_blocks(_parse(archive, document_name))
             _require_xhtml_structure(archive, document_name)
+            _verify_footnote_links(rendered, expected.file_name)
             footnote_plan = build_document_footnote_plan(expected)
             expected_ordered = [
                 paragraph
@@ -175,10 +176,24 @@ def check_epub(data: bytes, book: VerifiedBook, *, layout: str = AUTO_LAYOUT) ->
                 if idx not in footnote_plan.moved_paragraph_indices
             ] + [note.paragraph for note in footnote_plan.linked_footnotes]
             _require(
-                rendered.paragraphs
-                == [_expected_block_text(paragraph) for paragraph in expected_ordered],
+                len(rendered.paragraphs) == len(expected_ordered),
                 f"document {expected.file_name} text differs from the verified book",
             )
+            for block_idx, (actual_text, expected_paragraph) in enumerate(
+                zip(rendered.paragraphs, expected_ordered, strict=True)
+            ):
+                raw_expected = strip_inline_emphasis(expected_paragraph.text)
+                if block_idx in rendered.table_rows_by_block:
+                    _verify_table_cells_against_raw(
+                        rendered.table_rows_by_block[block_idx],
+                        raw_expected,
+                        expected.file_name,
+                    )
+                else:
+                    _require(
+                        actual_text == raw_expected,
+                        f"document {expected.file_name} text differs from the verified book",
+                    )
             _require(
                 rendered.pages == [page_index for page_index, _ in expected.page_labels],
                 f"document {expected.file_name} does not carry a marker per scanned page",
@@ -460,37 +475,124 @@ def _squash(text: str) -> str:
 class _Rendered:
     """What one rendered document contains.
 
-    Text blocks, page markers and image references: the three things the writer
-    decides about a document, and therefore the three things the check has to be
-    able to read back.
+    Text blocks, page markers, image references, rendered table cell grids, and
+    footnote link targets extracted directly from the XHTML.
     """
 
     paragraphs: list[str]
     pages: list[int]
     images: list[str]
+    table_rows_by_block: dict[int, list[list[str]]]
+    noterefs: list[tuple[str, str]]
+    footnote_backlinks: dict[str, list[str]]
 
 
-def _expected_block_text(paragraph: FlowParagraph) -> str:
-    """Plain text expected from an XHTML block rendered for ``paragraph``."""
+def _verify_table_cells_against_raw(
+    rendered_rows: list[list[str]],
+    raw_text: str,
+    file_name: str,
+) -> None:
+    """Independently verify rendered ``<table>`` cells against raw accepted text.
 
-    if paragraph.role is LineRole.TABLE:
-        rows = parse_table_rows(paragraph.text)
-        return "\n".join(" ".join(strip_inline_emphasis(cell) for cell in row) for row in rows)
-    return strip_inline_emphasis(paragraph.text)
+    Does not share any code with the table parser: walks each accepted row
+    left-to-right and proves every rendered cell appears verbatim in exact
+    order, with only structural delimiter characters (``|``, ``\\t``, spaces)
+    consumed between cells and zero non-delimiter text dropped or added.
+    """
+
+    raw_lines = [line for line in raw_text.split("\n") if line.strip()]
+    _require(
+        len(rendered_rows) == len(raw_lines),
+        f"document {file_name} table row count ({len(rendered_rows)}) differs from accepted rows ({len(raw_lines)})",
+    )
+    for cells, raw_line in zip(rendered_rows, raw_lines, strict=True):
+        pos = 0
+        raw_len = len(raw_line)
+        for cell in cells:
+            if not cell:
+                continue
+            while pos < raw_len and raw_line[pos] in (" ", "\t", "|"):
+                pos += 1
+            cell_idx = 0
+            while cell_idx < len(cell):
+                if pos >= raw_len:
+                    raise ExportIntegrityError(
+                        f"document {file_name} table cell {cell!r} missing from accepted row {raw_line!r}"
+                    )
+                if (
+                    cell[cell_idx] == "|"
+                    and raw_line[pos] == "\\"
+                    and pos + 1 < raw_len
+                    and raw_line[pos + 1] == "|"
+                ):
+                    pos += 2
+                    cell_idx += 1
+                elif raw_line[pos] == cell[cell_idx]:
+                    pos += 1
+                    cell_idx += 1
+                else:
+                    raise ExportIntegrityError(
+                        f"document {file_name} table cell {cell!r} does not match accepted row {raw_line!r}"
+                    )
+        while pos < raw_len and raw_line[pos] in (" ", "\t", "|"):
+            pos += 1
+        _require(
+            pos == raw_len,
+            f"document {file_name} table row dropped trailing accepted text from {raw_line!r}",
+        )
 
 
-def _table_plain_text(table: ET.Element, xhtml_uri: str) -> str:
-    """Extract cell plain text from an XHTML ``<table>`` in row order."""
+def _verify_footnote_links(rendered: _Rendered, file_name: str) -> None:
+    """Verify every noteref and backlink in an XHTML document resolves cleanly."""
 
-    row_texts: list[str] = []
+    ref_ids_seen: set[str] = set()
+    referenced_notes: set[str] = set()
+    for ref_id, href in rendered.noterefs:
+        _require(bool(ref_id), f"document {file_name} has a noteref without an id")
+        _require(
+            ref_id not in ref_ids_seen,
+            f"document {file_name} has duplicate noteref id {ref_id!r}",
+        )
+        ref_ids_seen.add(ref_id)
+        _require(
+            href.startswith("#") and len(href) > 1,
+            f"document {file_name} noteref {ref_id!r} has invalid href {href!r}",
+        )
+        target_note_id = href[1:]
+        _require(
+            target_note_id in rendered.footnote_backlinks,
+            f"document {file_name} noteref {ref_id!r} points to missing footnote {target_note_id!r}",
+        )
+        referenced_notes.add(target_note_id)
+
+    for note_id, backlinks in rendered.footnote_backlinks.items():
+        _require(
+            note_id in referenced_notes,
+            f"document {file_name} moved footnote {note_id!r} has no body noteref",
+        )
+        _require(
+            bool(backlinks),
+            f"document {file_name} moved footnote {note_id!r} has no backlink",
+        )
+        for href in backlinks:
+            _require(
+                href.startswith("#") and href[1:] in ref_ids_seen,
+                f"document {file_name} footnote {note_id!r} backlink {href!r} points to missing noteref",
+            )
+
+
+def _table_rows(table: ET.Element, xhtml_uri: str) -> list[list[str]]:
+    """Extract cell plain text grid from an XHTML ``<table>`` in row order."""
+
+    rows: list[list[str]] = []
     for row in table.findall(".//x:tr", _XHTML_NS):
         cells = [
             _element_plain_text(cell, xhtml_uri)
             for cell in row
             if cell.tag in (f"{{{xhtml_uri}}}th", f"{{{xhtml_uri}}}td")
         ]
-        row_texts.append(" ".join(cells))
-    return "\n".join(row_texts)
+        rows.append(cells)
+    return rows
 
 
 def _element_plain_text(element: ET.Element, xhtml_uri: str) -> str:
@@ -529,24 +631,50 @@ def _xhtml_blocks(document: ET.Element) -> _Rendered:
 
     section = document.find(".//x:section", _XHTML_NS)
     if section is None:
-        return _Rendered([], [], [])
+        return _Rendered([], [], [], {}, [], {})
     xhtml = _XHTML_NS["x"]
+    epub_type_attr = f"{{{_EPUB_NS['epub']}}}type"
     text_block_tags = {f"{{{xhtml}}}h1", f"{{{xhtml}}}h2", f"{{{xhtml}}}p"}
     wrapper_tags = {f"{{{xhtml}}}aside", f"{{{xhtml}}}blockquote", f"{{{xhtml}}}div"}
     text: list[str] = []
     pages: list[int] = []
     images: list[str] = []
+    table_rows_by_block: dict[int, list[list[str]]] = {}
+    noterefs: list[tuple[str, str]] = []
+    footnote_backlinks: dict[str, list[str]] = {}
+
+    def _collect_noterefs(node: ET.Element) -> None:
+        for link in node.findall(".//x:a", _XHTML_NS):
+            if link.get("role") == "doc-noteref" or link.get(epub_type_attr) == "noteref":
+                noterefs.append((link.get("id") or "", link.get("href") or ""))
+
     for child in section:
         if child.tag in text_block_tags:
+            _collect_noterefs(child)
             text.append(_element_plain_text(child, xhtml))
         elif child.tag in wrapper_tags:
+            _collect_noterefs(child)
             text.extend(
                 _element_plain_text(element, xhtml) for element in child.findall("x:p", _XHTML_NS)
             )
         elif child.tag == f"{{{xhtml}}}table":
-            text.append(_table_plain_text(child, xhtml))
+            rows = _table_rows(child, xhtml)
+            table_rows_by_block[len(text)] = rows
+            text.append("\n".join(" ".join(row) for row in rows))
         elif child.tag == f"{{{xhtml}}}section" and child.get("class") == "footnotes":
             for aside in child.findall("x:aside", _XHTML_NS):
+                aside_id = aside.get("id") or ""
+                _require(bool(aside_id), "moved footnote <aside> is missing an id")
+                _require(
+                    aside_id not in footnote_backlinks,
+                    f"duplicate footnote <aside> id {aside_id!r}",
+                )
+                backlinks = [
+                    link.get("href") or ""
+                    for link in aside.findall(".//x:a", _XHTML_NS)
+                    if link.get("role") == "doc-backlink"
+                ]
+                footnote_backlinks[aside_id] = backlinks
                 text.extend(
                     _element_plain_text(element, xhtml)
                     for element in aside.findall("x:p", _XHTML_NS)
@@ -560,7 +688,7 @@ def _xhtml_blocks(document: ET.Element) -> _Rendered:
             images.extend(_figure_sources(child))
         else:
             raise ExportIntegrityError(f"unexpected page element: {child.tag}")
-    return _Rendered(text, pages, images)
+    return _Rendered(text, pages, images, table_rows_by_block, noterefs, footnote_backlinks)
 
 
 def _figure_sources(figure: ET.Element) -> list[str]:

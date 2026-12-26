@@ -1,14 +1,17 @@
 """EPUB 3 popup footnote linking and semantic table rendering helpers.
 
-Shared by the EPUB 3 and HTML5 / Markdown exporters so that:
-1. Footnote blocks whose leading marker matches an inline reference in the same
-   chapter become standard EPUB 3 popup notes (``epub:type="noteref"`` inline
-   superscript link -> ``<aside epub:type="footnote">`` inside a chapter-end
-   ``<section epub:type="footnotes">`` with a ``role="doc-backlink"`` return
-   arrow). Unmatched footnotes remain safely in place so zero text is ever lost.
-2. ``LineRole.TABLE`` blocks are parsed into semantic ``<table>`` elements
-   (``<thead>`` + ``<tbody>``) for EPUB 3 / HTML5 and GFM pipe tables for
-   Markdown while preserving every verified character.
+Shared by the EPUB 3, HTML5, and Markdown exporters so that:
+1. Footnote blocks whose leading marker matches one or more inline references in
+   the same chapter become standard EPUB 3 popup notes (``epub:type="noteref"``
+   inline superscript links -> ``<aside epub:type="footnote">`` inside a
+   chapter-end ``<section epub:type="footnotes">`` with ``role="doc-backlink"``
+   return arrows). Duplicate footnote numbers within a chapter are disambiguated
+   strictly by page locality; any ambiguous or unreferenced footnote stays
+   safely in place so zero text is ever guessed or lost.
+2. ``LineRole.TABLE`` blocks are parsed conservatively into semantic ``<table>``
+   elements (``<thead>`` + ``<tbody>``) for EPUB 3 / HTML5 and GFM pipe tables
+   for Markdown. When column structure cannot be parsed reliably without
+   guessing, the original text is preserved intact in a readable fallback block.
 """
 
 from __future__ import annotations
@@ -67,8 +70,8 @@ _INLINE_MARKER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 _HTML_TAG_SPLIT_RE = re.compile(r"(<[^>]+>)")
-_TABLE_PIPE_RE = re.compile(r"\s*\|\s*")
-_TABLE_GAP_RE = re.compile(r"\t+|\s{2,}")
+_UNESCAPED_PIPE_RE = re.compile(r"(?<!\\)\|")
+_MULTI_SPACE_RE = re.compile(r" {2,}")
 
 
 def _normalize_marker_key(style: str, raw_group: str) -> str:
@@ -94,101 +97,202 @@ def extract_footnote_marker_key(text: str) -> str | None:
     return None
 
 
+def _scan_inline_markers(text: str) -> list[tuple[int, int, str]]:
+    """Return non-overlapping ``(start, end, marker_key)`` matches in reading order."""
+
+    raw_matches: list[tuple[int, int, str]] = []
+    for style, pattern in _INLINE_MARKER_PATTERNS:
+        for match in pattern.finditer(text):
+            key = _normalize_marker_key(style, match.group(1))
+            raw_matches.append((match.start(), match.end(), key))
+    if not raw_matches:
+        return []
+    raw_matches.sort(key=lambda item: (item[0], -(item[1] - item[0])))
+    selected: list[tuple[int, int, str]] = []
+    cursor = 0
+    for start, end, key in raw_matches:
+        if start < cursor:
+            continue
+        selected.append((start, end, key))
+        cursor = end
+    return selected
+
+
+@dataclass(frozen=True, slots=True)
+class InlineNoterefTarget:
+    """One exact inline footnote reference occurrence inside a body paragraph."""
+
+    paragraph_index: int
+    marker_key: str
+    occurrence_index: int  # 0-based index among occurrences of marker_key in this paragraph
+    note_id: str
+    ref_id: str
+    preview: str
+
+
 @dataclass(frozen=True, slots=True)
 class LinkedDocumentFootnote:
-    """One footnote paragraph linked to an inline reference in the same chapter."""
+    """One footnote paragraph linked to one or more inline references in the same chapter."""
 
     paragraph_index: int
     note_id: str
-    ref_id: str
+    ref_ids: tuple[str, ...]
     marker_key: str
     paragraph: FlowParagraph
+
+    @property
+    def ref_id(self) -> str:
+        """Primary (first) inline reference ID for backward-compatible callers."""
+
+        return self.ref_ids[0]
 
 
 @dataclass(frozen=True, slots=True)
 class DocumentFootnotePlan:
-    """Chapter-level plan mapping inline references to popup footnotes."""
+    """Chapter-level plan mapping exact inline reference occurrences to popup footnotes."""
 
-    # paragraph_index -> list of (marker_key, note_id, ref_id, plain_preview)
-    inline_targets_by_paragraph: dict[int, list[tuple[str, str, str, str]]]
+    inline_targets_by_paragraph: dict[int, tuple[InlineNoterefTarget, ...]]
     linked_footnotes: tuple[LinkedDocumentFootnote, ...]
     moved_paragraph_indices: frozenset[int]
 
 
-def build_document_footnote_plan(document: FlowDocument) -> DocumentFootnotePlan:
-    """Match ``LineRole.FOOTNOTE`` blocks to inline reference markers in ``document``.
+def _paragraph_covers_page(paragraph: FlowParagraph, page_index: int) -> bool:
+    return paragraph.start_page <= page_index <= paragraph.end_page
 
-    Matches on the same physical page first, then falls back to the rest of the
-    chapter. Only footnotes that match an inline reference are moved to the
-    chapter's end-of-section popup footnotes block; unlinked footnotes stay in
-    place so no verified text is ever silently reordered without a link.
+
+def build_document_footnote_plan(document: FlowDocument) -> DocumentFootnotePlan:
+    """Match ``LineRole.FOOTNOTE`` blocks to inline reference occurrences in ``document``.
+
+    Disambiguation rules (strictly fail-closed, never guessing):
+    * Every inline occurrence of a marker in a non-footnote paragraph is tracked
+      independently with its exact ``(paragraph_index, marker_key, occurrence_index)``.
+    * When a ``marker_key`` has exactly ONE footnote definition in the chapter,
+      all inline occurrences of that ``marker_key`` in the chapter bind to that
+      definition, each receiving its own unique ``ref_id``.
+    * When a ``marker_key`` has MULTIPLE footnote definitions in the chapter:
+      - If two definitions share the same ``start_page``, they cannot be
+        reliably distinguished; all definitions sharing that page stay in place
+        unlinked.
+      - Otherwise, each definition on page ``p`` binds ONLY to inline
+        occurrences whose body paragraph covers page ``p`` (and does not cover
+        another definition's page for the same key). Any body occurrence on a
+        page without a unique definition is left unlinked rather than guessed.
+    * A footnote definition with zero bound inline occurrences is NEVER moved.
     """
 
-    footnote_candidates: list[tuple[int, str, FlowParagraph]] = []
+    # Collect footnote definitions grouped by normalized marker_key.
+    defs_by_key: dict[str, list[tuple[int, FlowParagraph]]] = {}
     for idx, paragraph in enumerate(document.paragraphs):
         if paragraph.role is LineRole.FOOTNOTE:
             key = extract_footnote_marker_key(paragraph.text)
             if key is not None:
-                footnote_candidates.append((idx, key, paragraph))
+                defs_by_key.setdefault(key, []).append((idx, paragraph))
 
-    if not footnote_candidates:
+    if not defs_by_key:
         return DocumentFootnotePlan({}, (), frozenset())
 
-    # Discover all inline marker occurrences in non-footnote paragraphs.
-    # Each entry: (paragraph_index, start_page, marker_key)
-    body_markers: list[tuple[int, int, str]] = []
+    # Discover every inline marker occurrence in non-footnote/heading/table paragraphs.
+    # key -> list of (paragraph_index, occurrence_index_for_key_in_para, paragraph)
+    body_occurrences_by_key: dict[str, list[tuple[int, int, FlowParagraph]]] = {}
     for idx, paragraph in enumerate(document.paragraphs):
         if paragraph.role in (LineRole.FOOTNOTE, LineRole.HEADING, LineRole.TABLE):
             continue
         plain = strip_inline_emphasis(paragraph.text)
-        seen_in_para: set[str] = set()
-        for style, pattern in _INLINE_MARKER_PATTERNS:
-            for match in pattern.finditer(plain):
-                key = _normalize_marker_key(style, match.group(1))
-                if key not in seen_in_para:
-                    seen_in_para.add(key)
-                    body_markers.append((idx, paragraph.start_page, key))
+        per_key_count: dict[str, int] = {}
+        for _start, _end, key in _scan_inline_markers(plain):
+            occ_idx = per_key_count.get(key, 0)
+            per_key_count[key] = occ_idx + 1
+            body_occurrences_by_key.setdefault(key, []).append((idx, occ_idx, paragraph))
 
-    used_body_keys: set[tuple[int, str]] = set()
-    inline_targets: dict[int, list[tuple[str, str, str, str]]] = {}
+    # Map footnote paragraph_index -> list of matched (body_para_idx, occ_idx)
+    matched_by_def: dict[int, list[tuple[int, int]]] = {}
+    def_key_by_index: dict[int, str] = {}
+    def_para_by_index: dict[int, FlowParagraph] = {}
+
+    for key, defs in defs_by_key.items():
+        occurrences = body_occurrences_by_key.get(key, ())
+        if not occurrences:
+            continue
+
+        if len(defs) == 1:
+            fn_idx, fn_para = defs[0]
+            def_key_by_index[fn_idx] = key
+            def_para_by_index[fn_idx] = fn_para
+            matched_by_def[fn_idx] = [(b_idx, occ_idx) for b_idx, occ_idx, _ in occurrences]
+            continue
+
+        # Multiple definitions share the same marker_key in this chapter.
+        # Only definitions on a unique physical page can be disambiguated safely.
+        page_counts: dict[int, int] = {}
+        for _fn_idx, fn_para in defs:
+            page_counts[fn_para.start_page] = page_counts.get(fn_para.start_page, 0) + 1
+
+        unique_page_defs: dict[int, tuple[int, FlowParagraph]] = {
+            fn_para.start_page: (fn_idx, fn_para)
+            for fn_idx, fn_para in defs
+            if page_counts[fn_para.start_page] == 1
+        }
+        all_def_pages = {fn_para.start_page for _fn_idx, fn_para in defs}
+
+        for b_idx, occ_idx, b_para in occurrences:
+            covering_pages = [p for p in all_def_pages if _paragraph_covers_page(b_para, p)]
+            if len(covering_pages) != 1:
+                # Zero matching pages or paragraph spans multiple conflicting def pages -> do not guess.
+                continue
+            target_page = covering_pages[0]
+            if target_page not in unique_page_defs:
+                # Multiple definitions share target_page -> ambiguous, do not guess.
+                continue
+            fn_idx, fn_para = unique_page_defs[target_page]
+            def_key_by_index[fn_idx] = key
+            def_para_by_index[fn_idx] = fn_para
+            matched_by_def.setdefault(fn_idx, []).append((b_idx, occ_idx))
+
+    if not matched_by_def:
+        return DocumentFootnotePlan({}, (), frozenset())
+
+    # Emit linked footnotes in original document paragraph order so chapter-end
+    # notes follow reading order and IDs are deterministic.
+    inline_targets_mut: dict[int, list[InlineNoterefTarget]] = {}
     linked: list[LinkedDocumentFootnote] = []
     moved_indices: set[int] = set()
 
-    for fn_seq, (fn_idx, key, fn_para) in enumerate(footnote_candidates, start=1):
-        # Prefer same-page match, then chapter-wide match.
-        chosen_body_idx: int | None = None
-        for b_idx, b_page, b_key in body_markers:
-            if (
-                b_key == key
-                and b_page == fn_para.start_page
-                and (b_idx, b_key) not in used_body_keys
-            ):
-                chosen_body_idx = b_idx
-                break
-        if chosen_body_idx is None:
-            for b_idx, _b_page, b_key in body_markers:
-                if b_key == key and (b_idx, b_key) not in used_body_keys:
-                    chosen_body_idx = b_idx
-                    break
-        if chosen_body_idx is None:
+    for fn_seq, fn_idx in enumerate(sorted(matched_by_def), start=1):
+        refs = matched_by_def[fn_idx]
+        if not refs:
             continue
-
-        used_body_keys.add((chosen_body_idx, key))
+        fn_para = def_para_by_index[fn_idx]
+        key = def_key_by_index[fn_idx]
         note_id = f"fn-{document.item_id}-{fn_seq}"
-        ref_id = f"fnref-{document.item_id}-{fn_seq}"
         preview = strip_inline_emphasis(fn_para.text).strip()
-        inline_targets.setdefault(chosen_body_idx, []).append((key, note_id, ref_id, preview))
+
+        ref_ids: list[str] = []
+        for ref_seq, (b_idx, occ_idx) in enumerate(refs, start=1):
+            ref_id = f"fnref-{document.item_id}-{fn_seq}-{ref_seq}"
+            ref_ids.append(ref_id)
+            inline_targets_mut.setdefault(b_idx, []).append(
+                InlineNoterefTarget(
+                    paragraph_index=b_idx,
+                    marker_key=key,
+                    occurrence_index=occ_idx,
+                    note_id=note_id,
+                    ref_id=ref_id,
+                    preview=preview,
+                )
+            )
+
         linked.append(
             LinkedDocumentFootnote(
                 paragraph_index=fn_idx,
                 note_id=note_id,
-                ref_id=ref_id,
+                ref_ids=tuple(ref_ids),
                 marker_key=key,
                 paragraph=fn_para,
             )
         )
         moved_indices.add(fn_idx)
 
+    inline_targets = {b_idx: tuple(items) for b_idx, items in inline_targets_mut.items()}
     return DocumentFootnotePlan(
         inline_targets_by_paragraph=inline_targets,
         linked_footnotes=tuple(linked),
@@ -198,59 +302,57 @@ def build_document_footnote_plan(document: FlowDocument) -> DocumentFootnotePlan
 
 def inject_noteref_links(
     rendered_html: str,
-    targets: Sequence[tuple[str, str, str, str]],
+    targets: Sequence[InlineNoterefTarget],
     *,
     epub_mode: bool,
 ) -> str:
-    """Wrap matched footnote markers in ``rendered_html`` with ``<a>`` noteref links.
+    """Wrap exact targeted footnote marker occurrences with ``<a>`` noteref links.
 
-    Operates strictly on text nodes outside XML/HTML tags and preserves the exact
-    characters of the matched marker so zero verified text is added or lost.
+    Operates strictly on text nodes outside XML/HTML tags, tracks occurrence
+    indexes per ``marker_key`` so duplicate markers never overwrite each other,
+    and preserves every verified character verbatim.
     """
 
     if not targets:
         return rendered_html
 
-    remaining: dict[str, tuple[str, str, str]] = {
-        key: (note_id, ref_id, preview) for key, note_id, ref_id, preview in targets
+    target_by_occ: dict[tuple[str, int], InlineNoterefTarget] = {
+        (target.marker_key, target.occurrence_index): target for target in targets
     }
+    seen_counts: dict[str, int] = {}
     tokens = _HTML_TAG_SPLIT_RE.split(rendered_html)
     out: list[str] = []
 
     for token in tokens:
-        if not token or token.startswith("<") or not remaining:
+        if not token or token.startswith("<"):
             out.append(token)
             continue
 
-        # Find all non-overlapping matches in this text node whose key is pending.
-        candidates: list[tuple[int, int, str]] = []
-        for style, pattern in _INLINE_MARKER_PATTERNS:
-            for match in pattern.finditer(token):
-                key = _normalize_marker_key(style, match.group(1))
-                if key in remaining:
-                    candidates.append((match.start(), match.end(), key))
-        if not candidates:
+        matches = _scan_inline_markers(token)
+        if not matches:
             out.append(token)
             continue
 
-        candidates.sort(key=lambda item: (item[0], -(item[1] - item[0])))
         cursor = 0
         piece: list[str] = []
-        for start, end, key in candidates:
-            if start < cursor or key not in remaining:
+        for start, end, key in matches:
+            occ_idx = seen_counts.get(key, 0)
+            seen_counts[key] = occ_idx + 1
+            target = target_by_occ.get((key, occ_idx))
+            if target is None:
                 continue
-            note_id, ref_id, preview = remaining.pop(key)
             raw_marker = token[start:end]
             piece.append(token[cursor:start])
             if epub_mode:
                 piece.append(
                     f'<a epub:type="noteref" role="doc-noteref" class="noteref" '
-                    f'id="{ref_id}" href="#{note_id}"><sup>{raw_marker}</sup></a>'
+                    f'id="{target.ref_id}" href="#{target.note_id}">'
+                    f"<sup>{raw_marker}</sup></a>"
                 )
             else:
                 piece.append(
-                    f'<a role="doc-noteref" class="noteref" id="{ref_id}" '
-                    f'href="#{note_id}" title={quoteattr(preview)}>'
+                    f'<a role="doc-noteref" class="noteref" id="{target.ref_id}" '
+                    f'href="#{target.note_id}" title={quoteattr(target.preview)}>'
                     f"<sup>{raw_marker}</sup></a>"
                 )
             cursor = end
@@ -262,35 +364,47 @@ def inject_noteref_links(
 
 def inject_markdown_noterefs(
     text: str,
-    targets: Sequence[tuple[str, str, str, str]],
+    targets: Sequence[InlineNoterefTarget],
 ) -> str:
-    """Replace matched footnote markers in Markdown text with ``[^note_id]`` refs."""
+    """Replace exact targeted footnote marker occurrences with ``[^note_id]`` refs."""
 
     if not targets:
         return text
 
-    remaining: dict[str, str] = {key: note_id for key, note_id, _ref_id, _preview in targets}
-    candidates: list[tuple[int, int, str]] = []
-    for style, pattern in _INLINE_MARKER_PATTERNS:
-        for match in pattern.finditer(text):
-            key = _normalize_marker_key(style, match.group(1))
-            if key in remaining:
-                candidates.append((match.start(), match.end(), key))
-    if not candidates:
+    target_by_occ: dict[tuple[str, int], InlineNoterefTarget] = {
+        (target.marker_key, target.occurrence_index): target for target in targets
+    }
+    matches = _scan_inline_markers(text)
+    if not matches:
         return text
 
-    candidates.sort(key=lambda item: (item[0], -(item[1] - item[0])))
+    seen_counts: dict[str, int] = {}
     cursor = 0
     piece: list[str] = []
-    for start, end, key in candidates:
-        if start < cursor or key not in remaining:
+    for start, end, key in matches:
+        occ_idx = seen_counts.get(key, 0)
+        seen_counts[key] = occ_idx + 1
+        target = target_by_occ.get((key, occ_idx))
+        if target is None:
             continue
-        note_id = remaining.pop(key)
         piece.append(text[cursor:start])
-        piece.append(f"[^{note_id}]")
+        piece.append(f"[^{target.note_id}]")
         cursor = end
     piece.append(text[cursor:])
     return "".join(piece)
+
+
+def _render_backlinks(ref_ids: Sequence[str]) -> str:
+    if len(ref_ids) == 1:
+        return (
+            f'<a href="#{ref_ids[0]}" role="doc-backlink" class="footnote-backlink" '
+            f'aria-label="返回正文">↩</a>'
+        )
+    return "".join(
+        f'<a href="#{ref_id}" role="doc-backlink" class="footnote-backlink" '
+        f'aria-label="返回正文第{idx}处">↩{idx}</a>'
+        for idx, ref_id in enumerate(ref_ids, start=1)
+    )
 
 
 def render_epub_footnotes_section(footnotes: Sequence[LinkedDocumentFootnote]) -> str:
@@ -301,11 +415,10 @@ def render_epub_footnotes_section(footnotes: Sequence[LinkedDocumentFootnote]) -
     items: list[str] = []
     for note in footnotes:
         inline = render_inline_markup(note.paragraph.text)
+        backlinks = _render_backlinks(note.ref_ids)
         items.append(
             f'<aside epub:type="footnote" role="doc-footnote" class="footnote" '
-            f'id="{note.note_id}"><p>{inline}'
-            f'<a href="#{note.ref_id}" role="doc-backlink" class="footnote-backlink" '
-            f'aria-label="返回正文">↩</a></p></aside>'
+            f'id="{note.note_id}"><p>{inline}{backlinks}</p></aside>'
         )
     return (
         '<section epub:type="footnotes" role="doc-endnotes" class="footnotes">'
@@ -321,46 +434,132 @@ def render_html5_footnotes_section(footnotes: Sequence[LinkedDocumentFootnote]) 
     items: list[str] = []
     for note in footnotes:
         inline = render_inline_markup(note.paragraph.text)
+        backlinks = _render_backlinks(note.ref_ids)
         items.append(
             f'<aside role="doc-footnote" class="footnote" id="{note.note_id}">'
-            f"<p>{inline}"
-            f'<a href="#{note.ref_id}" role="doc-backlink" class="footnote-backlink" '
-            f'aria-label="返回正文">↩</a></p></aside>'
+            f"<p>{inline}{backlinks}</p></aside>"
         )
     return f'<section role="doc-endnotes" class="footnotes">{"".join(items)}</section>'
 
 
-def parse_table_rows(text: str) -> list[list[str]]:
-    """Split a ``LineRole.TABLE`` block into rows and cells without dropping text."""
+# ---------------------------------------------------------------------------
+# Structured Table Parsing & Safe-Fallback Rendering
+# ---------------------------------------------------------------------------
 
-    raw_lines = [line.strip() for line in text.split("\n") if line.strip()]
+
+@dataclass(frozen=True, slots=True)
+class TableParseResult:
+    """Result of parsing a ``LineRole.TABLE`` block without guessing column structure."""
+
+    rows: tuple[tuple[str, ...], ...]
+    delimiter_mode: str  # "pipe" | "tab" | "spaces" | "unparsed"
+    is_structured: bool
+    has_header: bool
+
+
+def _split_pipe_row(line: str) -> list[str]:
+    """Split one pipe-delimited row while preserving escaped ``\\|`` and empty edge cells."""
+
+    stripped = line.strip().removeprefix("|")
+    if stripped.endswith("|") and not stripped.endswith(r"\|"):
+        stripped = stripped[:-1]
+    parts = _UNESCAPED_PIPE_RE.split(stripped)
+    return [part.strip().replace(r"\|", "|") for part in parts]
+
+
+def _has_unescaped_pipe(line: str) -> bool:
+    return bool(_UNESCAPED_PIPE_RE.search(line))
+
+
+def parse_table(text: str) -> TableParseResult:
+    """Conservatively parse a ``LineRole.TABLE`` block into rows and cells.
+
+    Requires a consistent delimiter across every non-empty row so OCR lines with
+    missing delimiters or prose-like single-column lines are never guessed into
+    arbitrary columns. Unparseable blocks return ``is_structured=False`` so
+    exporters preserve the raw text verbatim.
+    """
+
+    raw_lines = [line for line in text.split("\n") if line.strip()]
     if not raw_lines:
-        return []
+        return TableParseResult(
+            rows=(), delimiter_mode="unparsed", is_structured=False, has_header=False
+        )
 
-    rows: list[list[str]] = []
-    for line in raw_lines:
-        if "|" in line:
-            trimmed = line.strip("|").strip()
-            cells = [cell.strip() for cell in _TABLE_PIPE_RE.split(trimmed)]
-        elif "\t" in line or "  " in line:
-            cells = [cell.strip() for cell in _TABLE_GAP_RE.split(line)]
-        else:
-            cells = [line]
-        rows.append(cells)
+    # 1. Pipe-delimited table: every row must carry at least one unescaped pipe.
+    if all(_has_unescaped_pipe(line) for line in raw_lines):
+        parsed = [_split_pipe_row(line) for line in raw_lines]
+        if any(len(row) >= 2 for row in parsed):
+            max_cols = max(len(row) for row in parsed)
+            normalized = tuple(tuple(row + [""] * (max_cols - len(row))) for row in parsed)
+            return TableParseResult(
+                rows=normalized,
+                delimiter_mode="pipe",
+                is_structured=True,
+                has_header=len(normalized) >= 2,
+            )
 
-    max_cols = max((len(row) for row in rows), default=1)
-    return [row + [""] * (max_cols - len(row)) for row in rows]
+    # 2. Tab-delimited table: every row must carry at least one tab (preserving empty cells).
+    if all("\t" in line for line in raw_lines):
+        parsed = [[cell.strip() for cell in line.split("\t")] for line in raw_lines]
+        if any(len(row) >= 2 for row in parsed):
+            max_cols = max(len(row) for row in parsed)
+            normalized = tuple(tuple(row + [""] * (max_cols - len(row))) for row in parsed)
+            return TableParseResult(
+                rows=normalized,
+                delimiter_mode="tab",
+                is_structured=True,
+                has_header=len(normalized) >= 2,
+            )
+
+    # 3. Multi-space-delimited table: every row must split into >= 2 columns on 2+ spaces.
+    if all(_MULTI_SPACE_RE.search(line.strip()) for line in raw_lines):
+        parsed = [
+            [cell.strip() for cell in _MULTI_SPACE_RE.split(line.strip())] for line in raw_lines
+        ]
+        if all(len(row) >= 2 for row in parsed):
+            max_cols = max(len(row) for row in parsed)
+            normalized = tuple(tuple(row + [""] * (max_cols - len(row))) for row in parsed)
+            return TableParseResult(
+                rows=normalized,
+                delimiter_mode="spaces",
+                is_structured=True,
+                has_header=len(normalized) >= 2,
+            )
+
+    # Otherwise: missing delimiters or inconsistent structure -> do not guess.
+    return TableParseResult(
+        rows=(),
+        delimiter_mode="unparsed",
+        is_structured=False,
+        has_header=False,
+    )
 
 
-def render_table_html(text: str) -> str:
-    """Render a ``LineRole.TABLE`` block as semantic XHTML / HTML5 ``<table>``."""
+def parse_table_rows(text: str) -> list[list[str]]:
+    """Return parsed rows when structured, or single-cell raw rows when unparseable."""
 
-    rows = parse_table_rows(text)
-    if not rows:
-        return ""
+    result = parse_table(text)
+    if result.is_structured:
+        return [list(row) for row in result.rows]
+    return [[line.strip()] for line in text.split("\n") if line.strip()]
 
+
+def render_table_html(text: str, *, xhtml: bool = True) -> str:
+    """Render a ``LineRole.TABLE`` block as semantic ``<table>`` or safe raw fallback."""
+
+    result = parse_table(text)
+    if not result.is_structured:
+        raw_lines = [line for line in text.split("\n") if line.strip()]
+        if not raw_lines:
+            return ""
+        br = "<br/>" if xhtml else "<br>"
+        joined = br.join(render_inline_markup(line) for line in raw_lines)
+        return f'<div class="sf-table-fallback"><p>{joined}</p></div>'
+
+    rows = result.rows
     parts = ['<table class="sf-table">']
-    if len(rows) >= 2:
+    if result.has_header:
         header_cells = "".join(f"<th>{render_inline_markup(cell)}</th>" for cell in rows[0])
         parts.append(f"<thead><tr>{header_cells}</tr></thead>")
         body_rows = rows[1:]
@@ -376,11 +575,13 @@ def render_table_html(text: str) -> str:
 
 
 def render_table_markdown(text: str) -> str:
-    """Render a ``LineRole.TABLE`` block as a GitHub-flavored Markdown table."""
+    """Render a ``LineRole.TABLE`` block as a GFM table or preserved raw text fallback."""
 
-    rows = parse_table_rows(text)
-    if not rows:
-        return ""
+    result = parse_table(text)
+    if not result.is_structured:
+        return text
+
+    rows = result.rows
 
     def _fmt_row(cells: Sequence[str]) -> str:
         escaped = [cell.replace("|", r"\|") for cell in cells]
