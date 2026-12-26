@@ -140,6 +140,21 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
     return '处理需要 MinerU 和 PaddleOCR 两个核心引擎；可在设置中查看缺失项并配置。';
   }
 
+  Future<void> _openMcpAgentSetup() async {
+    await showDialog<void>(
+      context: context,
+      builder: (_) => McpAgentSetupDialog(
+        executable: _cliExecutable,
+        storePath: _projectStorePath,
+        projectId: _projectStatus?.projectId,
+        projectTitle: _projectStatus?.title,
+        pendingReviewCount: _reviewQueue.isNotEmpty
+            ? _reviewQueue.length
+            : _projectStatus?.reviewQueued,
+      ),
+    );
+  }
+
   Future<void> _openRuntimeHealthCheck() async {
     if (_busy ||
         _runtimeLoading ||
@@ -796,6 +811,20 @@ extension _UnifiedWorkspaceSettings on _UnifiedWorkspaceState {
                 trailing: TextButton(
                   onPressed: _busy ? null : _openVlmSettings,
                   child: const Text('配置 VLM 复核'),
+                ),
+              ),
+              const Divider(),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('AI Agent 视觉校对接入 (MCP)'),
+                subtitle: const Text(
+                  '生成 OpenCode / Claude Code / Cursor 接入配置与通用校对提示词，把人工校对外包给本地 Agent。',
+                ),
+                trailing: FilledButton.tonalIcon(
+                  key: const ValueKey('settings-open-mcp-setup'),
+                  onPressed: _openMcpAgentSetup,
+                  icon: const Icon(Icons.smart_toy_outlined, size: 18),
+                  label: const Text('配置 MCP 接入'),
                 ),
               ),
               const Divider(),

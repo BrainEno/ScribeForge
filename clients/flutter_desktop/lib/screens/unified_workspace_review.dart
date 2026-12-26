@@ -267,6 +267,7 @@ extension _WorkspaceReview on _UnifiedWorkspaceState {
     onSupersededDrafts: _supersededDrafts.isNotEmpty
         ? _showSupersededDrafts
         : null,
+    onOpenMcpSetup: _openMcpAgentSetup,
     onSelect: (index) => _updateWorkspace(() => _selectedReviewIndex = index),
     onIncludePageFurniture: (include) {
       _updateWorkspace(() => _includePageFurnitureInReview = include);

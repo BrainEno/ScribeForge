@@ -77,6 +77,7 @@ import 'setup/first_run_onboarding_wizard.dart';
 import 'review/superseded_drafts_dialog.dart';
 import 'review/textless_confirmation_screen.dart';
 import 'runtime_health_dialog.dart';
+import 'mcp_agent_setup_dialog.dart';
 import 'runtime_location_dialog.dart';
 import 'runtime_setup_dialog.dart';
 import 'vlm_settings_dialog.dart';

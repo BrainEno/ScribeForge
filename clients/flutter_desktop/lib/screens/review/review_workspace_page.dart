@@ -28,6 +28,7 @@ class ReviewWorkspacePage extends StatefulWidget {
     required this.onIncludePageFurniture,
     this.onHistory,
     this.onSupersededDrafts,
+    this.onOpenMcpSetup,
   });
 
   final String? storePath;
@@ -45,6 +46,7 @@ class ReviewWorkspacePage extends StatefulWidget {
   final ValueChanged<bool> onIncludePageFurniture;
   final ValueChanged<ReviewQueueItem?>? onHistory;
   final VoidCallback? onSupersededDrafts;
+  final VoidCallback? onOpenMcpSetup;
 
   @override
   State<ReviewWorkspacePage> createState() => _ReviewWorkspacePageState();
@@ -237,6 +239,13 @@ class _ReviewWorkspacePageState extends State<ReviewWorkspacePage> {
               onPressed: widget.busy ? null : widget.onSupersededDrafts,
               icon: const Icon(Icons.edit_note),
               label: const Text('旧版本草稿'),
+            ),
+          if (widget.onOpenMcpSetup != null)
+            FilledButton.tonalIcon(
+              key: const ValueKey('review-open-mcp-setup'),
+              onPressed: widget.busy ? null : widget.onOpenMcpSetup,
+              icon: const Icon(Icons.smart_toy_outlined, size: 18),
+              label: const Text('交给 AI Agent (MCP) 校对'),
             ),
           if (!_query.isDefault)
             TextButton(onPressed: _clearFilters, child: const Text('清除筛选')),
