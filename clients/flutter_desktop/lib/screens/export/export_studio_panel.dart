@@ -39,6 +39,7 @@ class _ExportStudioPanelState extends State<ExportStudioPanel> {
   late TextEditingController _dirController;
   late TextEditingController _stemController;
   String _normalization = 'conservative';
+  bool _literatureReflow = true;
   bool _includeFurniture = false;
   bool _running = false;
   final Map<ExportFormatId, ExportTaskRecord> _records =
@@ -68,6 +69,7 @@ class _ExportStudioPanelState extends State<ExportStudioPanel> {
       selectedFormats: _selected,
       includePageFurniture: _includeFurniture,
       normalization: _normalization,
+      literatureReflow: _literatureReflow,
     );
 
     setState(() {
@@ -227,6 +229,21 @@ class _ExportStudioPanelState extends State<ExportStudioPanel> {
                         if (sel.isEmpty) return;
                         setState(() => _normalization = sel.first);
                       },
+              ),
+              FilterChip(
+                key: const ValueKey('export-studio-literature-reflow-chip'),
+                avatar: const Icon(Icons.auto_fix_high_outlined, size: 16),
+                label: const Text('文学纯文字重排'),
+                tooltip: 'EPUB / MOBI / DOCX 跨页接续段落、过滤页眉页脚并保留可点击目录与脚注',
+                selected: _literatureReflow,
+                onSelected: _running
+                    ? null
+                    : (val) => setState(() {
+                        _literatureReflow = val;
+                        if (val) {
+                          _includeFurniture = false;
+                        }
+                      }),
               ),
               FilterChip(
                 label: const Text('保留页眉/页脚/页码'),

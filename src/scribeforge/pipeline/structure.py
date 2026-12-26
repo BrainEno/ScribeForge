@@ -8,6 +8,7 @@ label, because a wrong folio silently corrupts every cross-reference built on it
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +16,7 @@ from pathlib import Path
 from scribeforge.adapters.page_ink import InkMeasurement, measure_page_ink
 from scribeforge.adapters.pdf_pages import PdfTocItem, extract_pdf_toc
 from scribeforge.domain.ocr import BlockType, OCRLine, PageOCRResult
+from scribeforge.domain.paragraphs import is_scene_break
 from scribeforge.domain.structure import (
     BLANK_INK_RATIO,
     BookStructure,
@@ -391,13 +393,17 @@ def build_book_structure(
         pdf_outline = extract_pdf_toc(source_pdf)
         if pdf_outline:
             pdf_chapters = _chapters_from_pdf_outline(pdf_outline, set(results.keys()), resolved)
-    # Priority: embedded PDF outline > printed contents page > per-page headings.
+    # Priority: embedded PDF outline > printed contents page > per-page headings
+    # > conservative book-wide visual heading clustering for chapterless scans.
     if pdf_chapters:
         chapters = pdf_chapters
     elif len(mapping.chapters) >= 2:
         chapters = _merge_front_matter_headings(mapping.chapters, heading_chapters, roles)
-    else:
+    elif len(heading_chapters) >= 2:
         chapters = heading_chapters
+    else:
+        visual_chapters = infer_visual_chapters(results, roles, resolved)
+        chapters = visual_chapters if len(visual_chapters) >= 2 else heading_chapters
     return BookStructure(
         structures,
         chapters,
@@ -420,6 +426,214 @@ def _read_toc(
         for item in evidence
     )
     return tuple(entries), map_toc_chapters(tuple(entries), pages)
+
+
+_VISUAL_HEADING_OPEN_QUOTES = ("“", "「", "『", '"', "—", "——", "（", "(")
+_VISUAL_HEADING_BAD_ENDINGS = (
+    "。",
+    "，",
+    "；",
+    "：",
+    "、",
+    ",",
+    ";",
+    ":",
+    "……",
+    "—",
+    "”",
+    "」",
+    "』",
+)
+_VISUAL_HEADING_MIN_HEIGHT_RATIO = 1.25
+_VISUAL_HEADING_CENTER_TOLERANCE = 0.08
+_VISUAL_HEADING_MAX_WIDTH = 0.65
+
+
+def _looks_like_visual_heading_text(text: str) -> bool:
+    """Conservative text gate for visual heading candidates without regex patterns."""
+
+    stripped = text.strip()
+    if len(stripped) < 2 or len(stripped) > 36:
+        return False
+    if is_scene_break(stripped):
+        return False
+    if parse_page_label(stripped).is_numbered:
+        return False
+    if stripped.startswith(_VISUAL_HEADING_OPEN_QUOTES):
+        return False
+    if stripped.endswith(_VISUAL_HEADING_BAD_ENDINGS):
+        return False
+    if stripped.endswith(".") and len(stripped) > 12:
+        return False
+    return any(ch.isalpha() for ch in stripped)
+
+
+def infer_visual_chapters(
+    results: Mapping[int, PageOCRResult],
+    roles: Mapping[int, PageRole],
+    resolved_labels: Mapping[int, PageLabel],
+) -> tuple[Chapter, ...]:
+    """Infer a chapter tree from book-wide typography on chapterless scanned books.
+
+    Used only when embedded PDF bookmarks, printed TOC pages, and explicit
+    chapter/title headings all fail to produce a chapter tree. Requires at least
+    two independent visual cues per heading (enlarged line height, horizontal
+    centering, or vertical isolation) plus book-wide consistency checks so body
+    prose, dialogue, running headers, and centered poem stanzas are never
+    misclassified as chapters.
+    """
+
+    excluded_roles = {
+        PageRole.COVER,
+        PageRole.COPYRIGHT,
+        PageRole.TABLE_OF_CONTENTS,
+        PageRole.BLANK,
+        PageRole.PLATE,
+    }
+    textual_pages = [
+        page_index
+        for page_index in sorted(results)
+        if roles.get(page_index, PageRole.UNKNOWN) not in excluded_roles
+        and any(ln.text.strip() for ln in results[page_index].lines)
+    ]
+    if len(textual_pages) < 2:
+        return ()
+
+    page_heights = [h for pi in textual_pages if (h := _body_height(results[pi])) > 0]
+    if not page_heights:
+        return ()
+    page_heights.sort()
+    book_body_height = page_heights[len(page_heights) // 2]
+
+    body_centers: list[float] = []
+    for page_index in textual_pages:
+        result = results[page_index]
+        for idx, line in enumerate(result.lines):
+            if line.box.height <= 0 or line.box.width < 0.45:
+                continue
+            if line.box.y <= _MARGIN_BAND or line.box.y + line.box.height >= 1.0 - _MARGIN_BAND:
+                continue
+            block = result.block_of_line(idx)
+            if block is not None and (
+                block.block_type.is_page_furniture or block.block_type is BlockType.FOOTNOTE
+            ):
+                continue
+            body_centers.append(line.box.x + line.box.width / 2.0)
+    body_centers.sort()
+    book_center_x = body_centers[len(body_centers) // 2] if body_centers else 0.5
+
+    # (page_index, height_ratio, title, pos_on_page)
+    raw_candidates: list[tuple[int, float, str, int]] = []
+    for page_index in textual_pages:
+        result = results[page_index]
+        body_lines: list[tuple[int, OCRLine]] = []
+        for idx, line in enumerate(result.lines):
+            if not line.text.strip() or line.box.height <= 0:
+                continue
+            if line.box.y <= _MARGIN_BAND or line.box.y + line.box.height >= 1.0 - _MARGIN_BAND:
+                continue
+            block = result.block_of_line(idx)
+            if block is not None and (
+                block.block_type.is_page_furniture or block.block_type is BlockType.FOOTNOTE
+            ):
+                continue
+            body_lines.append((idx, line))
+        if not body_lines:
+            continue
+
+        centered_count = sum(
+            1
+            for _, ln in body_lines
+            if ln.box.width <= _VISUAL_HEADING_MAX_WIDTH
+            and abs((ln.box.x + ln.box.width / 2.0) - book_center_x)
+            <= _VISUAL_HEADING_CENTER_TOLERANCE
+        )
+        page_hits: list[tuple[int, float, str, int]] = []
+        for pos, (_, line) in enumerate(body_lines):
+            title = line.text.strip()
+            if not _looks_like_visual_heading_text(title):
+                continue
+            height_ratio = line.box.height / book_body_height
+            is_large = height_ratio >= _VISUAL_HEADING_MIN_HEIGHT_RATIO
+            center_x = line.box.x + line.box.width / 2.0
+            is_centered = (
+                line.box.width <= _VISUAL_HEADING_MAX_WIDTH
+                and abs(center_x - book_center_x) <= _VISUAL_HEADING_CENTER_TOLERANCE
+            )
+            gap_above = (
+                line.box.y - (body_lines[pos - 1][1].box.y + body_lines[pos - 1][1].box.height)
+                if pos > 0
+                else line.box.y
+            )
+            gap_below = (
+                body_lines[pos + 1][1].box.y - (line.box.y + line.box.height)
+                if pos + 1 < len(body_lines)
+                else 1.0 - (line.box.y + line.box.height)
+            )
+            is_isolated = (
+                pos == 0 and gap_below >= book_body_height * 1.4 and line.box.y <= 0.45
+            ) or (
+                pos > 0
+                and gap_above >= book_body_height * 1.4
+                and gap_below >= book_body_height * 1.2
+            )
+            qualifies = (is_large and (is_centered or is_isolated)) or (
+                pos == 0
+                and is_centered
+                and is_isolated
+                and height_ratio >= 1.05
+                and line.box.y <= 0.35
+                and centered_count <= 2
+            )
+            if qualifies:
+                page_hits.append((page_index, height_ratio, title, pos))
+
+        # A page with 3+ qualifying lines is typically a centered poem or title
+        # sheet rather than chapter openers.
+        if not page_hits or len(page_hits) >= 3:
+            continue
+        best = max(page_hits, key=lambda item: (item[1], -item[3]))
+        raw_candidates.append(best)
+
+    if len(raw_candidates) < 2:
+        return ()
+
+    # Drop repeated text appearing on 3+ pages (running header leak).
+    norm_counts: dict[str, int] = {}
+    for _, _, title, _ in raw_candidates:
+        key = re.sub(r"\s+", "", title).lower()
+        norm_counts[key] = norm_counts.get(key, 0) + 1
+    filtered = [
+        item
+        for item in raw_candidates
+        if norm_counts.get(re.sub(r"\s+", "", item[2]).lower(), 0) < 3
+    ]
+    if len(filtered) < 2:
+        return ()
+    if len(textual_pages) >= 12 and len(filtered) > len(textual_pages) * 0.75:
+        return ()
+
+    ratios = [item[1] for item in filtered]
+    min_r, max_r = min(ratios), max(ratios)
+    two_tier = max_r >= 1.55 and (max_r - min_r) >= 0.25
+    split_ratio = (max_r + min_r) / 2.0
+
+    filtered.sort(key=lambda item: item[0])
+    chapters: list[Chapter] = []
+    for ordinal, (page_index, ratio, title, _) in enumerate(filtered):
+        level = 1 if (not two_tier or ratio >= split_ratio) else 2
+        label = resolved_labels.get(page_index, UNNUMBERED)
+        chapters.append(
+            Chapter(
+                ordinal=ordinal,
+                level=level,
+                title=title,
+                start_page_index=page_index,
+                printed_page=label.printed_label,
+                source="heading",
+            )
+        )
+    return tuple(chapters)
 
 
 def _chapters_from_headings(

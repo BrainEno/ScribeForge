@@ -175,7 +175,11 @@ void main() {
     expect(find.text('语言（BCP 47，如 zh）'), findsOneWidget);
     expect(find.text('书名（可选）'), findsOneWidget);
     expect(find.text('作者（可选）'), findsOneWidget);
-    expect(find.text('按章节布局（EPUB）'), findsOneWidget);
+    expect(find.text('文学纯文字流式重排（EPUB / MOBI / DOCX）'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('apply-literature-reflow-preset')),
+      findsOneWidget,
+    );
     expect(find.text('严格接受校验'), findsOneWidget);
     expect(find.text('保留页眉、页脚与页码'), findsOneWidget);
     expect(find.text('开始导出'), findsOneWidget);

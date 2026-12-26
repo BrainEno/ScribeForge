@@ -25,11 +25,21 @@ extension DesktopExportStrings on DesktopStrings {
   String get exportBookTitleLabel => tr('书名（可选）', 'Book title (optional)');
   String get exportAuthorLabel => tr('作者（可选）', 'Author (optional)');
   String get exportLayoutSectionTitle => tr('版式与校验', 'Layout & Validation');
-  String get exportLayoutChapterTitle =>
-      tr('按章节布局（EPUB）', 'Chapter layout (EPUB)');
+  String get exportLayoutChapterTitle => tr(
+    '文学纯文字流式重排（EPUB / MOBI / DOCX）',
+    'Literature pure-text reflow (EPUB / MOBI / DOCX)',
+  );
   String get exportLayoutChapterSubtitle => tr(
-    '关闭后每页一个文档（便于核对扫描）',
-    'When off, creates one document per page for scan comparison',
+    '自动跨页接续段落、保留可点击目录与脚注；关闭后按原 PDF 逐页分页',
+    'Merge cross-page paragraphs with clickable TOC & footnotes; turn off '
+        'for page-by-page scan comparison',
+  );
+  String get exportLiteraturePresetButton =>
+      tr('一键应用文学纯文字重排预设', 'Apply literature pure-text reflow preset');
+  String get exportLiteraturePresetAppliedNotice => tr(
+    '已启用文学纯文字重排：开启跨页流式重排、自动过滤页眉页脚，并选用现代文学排版主题。',
+    'Literature pure-text reflow enabled: continuous chapter reflow on, '
+        'running headers/footers filtered, and literary theme selected.',
   );
   String get exportStrictAcceptanceTitle =>
       tr('严格接受校验', 'Strict acceptance gate');
