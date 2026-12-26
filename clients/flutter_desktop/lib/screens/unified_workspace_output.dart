@@ -421,7 +421,26 @@ extension _WorkspaceOutput on _UnifiedWorkspaceState {
             icon: Icons.tune,
             title: s.exportLayoutSectionTitle,
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
+                FilledButton.tonalIcon(
+                  key: const ValueKey('apply-literature-reflow-preset'),
+                  icon: const Icon(Icons.auto_stories_outlined),
+                  label: Text(s.exportLiteraturePresetButton),
+                  onPressed: _busy
+                      ? null
+                      : () => _updateWorkspace(() {
+                          _exportLayoutChapter = true;
+                          _exportIncludePageFurniture = false;
+                          if ((_exportFormat == 'epub' ||
+                                  _exportFormat == 'html') &&
+                              _exportTheme == 'default') {
+                            _exportTheme = 'modern-cjk-literary';
+                          }
+                          _notice = s.exportLiteraturePresetAppliedNotice;
+                        }),
+                ),
+                const SizedBox(height: ScribeSpacing.x2),
                 CheckboxListTile(
                   value: _exportLayoutChapter,
                   title: Text(s.exportLayoutChapterTitle),

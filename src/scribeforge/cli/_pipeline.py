@@ -219,7 +219,12 @@ def _process(
         # because the export falls back to physical page numbering.
         try:
             raise_if_cancelled()
-            derived = build_book_structure(store, project_id, engine=engines.primary.name)
+            derived = build_book_structure(
+                store,
+                project_id,
+                engine=engines.primary.name,
+                source_pdf=book if book.suffix.lower() == ".pdf" else None,
+            )
             raise_if_cancelled()
             report = persist_book_structure(store, project_id, derived)
             print(f"structure: {_structure_summary(report)}", file=out)
@@ -256,7 +261,16 @@ def _structure(args: argparse.Namespace, out: TextIO) -> int:
         return EXIT_FATAL
     project_id = projects[-1].id
     try:
-        derived = build_book_structure(store, project_id, engine=args.engine)
+        source_candidate = getattr(projects[-1], "source_path", None) or getattr(
+            projects[-1], "source_file", None
+        )
+        source_pdf = (
+            Path(source_candidate)
+            if isinstance(source_candidate, (str, Path))
+            and str(source_candidate).lower().endswith(".pdf")
+            else None
+        )
+        derived = build_book_structure(store, project_id, engine=args.engine, source_pdf=source_pdf)
     except KeyError:
         print(
             f"error: no stored OCR run for engine {args.engine!r}; "

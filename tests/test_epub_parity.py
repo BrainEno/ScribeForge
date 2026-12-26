@@ -161,7 +161,7 @@ def test_opf_and_nav_have_the_same_structure_only_content_differs() -> None:
             )
             nav = ElementTree.fromstring(archive.read("OEBPS/nav.xhtml"))
             nav_text = "".join(nav.itertext())
-            assert "Contents" in nav_text  # same nav skeleton in both exporters
+            assert "目录" in nav_text  # same localized nav skeleton in both exporters
         # Content must differ: trusted carries verified text, candidate raw.
         trusted_pages = [
             n

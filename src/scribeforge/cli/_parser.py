@@ -720,7 +720,7 @@ def _register_export_parsers(
         help=(
             "EPUB document layout: chapter documents with page-break markers "
             "(auto = when the book has a chapter tree), or one document per "
-            "scanned page (page = facsimile). DOCX always writes one page at a time."
+            "scanned page (page = facsimile). Applies to EPUB, MOBI, HTML5, Markdown, FB2, and DOCX."
         ),
     )
     export.add_argument(

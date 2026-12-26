@@ -42,6 +42,7 @@ from scribeforge.domain.paragraphs import (
     TextLine,
     assemble_paragraphs,
     ends_sentence,
+    is_scene_break,
     join_lines,
     measure_page,
 )
@@ -127,6 +128,17 @@ def _last_line(page: VerifiedPage) -> TextLine | None:
     return lines[-1] if lines else None
 
 
+def _last_body_line(page: VerifiedPage) -> TextLine | None:
+    """Last body line of ``page``, looking past trailing footnotes/marginalia."""
+
+    lines = [line for line in page.text_lines() if line.text.strip()]
+    for line in reversed(lines):
+        if line.role in (LineRole.FOOTNOTE, LineRole.MARGINALIA):
+            continue
+        return line
+    return lines[-1] if lines else None
+
+
 def _first_line(page: VerifiedPage) -> TextLine | None:
     lines = [line for line in page.text_lines() if line.text.strip()]
     return lines[0] if lines else None
@@ -141,10 +153,10 @@ def _previous_page_ended_the_paragraph(previous: VerifiedPage) -> bool:
     geometry, which is the same rule paragraph reconstruction uses.
     """
 
-    last = _last_line(previous)
+    last = _last_body_line(previous)
     if last is None:
         return False
-    if ends_sentence(last.text):
+    if ends_sentence(last.text) or is_scene_break(last.text):
         return False
     metrics = measure_page([line for line in previous.text_lines() if line.text.strip()])
     if metrics is None or last.box is None:
@@ -153,18 +165,38 @@ def _previous_page_ended_the_paragraph(previous: VerifiedPage) -> bool:
     return not metrics.is_short(last)
 
 
-def _next_page_continues_the_paragraph(next_page: VerifiedPage) -> bool:
+def _next_page_continues_the_paragraph(
+    next_page: VerifiedPage, *, previous: VerifiedPage | None = None
+) -> bool:
     """True when the page's first line is set like a continuation, not a new start."""
 
     first = _first_line(next_page)
-    if first is None:
+    if first is None or is_scene_break(first.text):
         return False
     metrics = measure_page([line for line in next_page.text_lines() if line.text.strip()])
     if metrics is None or first.box is None:
         # No geometry: punctuation carries the decision, and the previous page's
         # rule already said the sentence was open.
         return True
-    return not metrics.is_indented(first)
+    if not metrics.is_indented(first):
+        return True
+    # Indented diary/blockquote passages can span a page turn with the same
+    # left inset on both pages. Allow continuation when the previous page's
+    # last body line carried the same block indent rather than starting flush.
+    if previous is not None:
+        prev_last = _last_body_line(previous)
+        prev_metrics = measure_page([line for line in previous.text_lines() if line.text.strip()])
+        if (
+            prev_last is not None
+            and prev_last.box is not None
+            and prev_metrics is not None
+            and prev_metrics.is_indented(prev_last)
+        ):
+            first_indent = first.box.x - metrics.left_margin
+            prev_indent = prev_last.box.x - prev_metrics.left_margin
+            if abs(first_indent - prev_indent) <= max(metrics.character_width * 1.2, 0.02):
+                return True
+    return False
 
 
 def _page_spans(book: VerifiedBook) -> dict[int, VerifiedPage]:
@@ -205,6 +237,47 @@ def _group_pages(book: VerifiedBook) -> list[tuple[str, int, tuple[int, ...]]] |
     # Anything after the last chapter is already inside it (its span runs to the
     # end of the book), so there is no separate back-matter document to build.
     return grouped
+
+
+_CONTINUOUS_SECTION_TARGET_CHARS = 30_000
+
+
+def _group_continuous_reflow(book: VerifiedBook) -> list[tuple[str, int, tuple[int, ...]]]:
+    """Pack a chapterless book into continuous reflowable sections.
+
+    Used when the caller explicitly requests ``layout="chapter"`` on a scanned
+    book that has no embedded outline or detected chapter tree. Keeps short
+    books in a single continuous document, and splits very long books near
+    ``_CONTINUOUS_SECTION_TARGET_CHARS`` only at closed-sentence page
+    boundaries so mobile e-readers stay responsive without PDF-style pagination.
+    """
+
+    if not book.pages:
+        return []
+    groups: list[tuple[str, int, tuple[int, ...]]] = []
+    bucket: list[int] = []
+    bucket_chars = 0
+    for idx, page in enumerate(book.pages):
+        bucket.append(page.page_index)
+        bucket_chars += sum(len(line) for line in page.lines)
+        is_last = idx == len(book.pages) - 1
+        if is_last:
+            break
+        if (
+            bucket_chars >= _CONTINUOUS_SECTION_TARGET_CHARS
+            and not _previous_page_ended_the_paragraph(page)
+        ):
+            section_num = len(groups) + 1
+            groups.append((f"{book.title} ({section_num})", 1, tuple(bucket)))
+            bucket = []
+            bucket_chars = 0
+    if bucket:
+        if not groups:
+            groups.append((book.title or "Book", 1, tuple(bucket)))
+        else:
+            section_num = len(groups) + 1
+            groups.append((f"{book.title} ({section_num})", 1, tuple(bucket)))
+    return groups
 
 
 def _page_inline_figures(book: VerifiedBook) -> dict[int, tuple[VerifiedInlineFigure, ...]]:
@@ -281,20 +354,34 @@ def _build_document(
             assert isinstance(item, Paragraph)
             global_position = len(paragraphs)
             is_first_text = position == first_text_index
-            open_previous = (
+            merge_target_idx: int | None = None
+            if (
                 paragraphs
                 and is_first_text
                 and not figure_page
                 and not previous_figure_page
-                and paragraphs[-1].role is LineRole.BODY
-                and paragraphs[-1].end_page == page_index - 1
                 and item.role is LineRole.BODY
+            ):
+                # Look past trailing footnotes/marginalia at the foot of the
+                # previous page so a page-bottom footnote never severs a body
+                # paragraph continuing onto the next page.
+                for idx in range(len(paragraphs) - 1, -1, -1):
+                    cand = paragraphs[idx]
+                    if cand.end_page != page_index - 1:
+                        break
+                    if cand.role in (LineRole.FOOTNOTE, LineRole.MARGINALIA):
+                        continue
+                    if cand.role is LineRole.BODY:
+                        merge_target_idx = idx
+                    break
+            open_previous = (
+                merge_target_idx is not None
                 and _previous_page_ended_the_paragraph(spans[page_index - 1])
-                and _next_page_continues_the_paragraph(page)
+                and _next_page_continues_the_paragraph(page, previous=spans[page_index - 1])
             )
-            if open_previous:
-                previous = paragraphs[-1]
-                paragraphs[-1] = FlowParagraph(
+            if open_previous and merge_target_idx is not None:
+                previous = paragraphs[merge_target_idx]
+                paragraphs[merge_target_idx] = FlowParagraph(
                     role=previous.role,
                     text=join_lines(previous.text, item.text),
                     start_page=previous.start_page,
@@ -347,6 +434,8 @@ def build_flow(book: VerifiedBook, *, layout: str = AUTO_LAYOUT) -> BookFlow:
         raise ValueError(f"unknown layout: {layout}")
     spans = _page_spans(book)
     grouped = _group_pages(book) if layout != PAGE_LAYOUT else None
+    if grouped is None and layout == CHAPTER_LAYOUT and book.pages:
+        grouped = _group_continuous_reflow(book)
     # Facsimile layout groups one scanned page per document no matter what the
     # chapter tree says: that shape exists precisely to compare against the scans.
     chapter_layout = grouped is not None

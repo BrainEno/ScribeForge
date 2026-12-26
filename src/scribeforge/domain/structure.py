@@ -222,7 +222,10 @@ def parse_page_label(raw: str) -> PageLabel:
         return PageLabel("", NumberingScheme.NONE, None)
 
     if text.isdigit():
-        return PageLabel(text, NumberingScheme.ARABIC, int(text))
+        value = int(text)
+        if value < 1:
+            return PageLabel("", NumberingScheme.NONE, None)
+        return PageLabel(text, NumberingScheme.ARABIC, value)
 
     roman = parse_roman(text)
     # Front-matter roman numbering does not run into the hundreds, and mixed case
@@ -489,9 +492,11 @@ def _number_words() -> str:
     return "〇零一二三四五六七八九十百千两0-9"
 
 
-_PART_PATTERN = re.compile(rf"^第[{_number_words()}]{{1,4}}[卷部篇编]")
-_CHAPTER_PATTERN = re.compile(rf"^第[{_number_words()}]{{1,4}}章")
-_SECTION_PATTERN = re.compile(rf"^(第[{_number_words()}]{{1,4}}节|[{_number_words()}]{{1,4}}、)")
+_PART_PATTERN = re.compile(rf"^第\s*[{_number_words()}\s]{{1,8}}[卷部篇编]")
+_CHAPTER_PATTERN = re.compile(rf"^第\s*[{_number_words()}\s]{{1,8}}章")
+_SECTION_PATTERN = re.compile(
+    rf"^(第\s*[{_number_words()}\s]{{1,8}}节|[{_number_words()}]{{1,4}}、)"
+)
 _APPENDIX_PATTERN = re.compile(r"^(附录|后记|译后记|跋|尾声|索引|致谢)")
 
 
@@ -546,14 +551,60 @@ def parse_toc_entry(line: str) -> TocEntry | None:
     return TocEntry(title=title, printed_label=page_text, kind=toc_entry_kind(title))
 
 
-def parse_toc_entries(lines: Iterable[str]) -> tuple[TocEntry, ...]:
-    """Every parseable entry of one TOC page, in printed order."""
+def _starts_toc_heading(text: str) -> bool:
+    stripped = text.strip()
+    return bool(
+        _PART_PATTERN.match(stripped)
+        or _CHAPTER_PATTERN.match(stripped)
+        or _SECTION_PATTERN.match(stripped)
+        or _APPENDIX_PATTERN.match(stripped)
+    )
 
+
+def parse_toc_entries(lines: Iterable[str]) -> tuple[TocEntry, ...]:
+    """Every parseable entry of one TOC page, in printed order.
+
+    Handles two real-world OCR patterns on printed contents pages:
+    1. Wrapped multi-line titles where the chapter title wraps onto the next
+       line before the printed page number.
+    2. Chapter/part/appendix entries where OCR dropped the trailing page number
+       (kept with an empty ``printed_label`` so heading confirmation can still
+       anchor them when the page carries other numbered TOC entries).
+    """
+
+    raw_lines = [line.strip() for line in lines if line.strip()]
     entries: list[TocEntry] = []
-    for line in lines:
-        entry = parse_toc_entry(line)
+    unnumbered_indices: list[int] = []
+    index = 0
+    while index < len(raw_lines):
+        current = raw_lines[index]
+        entry = parse_toc_entry(current)
         if entry is not None:
             entries.append(entry)
+            index += 1
+            continue
+        if _starts_toc_heading(current):
+            if index + 1 < len(raw_lines):
+                nxt = raw_lines[index + 1]
+                if not _starts_toc_heading(nxt):
+                    combined = parse_toc_entry(f"{current}{nxt}")
+                    if combined is not None:
+                        entries.append(combined)
+                        index += 2
+                        continue
+            if 2 <= len(current) <= 60:
+                unnumbered_indices.append(len(entries))
+                entries.append(
+                    TocEntry(
+                        title=current.rstrip(_TOC_LEADER).strip(),
+                        printed_label="",
+                        kind=toc_entry_kind(current),
+                    )
+                )
+        index += 1
+    has_numbered = any(entry.printed_label for entry in entries)
+    if not has_numbered and unnumbered_indices:
+        return ()
     return tuple(entries)
 
 
@@ -708,18 +759,37 @@ def map_toc_chapters(
     has_part = any(entry.kind == "part" for entry in entries)
     ordinal = 0
 
+    heading_pages = [page for page in pages if page.headings]
     for entry in entries:
-        label = parse_page_label(entry.printed_label)
-        if label.sequence is None:
-            unmapped.append(entry)
-            continue
-        candidates = [
-            page
-            for page in by_label.get((label.scheme, label.sequence), [])
-            if page.page_index not in used and page.headings
-        ]
-        matched = [page for page in candidates if _title_matches(entry.title, page.headings)]
-        pool = matched or (candidates if len(candidates) == 1 else [])
+        label = (
+            parse_page_label(entry.printed_label)
+            if entry.printed_label
+            else PageLabel("", NumberingScheme.NONE, None)
+        )
+        pool: list[TocPage] = []
+        if label.sequence is not None:
+            candidates = [
+                page
+                for page in by_label.get((label.scheme, label.sequence), [])
+                if page.page_index not in used and page.headings
+            ]
+            matched = [page for page in candidates if _title_matches(entry.title, page.headings)]
+            pool = matched or (candidates if len(candidates) == 1 else [])
+        if not pool:
+            # Fallback when OCR dropped the folio on either the TOC line or the
+            # chapter opener itself: require an unused page whose own heading
+            # explicitly matches the TOC title.
+            title_candidates = [
+                page
+                for page in heading_pages
+                if page.page_index not in used and _title_matches(entry.title, page.headings)
+            ]
+            if len(title_candidates) == 1:
+                pool = title_candidates
+            elif title_candidates:
+                ahead_title = [page for page in title_candidates if page.page_index > previous]
+                if len(ahead_title) == 1:
+                    pool = ahead_title
         if not pool:
             unmapped.append(entry)
             continue
@@ -847,9 +917,11 @@ def _with_ordinal(label: PageLabel, run: int, ordinal: int) -> PageLabel:
 
 
 _HEADING_PATTERNS = (
-    re.compile(r"^第[〇零一二三四五六七八九十百千0-9]+[章节回卷篇部]"),
+    re.compile(r"^第\s*[〇零一二三四五六七八九十百千两0-9\s]+[章节回卷篇部]"),
     re.compile(r"^[〇零一二三四五六七八九十]+[、.．]"),
-    re.compile(r"^(序|序言|前言|引言|导言|后记|附录|译后记|跋|楔子|尾声)([　\s]|$)"),
+    re.compile(
+        r"^(出版说明|译者的话|自序|译序|代序|导读|编者按|凡例|序|序言|前言|引言|导言|后记|附录|译后记|跋|楔子|尾声)([　\s]|$)"
+    ),
 )
 
 

@@ -1335,12 +1335,138 @@ def _rejoin_granularity_mismatch(
 
     primary_order = _reading_order_indexes(unmatched_primary, primary.lines, direction)
     secondary_order = _reading_order_indexes(unmatched_secondary, secondary.lines, direction)
-    primary_runs = _geometric_runs(primary_order, primary.lines, direction)
-    secondary_runs = _geometric_runs(secondary_order, secondary.lines, direction)
 
     covered_primary: set[int] = set()
     covered_secondary: set[int] = set()
     rejoined: list[_Candidate] = []
+
+    # Envelope-guided rejoin: when one engine emits paragraph-level boxes (e.g.
+    # MinerU) and the other emits single visual lines (e.g. PaddleOCR), blindly
+    # slicing adjacent lines into fixed 8-line chunks splits across paragraph
+    # boundaries and fails similarity. Match each unmatched box against the exact
+    # reading-ordered subset of opposite unmatched lines overlapping its envelope
+    # on both axes, tallest/largest envelopes first.
+    def _box_iou(a: BoundingBox, b: BoundingBox) -> float:
+        inter_x = max(0.0, min(a.x + a.width, b.x + b.width) - max(a.x, b.x))
+        inter_y = max(0.0, min(a.y + a.height, b.y + b.height) - max(a.y, b.y))
+        inter = inter_x * inter_y
+        if inter <= 0.0:
+            return 0.0
+        union = a.width * a.height + b.width * b.height - inter
+        return inter / union if union > 0.0 else 0.0
+
+    def _is_strongly_elongated(box: BoundingBox) -> str | None:
+        if box.width <= 0.0 or box.height <= 0.0:
+            return None
+        ratio = box.width / box.height
+        if ratio >= 2.5:
+            return "wide"
+        if ratio <= 0.4:
+            return "tall"
+        return None
+
+    def _same_orientation_and_iou(a: BoundingBox, b: BoundingBox, *, min_iou: float) -> bool:
+        oa = _is_strongly_elongated(a)
+        ob = _is_strongly_elongated(b)
+        if oa is not None and ob is not None and oa != ob:
+            return False
+        return _box_iou(a, b) >= min_iou
+
+    page_has_rotation_clash = any(
+        not primary.lines[i].bbox_missing
+        and not secondary.lines[j].bbox_missing
+        and (oi := _is_strongly_elongated(primary.lines[i].box)) is not None
+        and (oj := _is_strongly_elongated(secondary.lines[j].box)) is not None
+        and oi != oj
+        and _axes_overlap(primary.lines[i].box, secondary.lines[j].box)
+        for i in primary_order
+        for j in secondary_order
+    )
+
+    def _envelope_pass(
+        envelope_order: Sequence[int],
+        member_order: Sequence[int],
+        envelope_lines: Sequence[OCRLine],
+        member_lines: Sequence[OCRLine],
+        covered_env: set[int],
+        covered_mem: set[int],
+        *,
+        envelope_is_primary: bool,
+    ) -> None:
+        ranked = sorted(
+            (
+                i
+                for i in envelope_order
+                if i not in covered_env and not envelope_lines[i].bbox_missing
+            ),
+            key=lambda i: (
+                -(envelope_lines[i].box.width * envelope_lines[i].box.height),
+                i,
+            ),
+        )
+        for env_idx in ranked:
+            if env_idx in covered_env:
+                continue
+            env_box = envelope_lines[env_idx].box
+            overlapping = [
+                m_idx
+                for m_idx in member_order
+                if m_idx not in covered_mem
+                and not member_lines[m_idx].bbox_missing
+                and _axes_overlap(env_box, member_lines[m_idx].box)
+            ]
+            if not overlapping:
+                continue
+            if len(overlapping) == 1:
+                # 1:1 rejoin is only for genuine same-box leftovers (e.g. a
+                # footnote or short line stranded by an adjacent 1:N paragraph
+                # mismatch). Require strong 2D IoU and compatible orientation,
+                # and never override a page with rotated-box geometry clashes.
+                if page_has_rotation_clash:
+                    continue
+                mem_box = member_lines[overlapping[0]].box
+                if not _same_orientation_and_iou(env_box, mem_box, min_iou=0.30):
+                    continue
+            elif not _runs_are_adjacent(overlapping, member_lines, direction):
+                continue
+            assembled = assemble_group_text(member_lines[m_idx].text for m_idx in overlapping)
+            similarity = similarity_for_comparison(envelope_lines[env_idx].text, assembled)
+            if similarity < _REJOIN_MIN_SIMILARITY:
+                continue
+            covered_env.add(env_idx)
+            covered_mem.update(overlapping)
+            if envelope_is_primary:
+                rejoined.append(
+                    _Candidate((env_idx,), tuple(overlapping), 4.0 * similarity, similarity, 0.0)
+                )
+            else:
+                rejoined.append(
+                    _Candidate(tuple(overlapping), (env_idx,), 4.0 * similarity, similarity, 0.0)
+                )
+
+    _envelope_pass(
+        primary_order,
+        secondary_order,
+        primary.lines,
+        secondary.lines,
+        covered_primary,
+        covered_secondary,
+        envelope_is_primary=True,
+    )
+    _envelope_pass(
+        secondary_order,
+        primary_order,
+        secondary.lines,
+        primary.lines,
+        covered_secondary,
+        covered_primary,
+        envelope_is_primary=False,
+    )
+
+    rem_primary = [i for i in primary_order if i not in covered_primary]
+    rem_secondary = [j for j in secondary_order if j not in covered_secondary]
+    primary_runs = _geometric_runs(rem_primary, primary.lines, direction)
+    secondary_runs = _geometric_runs(rem_secondary, secondary.lines, direction)
 
     # Longest runs first: a whole paragraph is stronger evidence than two words.
     ordered_primary = sorted(primary_runs, key=len, reverse=True)
