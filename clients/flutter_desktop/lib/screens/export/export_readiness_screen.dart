@@ -46,14 +46,57 @@ class ExportReadinessScreen extends StatefulWidget {
   State<ExportReadinessScreen> createState() => _ExportReadinessScreenState();
 }
 
+enum ExportAdjudicationHealth {
+  criticalSuspended,
+  cautionRestricted,
+  unsampled,
+  healthy,
+  unavailable,
+}
+
+ExportAdjudicationHealth? classifyExportAdjudicationHealth({
+  AdjudicationScorecard? scorecard,
+  Object? error,
+}) {
+  if (error != null) {
+    return ExportAdjudicationHealth.unavailable;
+  }
+  if (scorecard == null) {
+    return null;
+  }
+  final hasRiskyPolicy =
+      scorecard.hasSuspendedPolicy || scorecard.hasRestrictedPolicy;
+  if (scorecard.autoAdjudicatedCount == 0 && !hasRiskyPolicy) {
+    return null;
+  }
+  final effectiveAcc = scorecard.spotCheckAccuracy;
+  final sufficient = scorecard.spotCheckSufficientData;
+
+  if (scorecard.hasSuspendedPolicy ||
+      (sufficient && effectiveAcc != null && effectiveAcc < 0.70)) {
+    return ExportAdjudicationHealth.criticalSuspended;
+  }
+  if (scorecard.hasRestrictedPolicy ||
+      (sufficient && effectiveAcc != null && effectiveAcc < 0.90)) {
+    return ExportAdjudicationHealth.cautionRestricted;
+  }
+  if (scorecard.spotCheckEffectiveCount == 0 || !sufficient) {
+    return ExportAdjudicationHealth.unsampled;
+  }
+  return ExportAdjudicationHealth.healthy;
+}
+
 class _ExportReadinessScreenState extends State<ExportReadinessScreen> {
   ExportReadinessReport? _report;
   AdjudicationScorecard? _scorecard;
+  String? _scorecardError;
+  bool _scorecardLoading = false;
   late ExportReadinessOptions _options;
   ExportIssueKind? _kind;
   bool _loading = false;
   String? _error;
   int _request = 0;
+  int _scorecardRequest = 0;
 
   @override
   void initState() {
@@ -70,17 +113,16 @@ class _ExportReadinessScreenState extends State<ExportReadinessScreen> {
       _loading = true;
       _error = null;
       _report = null;
-      _scorecard = null;
       if (options != null) _kind = null;
     });
-    final scorecardFuture = _tryFetchScorecard();
+    if (widget.auditService != null) {
+      unawaited(_loadScorecard());
+    }
     try {
       final report = await widget.service.check(requested);
-      final scorecard = await scorecardFuture;
       if (!mounted || request != _request) return;
       setState(() {
         _report = report;
-        _scorecard = scorecard;
       });
     } on Object catch (error) {
       if (mounted && request == _request) setState(() => _error = '$error');
@@ -89,15 +131,31 @@ class _ExportReadinessScreenState extends State<ExportReadinessScreen> {
     }
   }
 
-  Future<AdjudicationScorecard?> _tryFetchScorecard() async {
+  Future<void> _loadScorecard() async {
     final auditService = widget.auditService;
-    if (auditService == null) return null;
+    if (auditService == null) return;
+    final request = ++_scorecardRequest;
+    setState(() {
+      _scorecardLoading = true;
+      _scorecardError = null;
+    });
     try {
-      return await auditService.fetchScorecard();
-    } on Object {
-      // Optional enrichment: never block export readiness when an older core
-      // or minimal test stub does not implement `adjudication-audit`.
-      return null;
+      final scorecard = await auditService.fetchScorecard();
+      if (!mounted || request != _scorecardRequest) return;
+      setState(() {
+        _scorecard = scorecard;
+        _scorecardError = null;
+      });
+    } on Object catch (error) {
+      if (!mounted || request != _scorecardRequest) return;
+      setState(() {
+        _scorecard = null;
+        _scorecardError = '$error';
+      });
+    } finally {
+      if (mounted && request == _scorecardRequest) {
+        setState(() => _scorecardLoading = false);
+      }
     }
   }
 
@@ -183,16 +241,54 @@ class _ExportReadinessScreenState extends State<ExportReadinessScreen> {
           _ReadinessVerdict(report: report),
           if (report.summary case final summary?)
             _SummaryMetrics(summary: summary),
-          if (_scorecard case final scorecard?)
-            if (scorecard.autoAdjudicatedCount > 0 ||
-                scorecard.hasSuspendedPolicy)
-              _AdjudicationReadinessCard(
-                scorecard: scorecard,
-                onOpenConsole: _openAuditConsole,
-              ),
+          _buildAdjudicationAdvisory(),
           if (report.totalIssues > 0) _typeFilters(report),
         ],
       ],
+    );
+  }
+
+  Widget _buildAdjudicationAdvisory() {
+    if (widget.auditService == null) {
+      return const SizedBox.shrink();
+    }
+    final health = classifyExportAdjudicationHealth(
+      scorecard: _scorecard,
+      error: _scorecardError,
+    );
+    if (health == null) {
+      if (_scorecardLoading) {
+        return Padding(
+          padding: const EdgeInsets.only(top: ScribeSpacing.x2),
+          child: Card(
+            key: const ValueKey('export-readiness-adjudication-loading'),
+            child: Padding(
+              padding: const EdgeInsets.all(ScribeSpacing.x3),
+              child: Row(
+                children: <Widget>[
+                  const SizedBox(
+                    width: 16,
+                    height: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  const SizedBox(width: ScribeSpacing.x2),
+                  const Expanded(
+                    child: Text('正在后台读取 AI 裁决质量计分卡（非阻塞，核心导出检查已就绪）…'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      }
+      return const SizedBox.shrink();
+    }
+    return _AdjudicationReadinessCard(
+      health: health,
+      scorecard: _scorecard,
+      errorMessage: _scorecardError,
+      onOpenConsole: _openAuditConsole,
+      onRetry: _loadScorecard,
     );
   }
 
@@ -510,91 +606,192 @@ String _percentage(double value) => '${(value * 100).toStringAsFixed(1)}%';
 
 class _AdjudicationReadinessCard extends StatelessWidget {
   const _AdjudicationReadinessCard({
+    required this.health,
     required this.scorecard,
+    required this.errorMessage,
     required this.onOpenConsole,
+    required this.onRetry,
   });
 
-  final AdjudicationScorecard scorecard;
+  final ExportAdjudicationHealth health;
+  final AdjudicationScorecard? scorecard;
+  final String? errorMessage;
   final VoidCallback onOpenConsole;
+  final VoidCallback onRetry;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final suspended = scorecard.hasSuspendedPolicy;
-    final unsampled =
-        !suspended &&
-        scorecard.autoAdjudicatedCount > 0 &&
-        scorecard.spotCheckCount == 0;
+    final sc = scorecard;
 
     final Color bg;
     final Color fg;
     final IconData icon;
-    final String headline;
-    final String body;
+    final String statusLabel;
+    final String summaryText;
 
-    if (suspended) {
-      bg = scheme.errorContainer;
-      fg = scheme.onErrorContainer;
-      icon = Icons.warning_amber_rounded;
-      headline = 'AI 裁决质检预警：存在已暂停自动裁决的冲突类型';
-      body =
-          '该项目已有 ${scorecard.autoAdjudicatedCount} 条 AI 自动裁决，但部分冲突类型抽检推翻率偏高。'
-          '强烈建议在正式导出前打开 AI 裁决质检台抽检或回滚问题批次。';
-    } else if (unsampled) {
-      bg = scheme.tertiaryContainer;
-      fg = scheme.onTertiaryContainer;
-      icon = Icons.fact_check_outlined;
-      headline = 'AI 裁决待抽检提示（${scorecard.autoAdjudicatedCount} 条自动裁决）';
-      body =
-          '当前自动覆盖率 ${_percentage(scorecard.autoAdjudicationCoverage)}，但尚未进行人工抽检。'
-          '建议先抽检 10–15 条确认质量后再导出成书。';
-    } else {
-      bg = scheme.secondaryContainer;
-      fg = scheme.onSecondaryContainer;
-      icon = Icons.verified_outlined;
-      final acc = scorecard.spotCheckAccuracy == null
-          ? '—'
-          : _percentage(scorecard.spotCheckAccuracy!);
-      headline = 'AI 裁决质检健康';
-      body =
-          '已自动裁决 ${scorecard.autoAdjudicatedCount} 条'
-          '（覆盖率 ${_percentage(scorecard.autoAdjudicationCoverage)}），'
-          '已人工抽检 ${scorecard.spotCheckCount} 条，抽检准确率 $acc。';
+    switch (health) {
+      case ExportAdjudicationHealth.criticalSuspended:
+        bg = scheme.errorContainer;
+        fg = scheme.onErrorContainer;
+        icon = Icons.gpp_bad_outlined;
+        statusLabel = '高风险 · 已暂停自动裁决或抽检准确率过低';
+        summaryText =
+            '检测到存在已暂停自动裁决的冲突类型，或有效抽检准确率低于 70%。'
+            '本提示不阻塞导出，但强烈建议先进入质检台复核原图或回滚异常批次。';
+      case ExportAdjudicationHealth.cautionRestricted:
+        bg = scheme.tertiaryContainer;
+        fg = scheme.onTertiaryContainer;
+        icon = Icons.warning_amber_rounded;
+        statusLabel = '需关注 · 部分策略受限或准确率偏低';
+        summaryText =
+            '存在已禁用批量模式的冲突类型，或有效抽检准确率低于 90%。'
+            '本提示不阻塞导出，建议在质检台补充抽检后再发布成书。';
+      case ExportAdjudicationHealth.unsampled:
+        bg = scheme.tertiaryContainer;
+        fg = scheme.onTertiaryContainer;
+        icon = Icons.fact_check_outlined;
+        statusLabel = '抽检样本不足 · 尚未完成有效人工校准';
+        summaryText =
+            sc != null &&
+                sc.spotCheckUnresolvable > 0 &&
+                sc.spotCheckEffectiveCount == 0
+            ? '当前仅有 ${sc.spotCheckUnresolvable} 条「无法判读」记录，有效抽检为 0 条（不计入正确或错误）。建议继续抽检至少 3 条可判读样本。'
+            : '当前有效人工抽检不足 3 条，暂无法判定 AI 裁决稳定度。建议先抽检确认质量后再导出成书。';
+      case ExportAdjudicationHealth.healthy:
+        bg = scheme.secondaryContainer;
+        fg = scheme.onSecondaryContainer;
+        icon = Icons.verified_outlined;
+        statusLabel = '质量健康 · 已通过有效人工抽检';
+        summaryText = '有效人工抽检达到样本门槛且准确率 ≥ 90%，无暂停或受限冲突策略。';
+      case ExportAdjudicationHealth.unavailable:
+        bg = scheme.surfaceContainerHighest;
+        fg = scheme.onSurface;
+        icon = Icons.cloud_off_outlined;
+        statusLabel = '质量计分卡暂不可用（非零裁决）';
+        summaryText = '未能读取 AI 裁决质量计分卡，无法确认是否存在未抽检或受限的 AI 决策；这不代表项目没有 AI 裁决。';
     }
+
+    final restrictedPolicies = <String>[
+      if (sc != null)
+        for (final policy in sc.calibratedThresholds)
+          if (!policy.autoAdjudicateAllowed)
+            '${policy.conflictKind}（已暂停自动裁决）'
+          else if (!policy.patternBulkAllowed)
+            '${policy.conflictKind}（已禁用批量模式）',
+    ];
+
+    final accLabel = sc == null
+        ? '—'
+        : (!sc.spotCheckSufficientData || sc.spotCheckAccuracy == null)
+        ? '样本不足（需 ≥3 条有效抽检）'
+        : _percentage(sc.spotCheckAccuracy!);
 
     return Padding(
       padding: const EdgeInsets.only(top: ScribeSpacing.x2),
       child: Card(
-        key: const ValueKey('export-readiness-adjudication-card'),
+        key: ValueKey('export-readiness-adjudication-card-${health.name}'),
         color: bg,
         child: Padding(
           padding: const EdgeInsets.all(ScribeSpacing.x3),
-          child: Row(
+          child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Icon(icon, color: fg),
-              const SizedBox(width: ScribeSpacing.x2),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Icon(icon, color: fg),
+                  const SizedBox(width: ScribeSpacing.x2),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          'AI 裁决质量风险提示（非阻塞参考） · $statusLabel',
+                          style: Theme.of(context).textTheme.titleSmall
+                              ?.copyWith(
+                                color: fg,
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                        const SizedBox(height: ScribeSpacing.x1),
+                        Text(summaryText, style: TextStyle(color: fg)),
+                        if (errorMessage != null &&
+                            errorMessage!.isNotEmpty) ...<Widget>[
+                          const SizedBox(height: ScribeSpacing.x1),
+                          Text(
+                            '读取失败详情：$errorMessage',
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(color: fg),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: ScribeSpacing.x2),
+                  Wrap(
+                    spacing: ScribeSpacing.x1,
+                    runSpacing: ScribeSpacing.x1,
+                    children: <Widget>[
+                      if (health == ExportAdjudicationHealth.unavailable)
+                        OutlinedButton.icon(
+                          key: const ValueKey(
+                            'export-readiness-retry-scorecard',
+                          ),
+                          onPressed: onRetry,
+                          icon: const Icon(Icons.refresh, size: 16),
+                          label: const Text('重试读取'),
+                        ),
+                      OutlinedButton.icon(
+                        key: const ValueKey(
+                          'export-readiness-open-audit-console',
+                        ),
+                        onPressed: onOpenConsole,
+                        icon: const Icon(Icons.analytics_outlined, size: 16),
+                        label: const Text('AI 裁决质检台'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+              if (sc != null) ...<Widget>[
+                const SizedBox(height: ScribeSpacing.x2),
+                Wrap(
+                  spacing: ScribeSpacing.x2,
+                  runSpacing: ScribeSpacing.x1,
                   children: <Widget>[
                     Text(
-                      headline,
-                      style: Theme.of(context).textTheme.titleSmall
-                          ?.copyWith(color: fg, fontWeight: FontWeight.w600),
+                      'AI 自动裁决：${sc.autoAdjudicatedCount} 条（覆盖率 ${_percentage(sc.autoAdjudicationCoverage)}）',
+                      style: Theme.of(context).textTheme.bodySmall
+                          ?.copyWith(color: fg),
                     ),
-                    const SizedBox(height: ScribeSpacing.x1),
-                    Text(body, style: TextStyle(color: fg)),
+                    Text(
+                      '有效抽检：${sc.spotCheckEffectiveCount} 条'
+                      '${sc.spotCheckUnresolvable > 0 ? ' · 无法判读 ${sc.spotCheckUnresolvable} 条' : ''}',
+                      style: Theme.of(context).textTheme.bodySmall
+                          ?.copyWith(color: fg),
+                    ),
+                    Text(
+                      '有效准确率：$accLabel',
+                      style: Theme.of(context).textTheme.bodySmall
+                          ?.copyWith(color: fg),
+                    ),
+                    Text(
+                      '策略状态：${sc.hasSuspendedPolicy ? '含暂停自动裁决' : (sc.hasRestrictedPolicy ? '含禁用批量模式' : '全部正常')}',
+                      style: Theme.of(context).textTheme.bodySmall
+                          ?.copyWith(color: fg),
+                    ),
                   ],
                 ),
-              ),
-              const SizedBox(width: ScribeSpacing.x2),
-              OutlinedButton.icon(
-                key: const ValueKey('export-readiness-open-audit-console'),
-                onPressed: onOpenConsole,
-                icon: const Icon(Icons.analytics_outlined, size: 16),
-                label: const Text('AI 裁决质检台'),
-              ),
+                if (restrictedPolicies.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: ScribeSpacing.x1),
+                  Text(
+                    '受限/暂停冲突类型：${restrictedPolicies.join('、')}',
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(color: fg, fontWeight: FontWeight.w600),
+                  ),
+                ],
+              ],
             ],
           ),
         ),
