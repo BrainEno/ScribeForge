@@ -2134,3 +2134,305 @@ def test_lease_visibility_and_forced_release_via_mcp_and_cli(tmp_path: Path) -> 
     )
     assert reclaimed["claimed_count"] == 2
     assert reclaimed["conflicted_count"] == 0
+
+
+def test_unresolvable_and_low_confidence_enforce_token_lease_and_human_protection(
+    tmp_path: Path,
+) -> None:
+    """unresolvable & low-confidence deferrals MUST NOT bypass review_token, lease, or human guards."""
+    store_dir, store, pid = _build_multi_page_store(tmp_path, _default_escalation_specs(3))
+    server = ScribeForgeProofreadMCPServer(store_dir)
+
+    batch = json.loads(
+        server.call_tool("scribeforge_next_review_batch", {"limit": 5})["content"][0]["text"]
+    )
+    item0, item1 = batch["items"][0], batch["items"][1]
+
+    # 1. Stale review_token on unresolvable MUST be rejected and create zero escalations.
+    with pytest.raises(Exception, match="stale review_token"):
+        server.call_tool(
+            "scribeforge_submit_review_decision",
+            {
+                "page_index": item0["page_index"],
+                "pair_index": item0["pair_index"],
+                "choice": "unresolvable",
+                "review_token": "bogus-stale-token",
+                "agent_name": "agent-a",
+            },
+        )
+    assert store.list_active_escalations(pid) == []
+
+    # 2. Item leased by agent-a CANNOT be escalated by agent-b.
+    claimed = json.loads(
+        server.call_tool(
+            "scribeforge_claim_review_batch",
+            {"agent_name": "agent-a", "limit": 1, "ttl_seconds": 300},
+        )["content"][0]["text"]
+    )
+    assert claimed["claimed_count"] == 1
+    c0 = claimed["items"][0]
+    with pytest.raises(Exception, match="leased by another agent"):
+        server.call_tool(
+            "scribeforge_submit_review_decision",
+            {
+                "page_index": c0["page_index"],
+                "pair_index": c0["pair_index"],
+                "choice": "unresolvable",
+                "review_token": c0["review_token"],
+                "agent_name": "agent-b",
+            },
+        )
+    assert store.list_active_escalations(pid) == []
+    assert len(store.list_active_leases(pid)) == 1
+
+    # 3. Once a human adjudicates item1, neither unresolvable nor low-confidence may escalate it.
+    store.append_decision(
+        project_id=pid,
+        page_index=item1["page_index"],
+        pair_index=item1["pair_index"],
+        selected_text=item1["primary_text"],
+        actor=DecisionActor.HUMAN.value,
+        evidence_refs=("human:audit",),
+    )
+    with pytest.raises(Exception, match="already adjudicated by a human"):
+        server.call_tool(
+            "scribeforge_submit_review_decision",
+            {
+                "page_index": item1["page_index"],
+                "pair_index": item1["pair_index"],
+                "choice": "unresolvable",
+                "review_token": item1["review_token"],
+                "agent_name": "agent-a",
+            },
+        )
+    with pytest.raises(Exception, match="already adjudicated by a human"):
+        server.call_tool(
+            "scribeforge_submit_review_decision",
+            {
+                "page_index": item1["page_index"],
+                "pair_index": item1["pair_index"],
+                "choice": "primary",
+                "review_token": item1["review_token"],
+                "agent_name": "agent-a",
+                "confidence": 0.35,
+                "enforce_confidence_tier": True,
+            },
+        )
+    assert store.list_active_escalations(pid) == []
+
+
+def test_cross_verification_releases_lease_on_escalation_and_blocks_other_agent(
+    tmp_path: Path,
+) -> None:
+    """Cross-verification disagreement and degraded deferral MUST check and release leases."""
+    store_dir, store, pid = _build_multi_page_store(tmp_path, _default_escalation_specs(2))
+    server = ScribeForgeProofreadMCPServer(store_dir)
+
+    claimed = json.loads(
+        server.call_tool(
+            "scribeforge_claim_review_batch",
+            {"agent_name": "agent-a", "limit": 2, "ttl_seconds": 300},
+        )["content"][0]["text"]
+    )
+    assert claimed["claimed_count"] == 2
+    it0, it1 = claimed["items"][0], claimed["items"][1]
+
+    # Another agent cannot submit cross-verification on agent-a's leased item.
+    with pytest.raises(Exception, match="leased by another agent"):
+        server.call_tool(
+            "scribeforge_submit_cross_verification",
+            {
+                "page_index": it0["page_index"],
+                "pair_index": it0["pair_index"],
+                "review_token": it0["review_token"],
+                "primary_agent": "agent-intruder",
+                "primary_choice": "primary",
+                "verifier_agent": "agent-v",
+                "verifier_choice": "secondary",
+            },
+        )
+
+    # Disagreement by owning agent persists escalation AND releases its lease.
+    dis = json.loads(
+        server.call_tool(
+            "scribeforge_submit_cross_verification",
+            {
+                "page_index": it0["page_index"],
+                "pair_index": it0["pair_index"],
+                "review_token": it0["review_token"],
+                "lease_token": it0["lease_token"],
+                "primary_agent": "agent-a",
+                "primary_choice": "primary",
+                "verifier_agent": "agent-v",
+                "verifier_choice": "secondary",
+            },
+        )["content"][0]["text"]
+    )
+    assert dis["escalation_id"] > 0
+    assert len(store.list_active_leases(pid)) == 1
+
+    # Degraded single-agent deferral by owning agent also releases its lease.
+    deg = json.loads(
+        server.call_tool(
+            "scribeforge_submit_cross_verification",
+            {
+                "page_index": it1["page_index"],
+                "pair_index": it1["pair_index"],
+                "review_token": it1["review_token"],
+                "lease_token": it1["lease_token"],
+                "primary_agent": "agent-a",
+                "primary_choice": "primary",
+                "verifier_available": False,
+                "allow_degraded_single_agent_write": False,
+            },
+        )["content"][0]["text"]
+    )
+    assert deg["escalation_id"] > 0
+    assert len(store.list_active_leases(pid)) == 0
+
+
+def test_release_leases_conjunction_and_strict_bool_parsing(tmp_path: Path) -> None:
+    """Passing both owner_agent and lease_token requires BOTH to match; string 'false' is rejected."""
+    store_dir, store, pid = _build_multi_page_store(tmp_path, _default_escalation_specs(2))
+    server = ScribeForgeProofreadMCPServer(store_dir)
+
+    c_a = json.loads(
+        server.call_tool(
+            "scribeforge_claim_review_batch",
+            {"agent_name": "agent-a", "limit": 1, "ttl_seconds": 300},
+        )["content"][0]["text"]
+    )
+    c_b = json.loads(
+        server.call_tool(
+            "scribeforge_claim_review_batch",
+            {"agent_name": "agent-b", "offset": 1, "limit": 1, "ttl_seconds": 300},
+        )["content"][0]["text"]
+    )
+    token_b = c_b["items"][0]["lease_token"]
+    assert c_a["claimed_count"] == 1 and c_b["claimed_count"] == 1
+
+    # Mismatched owner_agent + lease_token must NOT release agent-b's lease.
+    mismatch = json.loads(
+        server.call_tool(
+            "scribeforge_manage_leases",
+            {"action": "release", "owner_agent": "agent-a", "lease_token": token_b},
+        )["content"][0]["text"]
+    )
+    assert mismatch["released_count"] == 0
+    assert mismatch["active_count"] == 2
+
+    # String "false" for force_all MUST be rejected rather than coerced to True.
+    with pytest.raises(ValueError, match="force_all must be a boolean"):
+        server.call_tool(
+            "scribeforge_manage_leases",
+            {"action": "release", "force_all": "false"},
+        )
+    assert len(store.list_active_leases(pid)) == 2
+
+
+def test_stale_escalations_excluded_after_newer_verification_run(tmp_path: Path) -> None:
+    """Re-verifying a page supersedes prior escalations so stale counts never leak to scorecard."""
+    store_dir = tmp_path / "reverify.scribeforge"
+    pages_dir = store_dir / "pages"
+    pages_dir.mkdir(parents=True)
+    _make_text_scan(pages_dir / "p0.png", sharp=True)
+    store = SQLiteStore(store_dir / "project.sqlite3")
+    store.initialize()
+    pid = store.create_project("Reverify Test", "reverify.pdf", "deadbeef02")
+    store.add_page(pid, 0, "pages/p0.png", 1000, 1400)
+    b0 = BoundingBox(0.1, 0.18, 0.75, 0.05)
+    p1 = store.record_ocr(
+        pid,
+        PageOCRResult(
+            0, "mineru", "1.0", (OCRLine("旧版正文：", b0, (OCRToken("旧版正文：", 0.91, b0),)),)
+        ),
+    )
+    s1 = store.record_ocr(
+        pid,
+        PageOCRResult(
+            0, "paddleocr", "1.0", (OCRLine("旧版正文:", b0, (OCRToken("旧版正文:", 0.88, b0),)),)
+        ),
+    )
+    align1 = PageAlignment(
+        0,
+        "mineru",
+        "paddleocr",
+        (
+            LineAlignment(
+                0,
+                0,
+                0.85,
+                0.0,
+                (AlignmentConflict(ConflictKind.PUNCTUATION, "：", ":", 4, 5, 4, 5),),
+            ),
+        ),
+    )
+    store.record_verification(
+        p1,
+        s1,
+        align1,
+        (PairRisk(0, 0.78, (RiskReason.PUNCTUATION_DISAGREEMENT,)),),
+        (ReviewCandidate(0, 0, 0.78, (RiskReason.PUNCTUATION_DISAGREEMENT,), b0),),
+    )
+    server = ScribeForgeProofreadMCPServer(store_dir)
+
+    item = json.loads(
+        server.call_tool("scribeforge_next_review_batch", {"limit": 5})["content"][0]["text"]
+    )["items"][0]
+    server.call_tool(
+        "scribeforge_submit_review_decision",
+        {
+            "page_index": item["page_index"],
+            "pair_index": item["pair_index"],
+            "choice": "unresolvable",
+            "review_token": item["review_token"],
+            "agent_name": "agent-a",
+        },
+    )
+    assert store.count_active_escalations_by_routing(pid) == {"human_unresolvable": 1}
+
+    # Record a newer OCR + verification run on page 0 -> old escalation is now stale.
+    b_main = BoundingBox(0.1, 0.18, 0.75, 0.05)
+    p2 = store.record_ocr(
+        pid,
+        PageOCRResult(
+            0,
+            "mineru",
+            "2.0",
+            (OCRLine("新版正文：", b_main, (OCRToken("新版正文：", 0.99, b_main),)),),
+        ),
+    )
+    s2 = store.record_ocr(
+        pid,
+        PageOCRResult(
+            0,
+            "paddleocr",
+            "2.0",
+            (OCRLine("新版正文:", b_main, (OCRToken("新版正文:", 0.95, b_main),)),),
+        ),
+    )
+    align2 = PageAlignment(
+        0,
+        "mineru",
+        "paddleocr",
+        (
+            LineAlignment(
+                0,
+                0,
+                0.85,
+                0.0,
+                (AlignmentConflict(ConflictKind.PUNCTUATION, "：", ":", 4, 5, 4, 5),),
+            ),
+        ),
+    )
+    risks2 = (PairRisk(0, 0.72, (RiskReason.PUNCTUATION_DISAGREEMENT,)),)
+    cands2 = (ReviewCandidate(0, 0, 0.72, (RiskReason.PUNCTUATION_DISAGREEMENT,), b_main),)
+    ver2 = store.record_verification(p2, s2, align2, risks2, cands2)
+    adjudicate_verification(store, pid, ver2)
+
+    assert store.count_active_escalations_by_routing(pid) == {}
+    assert store.list_active_escalations(pid) == []
+    scorecard = json.loads(
+        server.call_tool("scribeforge_adjudication_scorecard", {})["content"][0]["text"]
+    )
+    assert scorecard["active_escalations_count"] == 0

@@ -183,13 +183,15 @@ def test_mcp_stdio_handshake_and_error_handling(tmp_path: Path) -> None:
     assert responses[1] == {"jsonrpc": "2.0", "id": 2, "result": {}}
 
     tool_names = [t["name"] for t in responses[2]["result"]["tools"]]
-    assert len(tool_names) == 15
+    assert len(tool_names) == 17
     assert "scribeforge_project_summary" in tool_names
     assert "scribeforge_get_review_crop_image" in tool_names
     assert "scribeforge_get_visual_evidence" in tool_names
     assert "scribeforge_verify_pattern_samples" in tool_names
     assert "scribeforge_apply_pattern_decision" in tool_names
     assert "scribeforge_rollback_agent_batch" in tool_names
+    assert "scribeforge_list_escalations" in tool_names
+    assert "scribeforge_manage_leases" in tool_names
 
     assert responses[3]["id"] == 4
     assert responses[3]["error"]["code"] == -32601
@@ -477,7 +479,7 @@ def test_stdio_subprocess_real_handshake_and_clean_stdout(tmp_path: Path) -> Non
     assert parsed[0]["id"] == 1
     assert parsed[0]["result"]["protocolVersion"] == MCP_PROTOCOL_VERSION
     assert parsed[1]["id"] == 2
-    assert len(parsed[1]["result"]["tools"]) == 15
+    assert len(parsed[1]["result"]["tools"]) == 17
     assert parsed[2]["id"] == 3
     summary = json.loads(parsed[2]["result"]["content"][0]["text"])
     assert summary["unresolved_review_items"] == 3

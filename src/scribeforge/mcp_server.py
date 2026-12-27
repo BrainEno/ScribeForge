@@ -83,6 +83,16 @@ def _clean_tag(value: str, fallback: str = "") -> str:
     return "_".join(value.split()) or fallback
 
 
+def _parse_bool(value: Any, *, default: bool = False, field_name: str = "flag") -> bool:
+    """Parse a JSON boolean strictly so strings like ``"false"`` never coerce to ``True``."""
+
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    raise ValueError(f"{field_name} must be a boolean, got {type(value).__name__}")
+
+
 def _validate_agent_text(
     text: str,
     *,
@@ -179,61 +189,20 @@ def _record_agent_decision(
             )
         selected = custom_text
     elif choice == "unresolvable":
-        clean_agent_u = _clean_tag(agent_name, "mcp-agent")
-        clean_model_u = _clean_tag(model_name, "")
-        store.check_or_consume_lease(
-            project_id,
-            page_index,
-            pair_index,
-            agent_name=clean_agent_u,
-            lease_token=lease_token,
-            release_on_match=True,
-        )
-        pair_u = context.record.alignment.pairs[pair_index]
-        conflict_kind_u = (
-            pair_u.conflicts[0].kind.value
-            if pair_u.conflicts
-            else (context.risk.reasons[0].value if context.risk.reasons else "default")
-        )
-        esc_reason = rationale.strip() or "marked unresolvable by agent; retained in human queue"
-        escalation_id = store.record_agent_escalation(
-            project_id=project_id,
-            page_index=page_index,
-            pair_index=pair_index,
-            verification_id=context.record.id,
-            review_token=expected_token,
-            conflict_kind=conflict_kind_u,
-            routing="human_unresolvable",
-            tier=ConfidenceTier.UNRESOLVABLE.value,
-            agent_name=clean_agent_u,
-            model_name=clean_model_u,
-            suggested_choice="unresolvable",
-            suggested_text=None,
-            reported_confidence=confidence,
-            rationale=esc_reason,
-        )
-        return {
-            "status": "deferred",
-            "written": False,
-            "escalation_id": escalation_id,
-            "tier": ConfidenceTier.UNRESOLVABLE.value,
-            "routing": "human_unresolvable",
-            "page_index": page_index,
-            "pair_index": pair_index,
-            "reason": esc_reason,
-        }
+        selected = None
     else:
         raise ValueError(
             f"unsupported choice: {choice!r} (expected primary, secondary, custom, or unresolvable)"
         )
 
-    _validate_agent_text(
-        selected,
-        primary_text=context.primary_text,
-        secondary_text=context.secondary_text,
-        choice=choice,
-        allow_large_rewrite=allow_large_rewrite,
-    )
+    if selected is not None:
+        _validate_agent_text(
+            selected,
+            primary_text=context.primary_text,
+            secondary_text=context.secondary_text,
+            choice=choice,
+            allow_large_rewrite=allow_large_rewrite,
+        )
 
     if require_review_token and not review_token:
         raise AgentDecisionGuardError(
@@ -248,6 +217,24 @@ def _record_agent_decision(
             code="stale_review_token",
             retryable=True,
         )
+
+    # Protect existing human decisions (and require_undecided) BEFORE consuming leases or escalating.
+    existing = store.latest_decision_for_verification(
+        project_id, page_index, pair_index, verification_id=context.record.id
+    )
+    if existing is not None:
+        if existing.actor == DecisionActor.HUMAN.value:
+            raise AgentDecisionGuardError(
+                "item was already adjudicated by a human reviewer; agent cannot overwrite",
+                code="human_decision_protected",
+                retryable=False,
+            )
+        if require_undecided:
+            raise AgentDecisionGuardError(
+                "a decision already exists for this page and pair",
+                code="already_decided",
+                retryable=False,
+            )
 
     clean_agent = _clean_tag(agent_name, "mcp-agent")
     clean_model = _clean_tag(model_name, "")
@@ -273,6 +260,37 @@ def _record_agent_decision(
         if pair.conflicts
         else (context.risk.reasons[0].value if context.risk.reasons else "default")
     )
+
+    if choice == "unresolvable":
+        esc_reason = rationale.strip() or "marked unresolvable by agent; retained in human queue"
+        escalation_id = store.record_agent_escalation(
+            project_id=project_id,
+            page_index=page_index,
+            pair_index=pair_index,
+            verification_id=context.record.id,
+            review_token=expected_token,
+            conflict_kind=conflict_kind,
+            routing="human_unresolvable",
+            tier=ConfidenceTier.UNRESOLVABLE.value,
+            agent_name=clean_agent,
+            model_name=clean_model,
+            suggested_choice="unresolvable",
+            suggested_text=None,
+            reported_confidence=confidence,
+            rationale=esc_reason,
+        )
+        return {
+            "status": "deferred",
+            "written": False,
+            "escalation_id": escalation_id,
+            "tier": ConfidenceTier.UNRESOLVABLE.value,
+            "routing": "human_unresolvable",
+            "page_index": page_index,
+            "pair_index": pair_index,
+            "reason": esc_reason,
+        }
+
+    assert selected is not None
     calibrated = compute_calibrated_thresholds(store, project_id)
     tier_info = classify_confidence_tier(
         reported_confidence=confidence,
@@ -314,24 +332,6 @@ def _record_agent_decision(
             "agent": clean_agent,
             "model": clean_model,
         }
-
-    # Protect existing human decisions explicitly even if require_undecided is False.
-    existing = store.latest_decision_for_verification(
-        project_id, page_index, pair_index, verification_id=context.record.id
-    )
-    if existing is not None:
-        if existing.actor == DecisionActor.HUMAN.value:
-            raise AgentDecisionGuardError(
-                "item was already adjudicated by a human reviewer; agent cannot overwrite",
-                code="human_decision_protected",
-                retryable=False,
-            )
-        if require_undecided:
-            raise AgentDecisionGuardError(
-                "a decision already exists for this page and pair",
-                code="already_decided",
-                retryable=False,
-            )
 
     expected_page = store.verification_page_record(project_id, context.record.id)
     if expected_page.page_index != page_index:
@@ -823,6 +823,7 @@ class ScribeForgeProofreadMCPServer:
                         "verifier_confidence": {"type": "number", "minimum": 0, "maximum": 1},
                         "verifier_rationale": {"type": "string", "default": ""},
                         "allow_degraded_single_agent_write": {"type": "boolean", "default": False},
+                        "lease_token": {"type": "string"},
                         "batch_id": {"type": "string"},
                     },
                 },
@@ -1572,8 +1573,12 @@ class ScribeForgeProofreadMCPServer:
         risk_filter = str(args.get("risk_filter", "all"))
         page_start = args.get("page_start")
         page_end = args.get("page_end")
-        include_furniture = bool(args.get("include_page_furniture", False))
-        include_escalated = bool(args.get("include_escalated", False))
+        include_furniture = _parse_bool(
+            args.get("include_page_furniture"), default=False, field_name="include_page_furniture"
+        )
+        include_escalated = _parse_bool(
+            args.get("include_escalated"), default=False, field_name="include_escalated"
+        )
 
         store, pid = self._open_store()
         queued = review_queue(store, pid, include_page_furniture=include_furniture)
@@ -1650,8 +1655,12 @@ class ScribeForgeProofreadMCPServer:
         risk_filter = str(args.get("risk_filter", "all"))
         page_start = args.get("page_start")
         page_end = args.get("page_end")
-        include_furniture = bool(args.get("include_page_furniture", False))
-        include_escalated = bool(args.get("include_escalated", False))
+        include_furniture = _parse_bool(
+            args.get("include_page_furniture"), default=False, field_name="include_page_furniture"
+        )
+        include_escalated = _parse_bool(
+            args.get("include_escalated"), default=False, field_name="include_escalated"
+        )
 
         store, pid = self._open_store()
         queued = review_queue(store, pid, include_page_furniture=include_furniture)
@@ -1928,8 +1937,15 @@ class ScribeForgeProofreadMCPServer:
             None if args.get("primary_confidence") is None else float(args["primary_confidence"])
         )
         primary_rationale = str(args.get("primary_rationale", ""))
-        verifier_available = bool(args.get("verifier_available", True))
-        allow_degraded_write = bool(args.get("allow_degraded_single_agent_write", False))
+        verifier_available = _parse_bool(
+            args.get("verifier_available"), default=True, field_name="verifier_available"
+        )
+        allow_degraded_write = _parse_bool(
+            args.get("allow_degraded_single_agent_write"),
+            default=False,
+            field_name="allow_degraded_single_agent_write",
+        )
+        lease_token = None if args.get("lease_token") is None else str(args["lease_token"])
         batch_id = str(args.get("batch_id") or f"xver-{uuid.uuid4().hex[:12]}")
 
         context = _pair_context(store, pid, page_index, pair_index)
@@ -1998,6 +2014,7 @@ class ScribeForgeProofreadMCPServer:
                     extra_refs=("mcp_xver:degraded_single_agent",),
                     confidence=primary_conf,
                     batch_id=batch_id,
+                    lease_token=lease_token,
                 )
                 decision_id = int(res["decision_id"])
                 final_status = "degraded_accepted"
@@ -2014,6 +2031,35 @@ class ScribeForgeProofreadMCPServer:
 
             escalation_id: int | None = None
             if decision_id is None:
+                existing_x = store.latest_decision_for_verification(
+                    pid, page_index, pair_index, verification_id=context.record.id
+                )
+                if existing_x is not None:
+                    if existing_x.actor == DecisionActor.HUMAN.value:
+                        raise AgentDecisionGuardError(
+                            "item was already adjudicated by a human reviewer; agent cannot overwrite",
+                            code="human_decision_protected",
+                            retryable=False,
+                        )
+                    raise AgentDecisionGuardError(
+                        "a decision already exists for this page and pair",
+                        code="already_decided",
+                        retryable=False,
+                    )
+                lease_ok_x, lease_err_x = store.check_or_consume_lease(
+                    pid,
+                    page_index,
+                    pair_index,
+                    agent_name=primary_agent,
+                    lease_token=lease_token,
+                    release_on_match=True,
+                )
+                if not lease_ok_x:
+                    raise AgentDecisionGuardError(
+                        lease_err_x or "item is leased by another agent",
+                        code="lease_conflict",
+                        retryable=True,
+                    )
                 pair_x = context.record.alignment.pairs[pair_index]
                 conflict_kind_x = (
                     pair_x.conflicts[0].kind.value
@@ -2108,6 +2154,7 @@ class ScribeForgeProofreadMCPServer:
                 ),
                 confidence=primary_conf,
                 batch_id=batch_id,
+                lease_token=lease_token,
             )
             decision_id = int(res["decision_id"])
             store.upsert_agent_batch(
@@ -2152,6 +2199,35 @@ class ScribeForgeProofreadMCPServer:
             }
 
         # Disagreement -> NEVER auto-write; defer cleanly to human queue.
+        existing_d = store.latest_decision_for_verification(
+            pid, page_index, pair_index, verification_id=context.record.id
+        )
+        if existing_d is not None:
+            if existing_d.actor == DecisionActor.HUMAN.value:
+                raise AgentDecisionGuardError(
+                    "item was already adjudicated by a human reviewer; agent cannot overwrite",
+                    code="human_decision_protected",
+                    retryable=False,
+                )
+            raise AgentDecisionGuardError(
+                "a decision already exists for this page and pair",
+                code="already_decided",
+                retryable=False,
+            )
+        lease_ok_d, lease_err_d = store.check_or_consume_lease(
+            pid,
+            page_index,
+            pair_index,
+            agent_name=primary_agent,
+            lease_token=lease_token,
+            release_on_match=True,
+        )
+        if not lease_ok_d:
+            raise AgentDecisionGuardError(
+                lease_err_d or "item is leased by another agent",
+                code="lease_conflict",
+                retryable=True,
+            )
         reason = (
             f"{primary_agent} chose {primary_choice!r} ({primary_rationale or primary_text[:30]}) "
             f"vs {verifier_agent} chose {verifier_choice!r} ({verifier_rationale or verifier_text[:30]})"
@@ -2343,9 +2419,12 @@ class ScribeForgeProofreadMCPServer:
             score: float | None = None
             try:
                 detail = review_detail(store, pid, int(row["page_index"]), int(row["pair_index"]))
-                primary_text = detail.primary_text
-                secondary_text = detail.secondary_text
-                score = detail.score
+                if detail.verification_id == int(row["verification_id"]) and (
+                    not row["review_token"] or detail.review_token == str(row["review_token"])
+                ):
+                    primary_text = detail.primary_text
+                    secondary_text = detail.secondary_text
+                    score = detail.score
             except (ValueError, KeyError, IndexError):
                 pass
             enriched.append(
@@ -2382,7 +2461,7 @@ class ScribeForgeProofreadMCPServer:
                 pid,
                 owner_agent=(None if args.get("owner_agent") is None else str(args["owner_agent"])),
                 lease_token=(None if args.get("lease_token") is None else str(args["lease_token"])),
-                force_all=bool(args.get("force_all", False)),
+                force_all=_parse_bool(args.get("force_all"), default=False, field_name="force_all"),
             )
             leases = store.list_active_leases(pid)
             by_owner = Counter(str(lease["owner_agent"]) for lease in leases)

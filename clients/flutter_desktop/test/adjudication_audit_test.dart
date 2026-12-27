@@ -66,7 +66,7 @@ class _FakeAuditCliExecutor implements ScribeForgeCliExecutor {
           'active_escalations_count': 2,
           'escalations_by_routing': <String, int>{
             'human_unresolvable': 1,
-            'human_low_confidence': 1,
+            'defer_to_human': 1,
           },
           'active_leases_count': leasesReleased ? 0 : 2,
           'calibrated_thresholds': <String, Object?>{
@@ -312,7 +312,7 @@ class _FakeAuditCliExecutor implements ScribeForgeCliExecutor {
           'verification_id': 12,
           'review_token': 'tok-302',
           'conflict_kind': 'proper_noun',
-          'routing': 'human_low_confidence',
+          'routing': 'defer_to_human',
           'tier': 'LOW_CONFIDENCE',
           'agent_name': 'opencode',
           'model_name': 'qwen2.5-vl-7b',
@@ -335,7 +335,7 @@ class _FakeAuditCliExecutor implements ScribeForgeCliExecutor {
           'total_active': allItems.length,
           'by_routing': <String, int>{
             'human_unresolvable': 1,
-            'human_low_confidence': 1,
+            'defer_to_human': 1,
           },
           'items': filtered,
         }),
@@ -747,10 +747,11 @@ void main() {
     expect(escAll.items.first.routingLabel, '无法辨认');
 
     final escFiltered = await service.fetchEscalations(
-      routing: 'human_low_confidence',
+      routing: 'defer_to_human',
     );
     expect(escFiltered.items, hasLength(1));
     expect(escFiltered.items.single.escalationId, 302);
+    expect(escFiltered.items.single.routingLabel, '低置信度 / 人工复核');
     expect(escFiltered.items.single.suggestedText, '顾维钧');
 
     final leases = await service.fetchLeases();

@@ -14,10 +14,18 @@ auto-adjudicate (e.g. ``unresolvable``, ``low_confidence``, ``cross_verify_requi
 
 from __future__ import annotations
 
+import math
 import sqlite3
 from typing import Any
 
 from ._base import _SQLiteStoreBase
+
+_LATEST_VERIFICATION_SQL = (
+    "ae.verification_id = ("
+    "SELECT MAX(vr.id) FROM verification_runs vr "
+    "JOIN pages p ON p.id = vr.page_id "
+    "WHERE p.project_id = ae.project_id AND p.page_index = ae.page_index)"
+)
 
 V24_ESCALATION_DDL: tuple[str, ...] = (
     """
@@ -88,6 +96,11 @@ class _AdjudicationEscalationMixin(_SQLiteStoreBase):
         clean_routing = routing.strip()
         if not clean_routing:
             raise ValueError("routing must not be empty")
+        clean_conf: float | None = None
+        if reported_confidence is not None:
+            clean_conf = float(reported_confidence)
+            if not math.isfinite(clean_conf) or not (0.0 <= clean_conf <= 1.0):
+                raise ValueError("reported_confidence must be a finite float in [0.0, 1.0]")
         with self._connection() as connection:
             version = int(connection.execute("PRAGMA user_version").fetchone()[0])
             if version < 24:
@@ -126,7 +139,7 @@ class _AdjudicationEscalationMixin(_SQLiteStoreBase):
                     model_name.strip(),
                     suggested_choice.strip(),
                     suggested_text,
-                    reported_confidence,
+                    clean_conf,
                     rationale.strip()[:500],
                 ),
             )
@@ -139,10 +152,10 @@ class _AdjudicationEscalationMixin(_SQLiteStoreBase):
             if int(connection.execute("PRAGMA user_version").fetchone()[0]) < 24:
                 return {}
             rows = connection.execute(
-                """
-                SELECT page_index, pair_index, review_token
-                FROM agent_escalations
-                WHERE project_id = ? AND is_active = 1
+                f"""
+                SELECT ae.page_index, ae.pair_index, ae.review_token
+                FROM agent_escalations ae
+                WHERE ae.project_id = ? AND ae.is_active = 1 AND {_LATEST_VERIFICATION_SQL}
                 """,
                 (project_id,),
             ).fetchall()
@@ -162,21 +175,21 @@ class _AdjudicationEscalationMixin(_SQLiteStoreBase):
         with self._connection() as connection:
             if int(connection.execute("PRAGMA user_version").fetchone()[0]) < 24:
                 return []
-            clauses = ["project_id = ?", "is_active = 1"]
+            clauses = ["ae.project_id = ?", "ae.is_active = 1", _LATEST_VERIFICATION_SQL]
             params: list[Any] = [project_id]
             if routing is not None and routing.strip():
-                clauses.append("routing = ?")
+                clauses.append("ae.routing = ?")
                 params.append(routing.strip())
             params.append(max(1, int(limit)))
             rows = connection.execute(
                 f"""
-                SELECT id, project_id, page_index, pair_index, verification_id,
-                       review_token, conflict_kind, routing, tier,
-                       agent_name, model_name, suggested_choice, suggested_text,
-                       reported_confidence, rationale, created_at
-                FROM agent_escalations
+                SELECT ae.id, ae.project_id, ae.page_index, ae.pair_index, ae.verification_id,
+                       ae.review_token, ae.conflict_kind, ae.routing, ae.tier,
+                       ae.agent_name, ae.model_name, ae.suggested_choice, ae.suggested_text,
+                       ae.reported_confidence, ae.rationale, ae.created_at
+                FROM agent_escalations ae
                 WHERE {" AND ".join(clauses)}
-                ORDER BY page_index ASC, pair_index ASC, id DESC
+                ORDER BY ae.page_index ASC, ae.pair_index ASC, ae.id DESC
                 LIMIT ?
                 """,
                 params,
@@ -216,12 +229,12 @@ class _AdjudicationEscalationMixin(_SQLiteStoreBase):
             if int(connection.execute("PRAGMA user_version").fetchone()[0]) < 24:
                 return {}
             rows = connection.execute(
-                """
-                SELECT routing, COUNT(*) AS cnt
-                FROM agent_escalations
-                WHERE project_id = ? AND is_active = 1
-                GROUP BY routing
-                ORDER BY cnt DESC, routing ASC
+                f"""
+                SELECT ae.routing, COUNT(*) AS cnt
+                FROM agent_escalations ae
+                WHERE ae.project_id = ? AND ae.is_active = 1 AND {_LATEST_VERIFICATION_SQL}
+                GROUP BY ae.routing
+                ORDER BY cnt DESC, ae.routing ASC
                 """,
                 (project_id,),
             ).fetchall()

@@ -231,13 +231,17 @@ class _AdjudicationAuditScreenState extends State<AdjudicationAuditScreen>
     );
     if (proceed != true || !mounted) return;
 
-    setState(() => _busyReleaseLeases = true);
+    final reqId = ++_leasesReq;
+    setState(() {
+      _busyReleaseLeases = true;
+      _leasesError = null;
+    });
     try {
       final result = await widget.service.releaseLeases(
         ownerAgent: ownerAgent,
         forceAll: forceAll,
       );
-      if (!mounted) return;
+      if (!mounted || reqId != _leasesReq) return;
       setState(() => _leases = result);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -246,11 +250,13 @@ class _AdjudicationAuditScreenState extends State<AdjudicationAuditScreen>
       );
       unawaited(_loadScorecard());
     } on Object catch (error) {
-      if (!mounted) return;
+      if (!mounted || reqId != _leasesReq) return;
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text('释放租约失败：$error')));
     } finally {
-      if (mounted) setState(() => _busyReleaseLeases = false);
+      if (mounted && reqId == _leasesReq) {
+        setState(() => _busyReleaseLeases = false);
+      }
     }
   }
 
@@ -682,6 +688,15 @@ class _AdjudicationAuditScreenState extends State<AdjudicationAuditScreen>
         if (_leases != null && _leases!.activeCount > 0) ...<Widget>[
           const SizedBox(height: ScribeSpacing.x4),
           _buildActiveLeasesCard(context, _leases!),
+        ] else if (_leasesError != null) ...<Widget>[
+          const SizedBox(height: ScribeSpacing.x3),
+          Text(
+            '读取活跃租约失败：$_leasesError',
+            key: const ValueKey('audit-leases-error-banner'),
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: Theme.of(context).colorScheme.error,
+            ),
+          ),
         ],
         const SizedBox(height: ScribeSpacing.x4),
         Text('动态校准阈值策略', style: Theme.of(context).textTheme.titleMedium),
@@ -1344,13 +1359,22 @@ class _AdjudicationAuditScreenState extends State<AdjudicationAuditScreen>
   Widget _buildEscalationsTab(BuildContext context) {
     final report = _escalations;
     final scheme = Theme.of(context).colorScheme;
-    const routingOptions = <(String?, String)>[
+    const baseRoutingCodes = <String>[
+      'human_unresolvable',
+      'defer_to_human',
+      'cross_verify',
+      'human_cross_verify_required',
+      'human_cross_verify_disagreement',
+    ];
+    final extraCodes = <String>[
+      if (report != null)
+        for (final key in report.byRouting.keys)
+          if (!baseRoutingCodes.contains(key)) key,
+    ];
+    final routingOptions = <(String?, String)>[
       (null, '全部'),
-      ('human_unresolvable', '无法辨认'),
-      ('human_low_confidence', '置信度过低'),
-      ('human_cross_verify_required', '需交叉复核'),
-      ('human_cross_verify_disagreement', '交叉复核分歧'),
-      ('human_policy_suspended', '策略已暂停'),
+      for (final code in <String>[...baseRoutingCodes, ...extraCodes])
+        (code, AgentEscalationItem.routingLabelFor(code)),
     ];
 
     return Column(
@@ -1383,7 +1407,10 @@ class _AdjudicationAuditScreenState extends State<AdjudicationAuditScreen>
             ),
           ),
         ),
-        const Divider(height: 1),
+        if (_loadingEscalations && report != null)
+          const LinearProgressIndicator(minHeight: 2)
+        else
+          const Divider(height: 1),
         Expanded(
           child: _loadingEscalations && report == null
               ? const Center(child: CircularProgressIndicator())

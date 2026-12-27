@@ -803,13 +803,17 @@ class AgentEscalationItem {
   final String? secondaryText;
   final double? score;
 
-  String get routingLabel => switch (routing) {
+  String get routingLabel => routingLabelFor(routing);
+
+  static String routingLabelFor(String code) => switch (code) {
     'human_unresolvable' => '无法辨认',
-    'human_low_confidence' => '置信度过低',
-    'human_cross_verify_required' => '需交叉复核',
+    'defer_to_human' => '低置信度 / 人工复核',
+    'cross_verify' => '待交叉复核',
+    'human_cross_verify_required' => '无副模型降级',
     'human_cross_verify_disagreement' => '交叉复核分歧',
+    'human_low_confidence' => '置信度过低',
     'human_policy_suspended' => '策略已暂停',
-    _ => routing,
+    _ => code,
   };
 }
 

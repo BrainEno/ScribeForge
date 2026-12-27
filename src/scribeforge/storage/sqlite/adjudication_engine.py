@@ -442,6 +442,11 @@ class _AdjudicationEngineRepositoryMixin(_SQLiteStoreBase):
                     "DELETE FROM agent_leases WHERE project_id = ?",
                     (project_id,),
                 )
+            elif clean_token is not None and clean_owner is not None:
+                cur = connection.execute(
+                    "DELETE FROM agent_leases WHERE project_id = ? AND owner_agent = ? AND lease_token = ?",
+                    (project_id, clean_owner, clean_token),
+                )
             elif clean_token is not None:
                 cur = connection.execute(
                     "DELETE FROM agent_leases WHERE project_id = ? AND lease_token = ?",
