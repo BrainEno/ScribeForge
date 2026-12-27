@@ -205,6 +205,41 @@ class ReviewHistoryRecord {
     return null;
   }
 
+  String? _mcpRefValue(String prefix) {
+    if (!isMcpAgentDecision) return null;
+    for (final ref in evidenceRefs) {
+      if (ref.startsWith(prefix)) {
+        final value = ref.substring(prefix.length).trim();
+        if (value.isEmpty || _kControlChars.hasMatch(value)) {
+          return null;
+        }
+        return value;
+      }
+    }
+    return null;
+  }
+
+  /// Model identifier tagged by MCP (e.g. `mcp_model:qwen2.5-vl-7b`).
+  String? get mcpModelName => _mcpRefValue('mcp_model:');
+
+  /// Confidence tier tagged by the Autonomous Visual Adjudication Engine.
+  String? get mcpConfidenceTier => _mcpRefValue('mcp_tier:');
+
+  /// Localized short badge label for [mcpConfidenceTier].
+  String? get mcpConfidenceTierLabel => switch (mcpConfidenceTier) {
+    'HIGH_CONFIDENCE' => '高置信',
+    'MEDIUM_CONFIDENCE' => '中置信复核',
+    'LOW_CONFIDENCE' => '低置信',
+    'UNRESOLVABLE' => '无法判定',
+    _ => null,
+  };
+
+  /// Batch identifier tagged by MCP (`mcp_batch:...`) for append-only rollback.
+  String? get mcpBatchId => _mcpRefValue('mcp_batch:');
+
+  /// Secondary verifier agent tagged by dual-agent cross-verification.
+  String? get mcpVerifierAgent => _mcpRefValue('mcp_verifier:');
+
   ReviewDecisionOrigin get origin {
     if (actor == ReviewHistoryActor.human.value) {
       return ReviewDecisionOrigin.human;

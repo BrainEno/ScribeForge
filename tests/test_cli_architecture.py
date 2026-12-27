@@ -77,6 +77,7 @@ EXPECTED_SUBCOMMANDS = {
     "ocr-evidence",
     "review-history",
     "mcp-server",
+    "adjudication-audit",
     "resolve",
     "textless-preview",
     "confirm",

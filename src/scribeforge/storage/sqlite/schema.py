@@ -1,4 +1,4 @@
-"""SQLite schema creation and incremental migrations (v1 through v21)."""
+"""SQLite schema creation and incremental migrations (v1 through v22)."""
 
 from __future__ import annotations
 
@@ -99,6 +99,31 @@ class _SchemaMixin(_SQLiteStoreBase):
                 self._migrate_v20(connection)
             if version < 21:
                 self._migrate_v21(connection)
+            if version < 22:
+                self._migrate_v22(connection)
+
+    @staticmethod
+    def _migrate_v22(connection: sqlite3.Connection) -> None:
+        """Add append-only autonomous visual adjudication engine tables.
+
+        All tables are strictly additive and leave historical OCR evidence and
+        decision rows untouched. ``decision_rollbacks`` records append-only
+        reversals so rolled-back agent decisions are excluded from active latest
+        queries while preserving the full audit log.
+        """
+
+        from .adjudication_engine import V22_ADJUDICATION_DDL
+
+        connection.execute("SAVEPOINT autonomous_adjudication_v22")
+        try:
+            for statement in V22_ADJUDICATION_DDL:
+                connection.execute(statement)
+            connection.execute("PRAGMA user_version = 22")
+        except Exception:
+            connection.execute("ROLLBACK TO autonomous_adjudication_v22")
+            connection.execute("RELEASE autonomous_adjudication_v22")
+            raise
+        connection.execute("RELEASE autonomous_adjudication_v22")
 
     @staticmethod
     def _migrate_v21(connection: sqlite3.Connection) -> None:

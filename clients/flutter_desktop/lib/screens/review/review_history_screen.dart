@@ -381,6 +381,10 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
             ? record.mcpAgentName
             : null;
         final choice = record.mcpChoice;
+        final modelName = record.mcpModelName;
+        final tierLabel = record.mcpConfidenceTierLabel;
+        final verifier = record.mcpVerifierAgent;
+        final batchId = record.mcpBatchId;
         return Card(
           margin: const EdgeInsets.symmetric(
             horizontal: ScribeSpacing.x3,
@@ -390,6 +394,7 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
             key: ValueKey('history-decision-${record.id}'),
             title: Wrap(
               spacing: ScribeSpacing.x2,
+              runSpacing: ScribeSpacing.x1,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: <Widget>[
                 Text('#${record.id} · ${record.location}'),
@@ -405,12 +410,58 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
                     ),
                     child: Text(
                       'AI Agent: $agentBadge'
+                      '${modelName == null ? '' : ' · $modelName'}'
                       '${choice == null ? '' : ' ($choice)'}',
                       style: const TextStyle(
                         fontSize: ScribeType.micro,
                         color: ScribePalette.info,
                         fontWeight: FontWeight.w600,
                       ),
+                    ),
+                  ),
+                if (tierLabel != null)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: ScribeSpacing.x15,
+                      vertical: ScribeSpacing.x05,
+                    ),
+                    decoration: BoxDecoration(
+                      color: ScribePalette.successSurface,
+                      borderRadius: BorderRadius.circular(ScribeRadii.chip),
+                    ),
+                    child: Text(
+                      tierLabel,
+                      style: const TextStyle(
+                        fontSize: ScribeType.micro,
+                        color: ScribePalette.success,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                if (verifier != null)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: ScribeSpacing.x15,
+                      vertical: ScribeSpacing.x05,
+                    ),
+                    decoration: BoxDecoration(
+                      color: ScribePalette.surfaceMuted,
+                      borderRadius: BorderRadius.circular(ScribeRadii.chip),
+                    ),
+                    child: Text(
+                      '交叉复核: $verifier',
+                      style: const TextStyle(
+                        fontSize: ScribeType.micro,
+                        color: ScribePalette.mutedInk,
+                      ),
+                    ),
+                  ),
+                if (batchId != null)
+                  Text(
+                    '批次 $batchId',
+                    style: const TextStyle(
+                      fontSize: ScribeType.micro,
+                      color: ScribePalette.mutedInk,
                     ),
                   ),
               ],

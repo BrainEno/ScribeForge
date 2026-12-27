@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:scribeforge_desktop/models/mcp_agent_config.dart';
+import 'package:scribeforge_desktop/models/review_history.dart';
 import 'package:scribeforge_desktop/screens/mcp_agent_setup_dialog.dart';
 
 void main() {
@@ -75,14 +76,54 @@ void main() {
       expect(fullPrompt, contains('《V.》'));
       expect(fullPrompt, contains('3848'));
       expect(fullPrompt, contains('scribeforge_get_review_crop_image'));
+      expect(fullPrompt, contains('scribeforge_get_visual_evidence'));
+      expect(fullPrompt, contains('scribeforge_verify_pattern_samples'));
+      expect(fullPrompt, contains('scribeforge_submit_cross_verification'));
       expect(fullPrompt, contains('scribeforge_submit_batch_decisions'));
+      expect(fullPrompt, contains('scribeforge_rollback_agent_batch'));
 
       final fastPrompt = McpAgentConfigBuilder.buildUniversalPrompt(
         mode: McpProofreadingPromptMode.repeatedPatternsOnly,
         projectTitle: 'V.',
       );
       expect(fastPrompt, contains('scribeforge_list_repeated_patterns'));
+      expect(fastPrompt, contains('scribeforge_verify_pattern_samples'));
       expect(fastPrompt, contains('dry_run=true'));
+    });
+
+    test('parses Autonomous Visual Adjudication provenance tags on ReviewHistoryRecord', () {
+      const record = ReviewHistoryRecord(
+        id: 42,
+        pageIndex: 2,
+        pairIndex: 1,
+        actor: 'vlm',
+        createdAt: '2026-12-27T02:00:00Z',
+        text: '他说：天快亮了。',
+        textTruncated: false,
+        evidenceRefs: <String>[
+          'verification:1',
+          'mcp_agent:opencode-vision',
+          'mcp_model:qwen2.5-vl-7b',
+          'mcp_choice:secondary',
+          'mcp_tier:HIGH_CONFIDENCE',
+          'mcp_batch:batch-abc123',
+          'mcp_verifier:glm-4v-checker',
+        ],
+        citationInvalid: false,
+        verificationId: 1,
+        currentVerificationId: 1,
+        binding: ReviewHistoryBinding.current,
+        latestForPair: true,
+        previousDecisionId: null,
+        riskScore: 0.52,
+        riskReasons: <String>['text_disagreement'],
+      );
+      expect(record.isMcpAgentDecision, isTrue);
+      expect(record.mcpModelName, 'qwen2.5-vl-7b');
+      expect(record.mcpConfidenceTier, 'HIGH_CONFIDENCE');
+      expect(record.mcpConfidenceTierLabel, '高置信');
+      expect(record.mcpBatchId, 'batch-abc123');
+      expect(record.mcpVerifierAgent, 'glm-4v-checker');
     });
   });
 
@@ -176,6 +217,26 @@ void main() {
           find.byKey(const ValueKey('mcp-config-preview')),
         );
         expect(claudeConfig.data, contains('"mcpServers"'));
+
+        // Expand collapsed-by-default advanced policy & rollback section.
+        expect(
+          find.byKey(const ValueKey('mcp-copy-rollback-cli')),
+          findsNothing,
+        );
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('mcp-advanced-policy-tile')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('mcp-advanced-policy-tile')),
+        );
+        await tester.pumpAndSettle();
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('mcp-copy-rollback-cli')),
+        );
+        await tester.tap(find.byKey(const ValueKey('mcp-copy-rollback-cli')));
+        await tester.pumpAndSettle();
+        expect(clipboardWrites.last, contains('adjudication-audit'));
+        expect(clipboardWrites.last, contains('--action rollback'));
       },
     );
   });
