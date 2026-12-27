@@ -79,6 +79,12 @@ extension _WorkspaceOutput on _UnifiedWorkspaceState {
             storePath: store,
             projectId: projectId,
           ),
+          auditService: AdjudicationAuditService(
+            executor: _cliExecutor,
+            executable: _cliExecutable,
+            storePath: store,
+            projectId: projectId,
+          ),
           options: ExportReadinessOptions(
             strict: _exportStrictAcceptance,
             includePageFurniture: _exportIncludePageFurniture,

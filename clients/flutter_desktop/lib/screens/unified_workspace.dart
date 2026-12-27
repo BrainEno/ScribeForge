@@ -27,6 +27,7 @@ import '../models/runtime_status.dart';
 import '../services/backend_diagnostics.dart';
 import '../services/backend_environment.dart';
 import '../services/backend_resolver.dart';
+import '../services/adjudication_audit_service.dart';
 import '../services/book_diagnosis_service.dart';
 import '../services/candidate_comparison_store.dart';
 import '../services/cli_executor.dart';

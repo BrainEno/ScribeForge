@@ -3,9 +3,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../models/adjudication_audit.dart';
 import '../../models/export_readiness.dart';
+import '../../services/adjudication_audit_service.dart';
 import '../../services/export_readiness_service.dart';
 import '../evidence/ocr_evidence_list.dart';
+import '../review/adjudication_audit_screen.dart';
 import '../../theme/scribe_theme.dart';
 
 enum ExportReadinessDestination {
@@ -30,11 +33,13 @@ class ExportReadinessScreen extends StatefulWidget {
     super.key,
     required this.service,
     required this.options,
+    this.auditService,
     this.sourceMatches = true,
   });
 
   final ExportReadinessService service;
   final ExportReadinessOptions options;
+  final AdjudicationAuditService? auditService;
   final bool sourceMatches;
 
   @override
@@ -43,6 +48,7 @@ class ExportReadinessScreen extends StatefulWidget {
 
 class _ExportReadinessScreenState extends State<ExportReadinessScreen> {
   ExportReadinessReport? _report;
+  AdjudicationScorecard? _scorecard;
   late ExportReadinessOptions _options;
   ExportIssueKind? _kind;
   bool _loading = false;
@@ -64,17 +70,47 @@ class _ExportReadinessScreenState extends State<ExportReadinessScreen> {
       _loading = true;
       _error = null;
       _report = null;
+      _scorecard = null;
       if (options != null) _kind = null;
     });
+    final scorecardFuture = _tryFetchScorecard();
     try {
       final report = await widget.service.check(requested);
+      final scorecard = await scorecardFuture;
       if (!mounted || request != _request) return;
-      setState(() => _report = report);
+      setState(() {
+        _report = report;
+        _scorecard = scorecard;
+      });
     } on Object catch (error) {
       if (mounted && request == _request) setState(() => _error = '$error');
     } finally {
       if (mounted && request == _request) setState(() => _loading = false);
     }
+  }
+
+  Future<AdjudicationScorecard?> _tryFetchScorecard() async {
+    final auditService = widget.auditService;
+    if (auditService == null) return null;
+    try {
+      return await auditService.fetchScorecard();
+    } on Object {
+      // Optional enrichment: never block export readiness when an older core
+      // or minimal test stub does not implement `adjudication-audit`.
+      return null;
+    }
+  }
+
+  Future<void> _openAuditConsole() async {
+    final auditService = widget.auditService;
+    if (auditService == null) return;
+    await showAdjudicationAuditConsole(
+      context,
+      service: auditService,
+      projectTitle: _report?.title,
+    );
+    if (!mounted) return;
+    await _check();
   }
 
   Future<void> _filterPage() async {
@@ -147,6 +183,13 @@ class _ExportReadinessScreenState extends State<ExportReadinessScreen> {
           _ReadinessVerdict(report: report),
           if (report.summary case final summary?)
             _SummaryMetrics(summary: summary),
+          if (_scorecard case final scorecard?)
+            if (scorecard.autoAdjudicatedCount > 0 ||
+                scorecard.hasSuspendedPolicy)
+              _AdjudicationReadinessCard(
+                scorecard: scorecard,
+                onOpenConsole: _openAuditConsole,
+              ),
           if (report.totalIssues > 0) _typeFilters(report),
         ],
       ],
@@ -464,3 +507,98 @@ class _PageFilterState extends State<_PageFilter> {
 }
 
 String _percentage(double value) => '${(value * 100).toStringAsFixed(1)}%';
+
+class _AdjudicationReadinessCard extends StatelessWidget {
+  const _AdjudicationReadinessCard({
+    required this.scorecard,
+    required this.onOpenConsole,
+  });
+
+  final AdjudicationScorecard scorecard;
+  final VoidCallback onOpenConsole;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final suspended = scorecard.hasSuspendedPolicy;
+    final unsampled =
+        !suspended &&
+        scorecard.autoAdjudicatedCount > 0 &&
+        scorecard.spotCheckCount == 0;
+
+    final Color bg;
+    final Color fg;
+    final IconData icon;
+    final String headline;
+    final String body;
+
+    if (suspended) {
+      bg = scheme.errorContainer;
+      fg = scheme.onErrorContainer;
+      icon = Icons.warning_amber_rounded;
+      headline = 'AI 裁决质检预警：存在已暂停自动裁决的冲突类型';
+      body =
+          '该项目已有 ${scorecard.autoAdjudicatedCount} 条 AI 自动裁决，但部分冲突类型抽检推翻率偏高。'
+          '强烈建议在正式导出前打开 AI 裁决质检台抽检或回滚问题批次。';
+    } else if (unsampled) {
+      bg = scheme.tertiaryContainer;
+      fg = scheme.onTertiaryContainer;
+      icon = Icons.fact_check_outlined;
+      headline = 'AI 裁决待抽检提示（${scorecard.autoAdjudicatedCount} 条自动裁决）';
+      body =
+          '当前自动覆盖率 ${_percentage(scorecard.autoAdjudicationCoverage)}，但尚未进行人工抽检。'
+          '建议先抽检 10–15 条确认质量后再导出成书。';
+    } else {
+      bg = scheme.secondaryContainer;
+      fg = scheme.onSecondaryContainer;
+      icon = Icons.verified_outlined;
+      final acc = scorecard.spotCheckAccuracy == null
+          ? '—'
+          : _percentage(scorecard.spotCheckAccuracy!);
+      headline = 'AI 裁决质检健康';
+      body =
+          '已自动裁决 ${scorecard.autoAdjudicatedCount} 条'
+          '（覆盖率 ${_percentage(scorecard.autoAdjudicationCoverage)}），'
+          '已人工抽检 ${scorecard.spotCheckCount} 条，抽检准确率 $acc。';
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(top: ScribeSpacing.x2),
+      child: Card(
+        key: const ValueKey('export-readiness-adjudication-card'),
+        color: bg,
+        child: Padding(
+          padding: const EdgeInsets.all(ScribeSpacing.x3),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Icon(icon, color: fg),
+              const SizedBox(width: ScribeSpacing.x2),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      headline,
+                      style: Theme.of(context).textTheme.titleSmall
+                          ?.copyWith(color: fg, fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: ScribeSpacing.x1),
+                    Text(body, style: TextStyle(color: fg)),
+                  ],
+                ),
+              ),
+              const SizedBox(width: ScribeSpacing.x2),
+              OutlinedButton.icon(
+                key: const ValueKey('export-readiness-open-audit-console'),
+                onPressed: onOpenConsole,
+                icon: const Icon(Icons.analytics_outlined, size: 16),
+                label: const Text('AI 裁决质检台'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
