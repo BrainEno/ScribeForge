@@ -464,6 +464,7 @@ def test_stdio_subprocess_real_handshake_and_clean_stdout(tmp_path: Path) -> Non
         [sys.executable, "-m", "scribeforge", "mcp-server", "--store", str(store_dir)],
         input=payload,
         text=True,
+        encoding="utf-8",
         capture_output=True,
         timeout=30,
         env=env,

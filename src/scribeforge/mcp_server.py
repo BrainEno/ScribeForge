@@ -2248,6 +2248,10 @@ class ScribeForgeProofreadMCPServer:
     ) -> int:
         """Run the blocking JSON-RPC 2.0 newline-delimited stdio loop."""
 
+        if stdin is None or stdout is None:
+            from scribeforge.utf8_stdio import configure_utf8_stdio
+
+            configure_utf8_stdio()
         in_stream = stdin if stdin is not None else sys.stdin
         out_stream = stdout if stdout is not None else sys.stdout
         for raw_line in in_stream:
