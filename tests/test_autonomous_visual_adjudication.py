@@ -1056,6 +1056,48 @@ def test_edge_cases_calibration_rule_rollback_and_cli_audit_actions(tmp_path: Pa
         == 0
     )
     assert len(json.loads(out_sc.getvalue())["samples"]) == 2
+    sampled_decision_id = int(json.loads(out_sc.getvalue())["samples"][0]["decision_id"])
+
+    # 4b. CLI record-spot-check validation and confirmed feedback.
+    out_missing = io.StringIO()
+    assert (
+        cli_run(
+            [
+                "adjudication-audit",
+                "--store",
+                str(store_dir),
+                "--action",
+                "record-spot-check",
+            ],
+            stdout=out_missing,
+        )
+        != 0
+    )
+    assert "error" in json.loads(out_missing.getvalue())
+
+    out_fb = io.StringIO()
+    assert (
+        cli_run(
+            [
+                "adjudication-audit",
+                "--store",
+                str(store_dir),
+                "--action",
+                "record-spot-check",
+                "--decision-id",
+                str(sampled_decision_id),
+                "--verdict",
+                "confirmed",
+                "--notes",
+                "verified via desktop console",
+            ],
+            stdout=out_fb,
+        )
+        == 0
+    )
+    fb_payload = json.loads(out_fb.getvalue())
+    assert fb_payload["human_verdict"] == "confirmed"
+    assert fb_payload["updated_calibrated_policy"]["samples"] >= 1
 
     # 5. CLI dry-run rollback and real rule_key rollback restore all 5 items to queue.
     out_rb_dry = io.StringIO()
