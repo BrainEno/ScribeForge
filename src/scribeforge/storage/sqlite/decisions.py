@@ -380,15 +380,17 @@ class _DecisionRepositoryMixin(_SQLiteStoreBase):
                 required_refs = [] if latest_reading is None else [f"vlm_review:{latest_reading}"]
                 if [ref for ref in evidence_refs if ref.startswith("vlm_review:")] != required_refs:
                     raise ValueError("VLM evidence changed; reload the review queue")
-            if (
-                require_undecided
-                and connection.execute(
-                    "SELECT 1 FROM decisions WHERE page_id = ? AND pair_index = ? LIMIT 1",
-                    (page_id, pair_index),
-                ).fetchone()
-                is not None
-            ):
-                raise DecisionAlreadyExists("a decision already exists for this page and pair")
+            if require_undecided:
+                not_rolled_back = self._active_decision_filter_sql(connection, "decisions")
+                if (
+                    connection.execute(
+                        f"SELECT 1 FROM decisions WHERE page_id = ? AND pair_index = ? "
+                        f"{not_rolled_back} LIMIT 1",
+                        (page_id, pair_index),
+                    ).fetchone()
+                    is not None
+                ):
+                    raise DecisionAlreadyExists("a decision already exists for this page and pair")
             cursor = connection.execute(
                 """
                 INSERT INTO decisions(
@@ -439,6 +441,18 @@ class _DecisionRepositoryMixin(_SQLiteStoreBase):
                 for row in rows
             )
 
+    @staticmethod
+    def _active_decision_filter_sql(connection: sqlite3.Connection, alias: str) -> str:
+        """Exclude append-only rolled-back decisions when schema v22+ is present."""
+
+        if int(connection.execute("PRAGMA user_version").fetchone()[0]) < 22:
+            return ""
+        return (
+            f"AND NOT EXISTS ("
+            f"SELECT 1 FROM decision_rollbacks rb WHERE rb.decision_id = {alias}.id"
+            f")"
+        )
+
     def latest_decision(
         self, project_id: int, page_index: int, pair_index: int
     ) -> DecisionRecord | None:
@@ -446,12 +460,13 @@ class _DecisionRepositoryMixin(_SQLiteStoreBase):
 
         with self._connection() as connection:
             page_id = self._page_id(connection, project_id, page_index)
+            not_rolled_back = self._active_decision_filter_sql(connection, "decisions")
             row = connection.execute(
-                """
+                f"""
                 SELECT id, selected_text, actor, evidence_refs_json, created_at,
                        risk_score, risk_reasons_json
                 FROM decisions
-                WHERE page_id = ? AND pair_index = ?
+                WHERE page_id = ? AND pair_index = ? {not_rolled_back}
                 ORDER BY id DESC
                 LIMIT 1
                 """,
@@ -509,12 +524,13 @@ class _DecisionRepositoryMixin(_SQLiteStoreBase):
                     "SELECT COUNT(*) FROM verification_runs WHERE page_id = ?", (page_id,)
                 ).fetchone()[0]
             )
+            not_rolled_back = self._active_decision_filter_sql(connection, "decisions")
             row = connection.execute(
-                """
+                f"""
                 SELECT id, selected_text, actor, evidence_refs_json, created_at,
                        risk_score, risk_reasons_json
                 FROM decisions
-                WHERE page_id = ? AND pair_index = ?
+                WHERE page_id = ? AND pair_index = ? {not_rolled_back}
                 ORDER BY id DESC LIMIT 1
                 """,
                 (page_id, pair_index),
@@ -600,16 +616,17 @@ class _DecisionRepositoryMixin(_SQLiteStoreBase):
                     (verification_id,),
                 ).fetchall()
             }
+            not_rolled_back = self._active_decision_filter_sql(connection, "d_inner")
             rows = connection.execute(
-                """
+                f"""
                 SELECT d.id, d.pair_index, d.selected_text, d.actor, d.evidence_refs_json,
                        d.created_at, d.risk_score, d.risk_reasons_json
                 FROM decisions d
                 JOIN (
-                    SELECT pair_index, MAX(id) AS max_id
-                    FROM decisions
-                    WHERE page_id = ?
-                    GROUP BY pair_index
+                    SELECT d_inner.pair_index, MAX(d_inner.id) AS max_id
+                    FROM decisions d_inner
+                    WHERE d_inner.page_id = ? {not_rolled_back}
+                    GROUP BY d_inner.pair_index
                 ) latest ON d.id = latest.max_id
                 ORDER BY d.pair_index
                 """,

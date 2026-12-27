@@ -164,8 +164,8 @@ class _McpAgentSetupDialogState extends State<McpAgentSetupDialog> {
                     ),
                     const SizedBox(height: ScribeSpacing.x15),
                     Text(
-                      '安全护栏：Agent 仅通过追加式决策表写入（actor=vlm，附带 mcp_agent 溯源），'
-                      '永不覆盖原始 OCR 证据，且自动拦截空白、乱码与大幅幻觉改写。',
+                      '安全护栏：重复模式需跨页视觉抽样验证后方可分块应用；四级置信度自动降级不确定项；'
+                      '所有裁决以追加式写入（附模型/置信度/批次溯源），永不覆盖原始 OCR 证据且支持按批次无损回滚。',
                       style: const TextStyle(
                         fontSize: ScribeType.micro,
                         color: ScribePalette.success,
@@ -330,6 +330,82 @@ class _McpAgentSetupDialogState extends State<McpAgentSetupDialog> {
                 ),
                 icon: const Icon(Icons.content_copy_outlined, size: 16),
                 label: const Text('一键复制通用提示词'),
+              ),
+              const SizedBox(height: ScribeSpacing.x3),
+              ExpansionTile(
+                key: const ValueKey('mcp-advanced-policy-tile'),
+                tilePadding: EdgeInsets.zero,
+                initiallyExpanded: false,
+                title: const Text(
+                  '高级自主裁决策略、质量评分与无损回滚',
+                  style: TextStyle(
+                    fontSize: ScribeType.caption,
+                    fontWeight: FontWeight.w600,
+                    color: ScribePalette.ink,
+                  ),
+                ),
+                childrenPadding: const EdgeInsets.only(
+                  bottom: ScribeSpacing.x2,
+                ),
+                children: <Widget>[
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(ScribeSpacing.x25),
+                    decoration: BoxDecoration(
+                      color: ScribePalette.surfaceMuted,
+                      borderRadius: BorderRadius.circular(ScribeRadii.control),
+                      border: Border.all(color: ScribePalette.border),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        const Text(
+                          '• 抽样防误杀：高频重复模式（含形近字）默认禁止盲批，须先跨页抽样验证并签发回执。\n'
+                          '• 四级置信度路由：高置信自动写入；中置信支持双 Agent 交叉复核；低置信/模糊原图自动转人工。\n'
+                          '• 抽检校准：人工抽检纠错会自动收紧对应冲突类型的自动裁决阈值。\n'
+                          '• 无损回滚：可在复核历史查看批次号，或执行下方 CLI 命令按批次撤销 Agent 裁决（保留全部历史审计）。',
+                          style: TextStyle(
+                            fontSize: ScribeType.micro,
+                            color: ScribePalette.mutedInk,
+                            height: 1.5,
+                          ),
+                        ),
+                        const SizedBox(height: ScribeSpacing.x2),
+                        Wrap(
+                          spacing: ScribeSpacing.x2,
+                          runSpacing: ScribeSpacing.x15,
+                          children: <Widget>[
+                            OutlinedButton.icon(
+                              key: const ValueKey('mcp-copy-scorecard-cli'),
+                              onPressed: () => _copyText(
+                                '${McpAgentConfigBuilder.normalizedExecutable(widget.executable)} '
+                                    'adjudication-audit --store "${McpAgentConfigBuilder.normalizedStorePath(_effectiveStorePath)}" '
+                                    '--action scorecard',
+                                '已复制质量评分卡 CLI 命令。',
+                              ),
+                              icon: const Icon(
+                                Icons.analytics_outlined,
+                                size: 15,
+                              ),
+                              label: const Text('复制质量评分命令'),
+                            ),
+                            OutlinedButton.icon(
+                              key: const ValueKey('mcp-copy-rollback-cli'),
+                              onPressed: () => _copyText(
+                                '${McpAgentConfigBuilder.normalizedExecutable(widget.executable)} '
+                                    'adjudication-audit --store "${McpAgentConfigBuilder.normalizedStorePath(_effectiveStorePath)}" '
+                                    '--action rollback --batch-id <BATCH_ID>',
+                                '已复制按批次无损回滚 CLI 命令（请替换 <BATCH_ID>）。',
+                              ),
+                              icon: const Icon(Icons.undo_outlined, size: 15),
+                              label: const Text('复制批次回滚命令'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
               if (_statusMessage != null) ...<Widget>[
                 const SizedBox(height: ScribeSpacing.x3),

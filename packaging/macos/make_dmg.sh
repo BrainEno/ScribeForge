@@ -32,12 +32,33 @@ rm -f "$DMG"
 
 # UDZO keeps the download small; a fixed volume name keeps the mount point
 # predictable for the smoke test that mounts this image.
-hdiutil create \
-  -volname "$VOLUME" \
-  -srcfolder "$STAGE" \
-  -ov \
-  -format UDZO \
-  -imagekey zlib-level=9 \
-  "$DMG" >/dev/null
+# Retry transient "Resource busy" failures caused by macOS Spotlight/diskarbitration
+# indexing the temporary staging mount on CI runners.
+MAX_ATTEMPTS=5
+DELAY=2
+attempt=1
+while true; do
+  rm -f "$DMG"
+  err_file="$WORK/hdiutil.err"
+  if hdiutil create \
+    -volname "$VOLUME" \
+    -srcfolder "$STAGE" \
+    -ov \
+    -format UDZO \
+    -imagekey zlib-level=9 \
+    "$DMG" >/dev/null 2>"$err_file"; then
+    break
+  fi
+  err_msg="$(cat "$err_file")"
+  if [[ "$attempt" -lt "$MAX_ATTEMPTS" && "$err_msg" == *"Resource busy"* ]]; then
+    echo "hdiutil create hit transient Resource busy (attempt $attempt/$MAX_ATTEMPTS); retrying in ${DELAY}s..." >&2
+    sleep "$DELAY"
+    DELAY=$((DELAY * 2))
+    attempt=$((attempt + 1))
+    continue
+  fi
+  printf '%s\n' "$err_msg" >&2
+  exit 1
+done
 
 echo "Wrote $DMG"

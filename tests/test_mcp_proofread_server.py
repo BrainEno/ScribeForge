@@ -183,10 +183,13 @@ def test_mcp_stdio_handshake_and_error_handling(tmp_path: Path) -> None:
     assert responses[1] == {"jsonrpc": "2.0", "id": 2, "result": {}}
 
     tool_names = [t["name"] for t in responses[2]["result"]["tools"]]
-    assert len(tool_names) == 7
+    assert len(tool_names) == 15
     assert "scribeforge_project_summary" in tool_names
     assert "scribeforge_get_review_crop_image" in tool_names
+    assert "scribeforge_get_visual_evidence" in tool_names
+    assert "scribeforge_verify_pattern_samples" in tool_names
     assert "scribeforge_apply_pattern_decision" in tool_names
+    assert "scribeforge_rollback_agent_batch" in tool_names
 
     assert responses[3]["id"] == 4
     assert responses[3]["error"]["code"] == -32601
@@ -227,7 +230,24 @@ def test_summary_and_repeated_pattern_batch_resolve(tmp_path: Path) -> None:
     assert dry_payload["matched_count"] == 2
     assert len(review_queue(store, project_id)) == 3
 
-    # Actual apply resolves both pages 0 and 1 and tags actor='vlm' + mcp_agent provenance.
+    # Blind bulk apply without visual sample verification MUST be blocked.
+    blocked_res = server.call_tool(
+        "scribeforge_apply_pattern_decision",
+        {
+            "kind": "substitution",
+            "primary_text": "入",
+            "secondary_text": "人",
+            "choice": "secondary",
+            "dry_run": False,
+            "agent_name": "opencode-qwen",
+        },
+    )
+    blocked_payload = json.loads(blocked_res["content"][0]["text"])
+    assert blocked_payload["blocked"] is True
+    assert blocked_payload["applied_count"] == 0
+    assert len(review_queue(store, project_id)) == 3
+
+    # Sample-verified apply resolves both pages 0 and 1 and tags actor='vlm' + mcp_agent provenance.
     apply_res = server.call_tool(
         "scribeforge_apply_pattern_decision",
         {
@@ -238,10 +258,16 @@ def test_summary_and_repeated_pattern_batch_resolve(tmp_path: Path) -> None:
             "dry_run": False,
             "agent_name": "opencode-qwen",
             "rationale": "contextually '人' (people), not '入'",
+            "sample_verifications": [
+                {"page_index": 0, "pair_index": 1, "choice": "secondary", "confidence": 0.96},
+                {"page_index": 1, "pair_index": 1, "choice": "secondary", "confidence": 0.95},
+            ],
         },
     )
     apply_payload = json.loads(apply_res["content"][0]["text"])
+    assert apply_payload["blocked"] is False
     assert apply_payload["applied_count"] == 2
+    assert apply_payload["batch_id"]
     assert len(review_queue(store, project_id)) == 1
 
     dec0 = store.latest_decision(project_id, 0, 1)
@@ -357,7 +383,11 @@ def test_anti_hallucination_guardrails_and_batch_submit(tmp_path: Path) -> None:
     assert resp_halluc["result"]["isError"] is True
     assert "allow_large_rewrite" in resp_halluc["result"]["content"][0]["text"]
 
-    # 4. Batch submit: one valid primary choice + one rejected stale token.
+    # 4. Batch submit: one valid primary choice (with valid review_token) + one rejected stale token.
+    batch_items = json.loads(
+        server.call_tool("scribeforge_next_review_batch", {"limit": 5})["content"][0]["text"]
+    )["items"]
+    token_p2 = next(it["review_token"] for it in batch_items if it["page_index"] == 2)
     batch_submit = server.call_tool(
         "scribeforge_submit_batch_decisions",
         {
@@ -367,6 +397,7 @@ def test_anti_hallucination_guardrails_and_batch_submit(tmp_path: Path) -> None:
                     "page_index": 2,
                     "pair_index": 1,
                     "choice": "primary",
+                    "review_token": token_p2,
                     "rationale": "crop clearly shows 乌鸦",
                 },
                 {
@@ -433,6 +464,7 @@ def test_stdio_subprocess_real_handshake_and_clean_stdout(tmp_path: Path) -> Non
         [sys.executable, "-m", "scribeforge", "mcp-server", "--store", str(store_dir)],
         input=payload,
         text=True,
+        encoding="utf-8",
         capture_output=True,
         timeout=30,
         env=env,
@@ -445,7 +477,7 @@ def test_stdio_subprocess_real_handshake_and_clean_stdout(tmp_path: Path) -> Non
     assert parsed[0]["id"] == 1
     assert parsed[0]["result"]["protocolVersion"] == MCP_PROTOCOL_VERSION
     assert parsed[1]["id"] == 2
-    assert len(parsed[1]["result"]["tools"]) == 7
+    assert len(parsed[1]["result"]["tools"]) == 15
     assert parsed[2]["id"] == 3
     summary = json.loads(parsed[2]["result"]["content"][0]["text"])
     assert summary["unresolved_review_items"] == 3
@@ -500,12 +532,17 @@ def test_malformed_jsonrpc_and_bad_argument_types_do_not_crash_server(tmp_path: 
 def test_multiline_agent_name_normalized_to_single_line_provenance(tmp_path: Path) -> None:
     store_dir, store, project_id = _build_demo_store(tmp_path)
     server = ScribeForgeProofreadMCPServer(store_dir)
+    batch_items = json.loads(
+        server.call_tool("scribeforge_next_review_batch", {"limit": 5})["content"][0]["text"]
+    )["items"]
+    token_p0 = next(it["review_token"] for it in batch_items if it["page_index"] == 0)
     res = server.call_tool(
         "scribeforge_submit_review_decision",
         {
             "page_index": 0,
             "pair_index": 1,
             "choice": "secondary",
+            "review_token": token_p0,
             "agent_name": "opencode\nv2\tlocal",
         },
     )

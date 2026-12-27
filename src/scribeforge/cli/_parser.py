@@ -663,6 +663,9 @@ def _register_review_parsers(
         action="store_true",
         help="Print a ready-to-paste OpenCode opencode.json MCP snippet and exit.",
     )
+    from scribeforge.cli._review import register_adjudication_audit_parser
+
+    register_adjudication_audit_parser(subparsers)
 
 
 def _register_export_parsers(

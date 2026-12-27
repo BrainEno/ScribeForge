@@ -7,6 +7,7 @@ import json
 import sqlite3
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import TextIO
 
 from scribeforge.domain.ocr import BoundingBox
@@ -448,3 +449,27 @@ def _parse_modified(value: str) -> datetime:
     except ValueError as exc:
         raise ValueError(f"invalid ISO 8601 timestamp: {value!r}") from exc
     return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
+
+
+def register_adjudication_audit_parser(
+    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
+    """Register the ``adjudication-audit`` CLI subcommand."""
+
+    adj_audit = subparsers.add_parser(
+        "adjudication-audit",
+        help="Inspect autonomous adjudication scorecard, spot-check samples, or roll back an agent batch.",
+    )
+    adj_audit.add_argument("--store", type=Path, required=True, help="Project store directory.")
+    adj_audit.add_argument("--project-id", type=int, default=None)
+    adj_audit.add_argument(
+        "--action",
+        choices=("scorecard", "rollback", "spot-check"),
+        default="scorecard",
+    )
+    adj_audit.add_argument("--batch-id", type=str, default=None)
+    adj_audit.add_argument("--rule-key", type=str, default=None)
+    adj_audit.add_argument("--reason", type=str, default="")
+    adj_audit.add_argument("--strategy", type=str, default="stratified_all")
+    adj_audit.add_argument("--sample-size", type=int, default=15)
+    adj_audit.add_argument("--dry-run", action="store_true")
