@@ -2,7 +2,8 @@ import '../models/adjudication_audit.dart';
 import 'cli_executor.dart';
 
 /// Invokes `scribeforge adjudication-audit` for quality scorecards, stratified
-/// spot-checking, human calibration feedback, and append-only batch/rule rollback.
+/// spot-checking, visual evidence loading, human calibration feedback, and
+/// append-only batch/rule rollback.
 class AdjudicationAuditService {
   const AdjudicationAuditService({
     required this.executor,
@@ -36,6 +37,21 @@ class AdjudicationAuditService {
     return SpotCheckReport.fromJsonString(raw);
   }
 
+  Future<SpotCheckEvidenceDetail> fetchSampleEvidence({
+    required int decisionId,
+    EvidenceViewMode viewMode = EvidenceViewMode.tightCrop,
+  }) async {
+    final raw = await _runAudit(<String>[
+      '--action',
+      'sample-evidence',
+      '--decision-id',
+      '$decisionId',
+      '--view-mode',
+      viewMode.wireValue,
+    ]);
+    return SpotCheckEvidenceDetail.fromJsonString(raw);
+  }
+
   Future<SpotCheckFeedbackResult> recordSpotCheckFeedback({
     required int decisionId,
     required SpotCheckVerdict verdict,
@@ -61,6 +77,7 @@ class AdjudicationAuditService {
   Future<RollbackActionResult> rollback({
     String? batchId,
     String? ruleKey,
+    List<int>? decisionIds,
     required String reason,
     bool dryRun = true,
   }) async {
@@ -74,6 +91,10 @@ class AdjudicationAuditService {
       if (ruleKey != null && ruleKey.isNotEmpty) ...<String>[
         '--rule-key',
         ruleKey,
+      ],
+      if (decisionIds != null && decisionIds.isNotEmpty) ...<String>[
+        '--decision-ids',
+        decisionIds.join(','),
       ],
       '--reason',
       reason.trim().isEmpty ? 'desktop user rollback' : reason.trim(),

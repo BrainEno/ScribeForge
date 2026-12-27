@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import logging
 import random
 import time
 from collections import Counter, defaultdict
@@ -116,6 +117,8 @@ class CalibratedThreshold:
     corrected: int
     unresolvable: int
     accuracy: float | None
+    effective_samples: int = 0
+    sufficient_data: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -126,9 +129,11 @@ class CalibratedThreshold:
             "auto_adjudicate_allowed": self.auto_adjudicate_allowed,
             "pattern_bulk_allowed": self.pattern_bulk_allowed,
             "samples": self.samples,
+            "effective_samples": self.effective_samples,
             "confirmed": self.confirmed,
             "corrected": self.corrected,
             "unresolvable": self.unresolvable,
+            "sufficient_data": self.sufficient_data,
             "accuracy": None if self.accuracy is None else round(self.accuracy, 4),
         }
 
@@ -163,7 +168,7 @@ def compute_calibrated_thresholds(
     low-accuracy conflict kinds are locked out of automatic bulk adjudication.
     """
 
-    feedback_rows = store.list_calibration_feedback(project_id)
+    feedback_rows = store.list_calibration_feedback(project_id, active_only=True)
     by_kind: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in feedback_rows:
         kind = str(row.get("conflict_kind") or "default")
@@ -178,12 +183,14 @@ def compute_calibrated_thresholds(
         confirmed = sum(1 for r in rows if r["human_verdict"] == "confirmed")
         corrected = sum(1 for r in rows if r["human_verdict"] == "corrected")
         unresolvable = sum(1 for r in rows if r["human_verdict"] == "unresolvable")
-        accuracy = (confirmed / samples) if samples > 0 else None
+        effective_samples = confirmed + corrected
+        accuracy = (confirmed / effective_samples) if effective_samples > 0 else None
+        sufficient_data = effective_samples >= 3
 
         threshold = base
         auto_allowed = True
         bulk_allowed = True
-        if samples >= 3 and accuracy is not None:
+        if sufficient_data and accuracy is not None:
             if accuracy < 0.70:
                 threshold = 0.99
                 auto_allowed = False
@@ -192,7 +199,7 @@ def compute_calibrated_thresholds(
                 penalty = (0.90 - accuracy) * 0.40
                 threshold = min(0.98, base + penalty)
                 bulk_allowed = False
-            elif samples >= 5 and accuracy >= 0.95:
+            elif effective_samples >= 5 and accuracy >= 0.95:
                 threshold = max(0.80, base - 0.03)
 
         medium_floor = max(0.55, threshold - 0.22)
@@ -208,6 +215,8 @@ def compute_calibrated_thresholds(
             corrected=corrected,
             unresolvable=unresolvable,
             accuracy=accuracy,
+            effective_samples=effective_samples,
+            sufficient_data=sufficient_data,
         )
     return calibrated
 
@@ -927,6 +936,7 @@ def list_active_agent_decisions(store: SQLiteStore, project_id: int) -> list[dic
         int(row["decision_id"]): row
         for row in store.list_batch_decisions(project_id, include_rolled_back=False)
     }
+    active_feedback_map = store.get_active_calibration_feedback_map(project_id)
     agent_decisions: list[dict[str, Any]] = []
     for page in pages:
         ver_id = store.latest_verification_id(project_id, page.page_index)
@@ -961,25 +971,209 @@ def list_active_agent_decisions(store: SQLiteStore, project_id: int) -> list[dic
             rule_key = (link["rule_key"] if link else None) or _extract_tag(
                 dec.evidence_refs, "mcp_pattern:"
             )
+            conf_tag = _extract_tag(dec.evidence_refs, "mcp_conf:")
+            reported_conf = float(conf_tag) if conf_tag is not None else None
+            primary_text = ""
+            secondary_text = ""
+            try:
+                detail = review_detail(store, project_id, page.page_index, pair_index)
+                primary_text = detail.primary_text or ""
+                secondary_text = detail.secondary_text or ""
+            except Exception:
+                logging.getLogger(__name__).debug(
+                    "Skipping OCR text enrichment for page %s pair %s",
+                    page.page_index,
+                    pair_index,
+                    exc_info=True,
+                )
+            p_conf, s_conf = _pair_ocr_confidences(store, project_id, page.page_index, pair_index)
+            neighbors = _neighbor_lines(store, project_id, page.page_index, pair_index, radius=2)
+            fb = active_feedback_map.get(dec.id)
+            existing_feedback = (
+                None
+                if fb is None
+                else {
+                    "feedback_id": int(fb["id"]),
+                    "human_verdict": str(fb["human_verdict"]),
+                    "corrected_text": fb.get("corrected_text"),
+                    "notes": str(fb.get("notes") or ""),
+                    "created_at": str(fb.get("created_at") or ""),
+                }
+            )
             agent_decisions.append(
                 {
                     "decision_id": dec.id,
+                    "verification_id": ver_id,
                     "page_index": page.page_index,
                     "pair_index": pair_index,
                     "selected_text": dec.selected_text,
+                    "primary_text": primary_text,
+                    "secondary_text": secondary_text,
+                    "primary_ocr_confidence": None if p_conf is None else round(p_conf, 4),
+                    "secondary_ocr_confidence": None if s_conf is None else round(s_conf, 4),
+                    "context_before": neighbors["before"],
+                    "context_after": neighbors["after"],
                     "agent_name": agent_name,
                     "model_name": model_name,
                     "confidence_tier": tier,
+                    "reported_confidence": reported_conf,
                     "conflict_kind": conflict_kind,
                     "batch_id": batch_id,
                     "rule_key": rule_key,
                     "risk_score": dec.risk_score,
                     "risk_reasons": list(dec.risk_reasons),
                     "created_at": dec.created_at,
+                    "existing_feedback": existing_feedback,
                 }
             )
     agent_decisions.sort(key=lambda d: (d["page_index"], d["pair_index"], d["decision_id"]))
     return agent_decisions
+
+
+def build_decision_visual_evidence(
+    store: SQLiteStore,
+    project_id: int,
+    decision_id: int,
+    *,
+    view_mode: str = "tight_crop",
+    store_root: Path | None = None,
+) -> dict[str, Any]:
+    """Build verifiable visual & textual evidence for a specific Agent decision.
+
+    Reuses ``build_visual_evidence()`` (and thereby ``review_detail()`` and
+    ``verification_frame()``) without creating a parallel evidence pipeline.
+    Returns structured image errors instead of hiding missing/corrupt scans.
+    """
+
+    target_dec = None
+    target_page_idx: int | None = None
+    latest_ver_id: int | None = None
+    for page in store.list_pages(project_id):
+        ver_id = store.latest_verification_id(project_id, page.page_index)
+        if ver_id is None:
+            continue
+        ver = store.load_verification(ver_id)
+        for pair_idx in range(len(ver.alignment.pairs)):
+            for dec in store.list_decisions(project_id, page.page_index, pair_idx):
+                if dec.id == decision_id:
+                    target_dec = dec
+                    target_page_idx = page.page_index
+                    latest_ver_id = ver_id
+                    break
+            if target_dec is not None:
+                break
+        if target_dec is not None:
+            break
+
+    if target_dec is None or target_page_idx is None:
+        raise ValueError(f"decision_id {decision_id} not found in project {project_id}")
+
+    dec_ver_ref = _extract_tag(target_dec.evidence_refs, "verification_run:")
+    dec_ver_id = int(dec_ver_ref) if dec_ver_ref and dec_ver_ref.isdigit() else None
+    is_stale = dec_ver_id is not None and latest_ver_id is not None and dec_ver_id != latest_ver_id
+    active_ids = {d["decision_id"] for d in list_active_agent_decisions(store, project_id)}
+    is_active = decision_id in active_ids
+
+    fb_map = store.get_active_calibration_feedback_map(project_id)
+    fb = fb_map.get(decision_id)
+    existing_feedback = (
+        None
+        if fb is None
+        else {
+            "feedback_id": int(fb["id"]),
+            "human_verdict": str(fb["human_verdict"]),
+            "corrected_text": fb.get("corrected_text"),
+            "notes": str(fb.get("notes") or ""),
+            "created_at": str(fb.get("created_at") or ""),
+        }
+    )
+
+    agent_name = _extract_tag(target_dec.evidence_refs, "mcp_agent:") or target_dec.actor
+    model_name = _extract_tag(target_dec.evidence_refs, "mcp_model:") or ""
+    tier = _extract_tag(target_dec.evidence_refs, "mcp_tier:") or "UNSPECIFIED"
+    conflict_kind = _extract_tag(target_dec.evidence_refs, "mcp_conflict:") or (
+        target_dec.risk_reasons[0] if target_dec.risk_reasons else "unknown"
+    )
+    batch_id = _extract_tag(target_dec.evidence_refs, "mcp_batch:")
+    rule_key = _extract_tag(target_dec.evidence_refs, "mcp_pattern:")
+    conf_tag = _extract_tag(target_dec.evidence_refs, "mcp_conf:")
+    reported_conf = float(conf_tag) if conf_tag is not None else None
+
+    image_base64: str | None = None
+    mime_type: str | None = None
+    image_error_code: str | None = None
+    image_error_message: str | None = None
+    meta: dict[str, Any] = {}
+    try:
+        image_base64, mime_type, meta = build_visual_evidence(
+            store,
+            project_id,
+            target_page_idx,
+            target_dec.pair_index,
+            view_mode=view_mode,
+            store_root=store_root,
+        )
+    except VisualEvidenceError as exc:
+        image_error_code = exc.code
+        image_error_message = exc.message
+        try:
+            detail = review_detail(store, project_id, target_page_idx, target_dec.pair_index)
+            p_conf, s_conf = _pair_ocr_confidences(
+                store, project_id, target_page_idx, target_dec.pair_index
+            )
+            neighbors = _neighbor_lines(
+                store, project_id, target_page_idx, target_dec.pair_index, radius=2
+            )
+            meta = {
+                "primary_text": detail.primary_text,
+                "secondary_text": detail.secondary_text,
+                "vlm_text": detail.vlm_text,
+                "primary_ocr_confidence": None if p_conf is None else round(p_conf, 4),
+                "secondary_ocr_confidence": None if s_conf is None else round(s_conf, 4),
+                "risk_score": detail.score,
+                "reasons": [r.value for r in detail.reasons],
+                "context": neighbors,
+            }
+        except Exception:  # noqa: BLE001 - still surface explicit image error
+            meta = {}
+
+    return {
+        "decision_id": decision_id,
+        "project_id": project_id,
+        "page_index": target_page_idx,
+        "pair_index": target_dec.pair_index,
+        "verification_id": latest_ver_id,
+        "decision_verification_id": dec_ver_id,
+        "is_stale": is_stale,
+        "is_active": is_active,
+        "view_mode": view_mode,
+        "selected_text": target_dec.selected_text,
+        "primary_text": meta.get("primary_text", ""),
+        "secondary_text": meta.get("secondary_text", ""),
+        "vlm_text": meta.get("vlm_text"),
+        "primary_ocr_confidence": meta.get("primary_ocr_confidence"),
+        "secondary_ocr_confidence": meta.get("secondary_ocr_confidence"),
+        "context": meta.get("context", {"before": [], "after": []}),
+        "adjacent_pages": meta.get("adjacent_pages", {"prev_page_tail": [], "next_page_head": []}),
+        "image_quality": meta.get("image_quality"),
+        "image_base64": image_base64,
+        "mime_type": mime_type,
+        "width": meta.get("width"),
+        "height": meta.get("height"),
+        "image_error_code": image_error_code,
+        "image_error_message": image_error_message,
+        "agent_name": agent_name,
+        "model_name": model_name,
+        "confidence_tier": tier,
+        "reported_confidence": reported_conf,
+        "conflict_kind": conflict_kind,
+        "batch_id": batch_id,
+        "rule_key": rule_key,
+        "risk_score": meta.get("risk_score", target_dec.risk_score),
+        "risk_reasons": meta.get("reasons", list(target_dec.risk_reasons)),
+        "existing_feedback": existing_feedback,
+        "source_image_unmodified": True,
+    }
 
 
 def stratified_spot_check_sample(
@@ -1119,7 +1313,7 @@ def compute_adjudication_scorecard(
 
     remaining_queue = review_queue(store, project_id, include_page_furniture=include_page_furniture)
     agent_decisions = list_active_agent_decisions(store, project_id)
-    feedback_rows = store.list_calibration_feedback(project_id)
+    feedback_rows = store.list_calibration_feedback(project_id, active_only=True)
     cross_rows = store.list_cross_verifications(project_id)
     calibrated = compute_calibrated_thresholds(store, project_id)
 
@@ -1150,7 +1344,10 @@ def compute_adjudication_scorecard(
 
     spot_total = len(feedback_rows)
     spot_confirmed = sum(1 for r in feedback_rows if r["human_verdict"] == "confirmed")
-    spot_accuracy = (spot_confirmed / spot_total) if spot_total > 0 else None
+    spot_corrected = sum(1 for r in feedback_rows if r["human_verdict"] == "corrected")
+    spot_unresolvable = sum(1 for r in feedback_rows if r["human_verdict"] == "unresolvable")
+    spot_effective = spot_confirmed + spot_corrected
+    spot_accuracy = (spot_confirmed / spot_effective) if spot_effective > 0 else None
 
     def _group_accuracy(key_fn: Callable[[dict[str, Any]], str]) -> dict[str, dict[str, Any]]:
         buckets: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -1160,11 +1357,16 @@ def compute_adjudication_scorecard(
         for k, rows in sorted(buckets.items()):
             conf_n = sum(1 for r in rows if r["human_verdict"] == "confirmed")
             corr_n = sum(1 for r in rows if r["human_verdict"] == "corrected")
+            unres_n = sum(1 for r in rows if r["human_verdict"] == "unresolvable")
+            eff_n = conf_n + corr_n
             out[k] = {
                 "samples": len(rows),
+                "effective_samples": eff_n,
                 "confirmed": conf_n,
                 "corrected": corr_n,
-                "accuracy": round(conf_n / len(rows), 4),
+                "unresolvable": unres_n,
+                "sufficient_data": eff_n >= 3,
+                "accuracy": None if eff_n == 0 else round(conf_n / eff_n, 4),
             }
         return out
 
@@ -1187,7 +1389,11 @@ def compute_adjudication_scorecard(
         "remaining_human_queue": len(remaining_queue),
         "auto_adjudication_coverage": round(coverage, 4),
         "spot_check_count": spot_total,
+        "spot_check_effective_count": spot_effective,
         "spot_check_confirmed": spot_confirmed,
+        "spot_check_corrected": spot_corrected,
+        "spot_check_unresolvable": spot_unresolvable,
+        "spot_check_sufficient_data": spot_effective >= 3,
         "spot_check_accuracy": None if spot_accuracy is None else round(spot_accuracy, 4),
         "accuracy_by_conflict_type": _group_accuracy(
             lambda r: str(r.get("conflict_kind") or "unknown")

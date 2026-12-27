@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 /// Supported stratified spot-check strategies for autonomous MCP adjudication.
 enum SpotCheckStrategy {
@@ -26,6 +27,53 @@ enum SpotCheckVerdict {
 
   final String wireValue;
   final String label;
+
+  static SpotCheckVerdict fromWire(String raw) => switch (raw) {
+    'corrected' => SpotCheckVerdict.corrected,
+    'unresolvable' => SpotCheckVerdict.unresolvable,
+    _ => SpotCheckVerdict.confirmed,
+  };
+}
+
+/// Visual evidence crop granularity backed by `build_visual_evidence()`.
+enum EvidenceViewMode {
+  tightCrop('tight_crop', '局部裁剪'),
+  expandedContext('expanded_context', '扩展上下文'),
+  fullPage('full_page', '整页预览');
+
+  const EvidenceViewMode(this.wireValue, this.label);
+
+  final String wireValue;
+  final String label;
+}
+
+/// Persisted active spot-check feedback attached to a decision.
+class ExistingSpotCheckFeedback {
+  const ExistingSpotCheckFeedback({
+    required this.feedbackId,
+    required this.verdict,
+    required this.correctedText,
+    required this.notes,
+    required this.createdAt,
+  });
+
+  factory ExistingSpotCheckFeedback.fromJson(Map<String, dynamic> json) {
+    return ExistingSpotCheckFeedback(
+      feedbackId: _asInt(json['feedback_id']),
+      verdict: SpotCheckVerdict.fromWire(
+        (json['human_verdict'] as String?) ?? 'confirmed',
+      ),
+      correctedText: json['corrected_text'] as String?,
+      notes: (json['notes'] as String?) ?? '',
+      createdAt: (json['created_at'] as String?) ?? '',
+    );
+  }
+
+  final int feedbackId;
+  final SpotCheckVerdict verdict;
+  final String? correctedText;
+  final String notes;
+  final String createdAt;
 }
 
 /// Calibrated auto-adjudication threshold policy for a single conflict kind.
@@ -42,9 +90,22 @@ class CalibratedPolicySummary {
     required this.corrected,
     required this.unresolvable,
     required this.accuracy,
-  });
+    int? effectiveSamples,
+    bool? sufficientData,
+  }) : effectiveSamples = effectiveSamples ?? (confirmed + corrected),
+       sufficientData =
+           sufficientData ??
+           ((effectiveSamples ?? (confirmed + corrected)) >= 3);
 
   factory CalibratedPolicySummary.fromJson(Map<String, dynamic> json) {
+    final confirmed = _asInt(json['confirmed']);
+    final corrected = _asInt(json['corrected']);
+    final eff = json['effective_samples'] == null
+        ? confirmed + corrected
+        : _asInt(json['effective_samples']);
+    final suff = json['sufficient_data'] == null
+        ? eff >= 3
+        : (json['sufficient_data'] as bool);
     return CalibratedPolicySummary(
       conflictKind: (json['conflict_kind'] as String?) ?? 'default',
       baseThreshold: _asDouble(json['base_threshold']),
@@ -53,10 +114,12 @@ class CalibratedPolicySummary {
       autoAdjudicateAllowed: (json['auto_adjudicate_allowed'] as bool?) ?? true,
       patternBulkAllowed: (json['pattern_bulk_allowed'] as bool?) ?? true,
       samples: _asInt(json['samples']),
-      confirmed: _asInt(json['confirmed']),
-      corrected: _asInt(json['corrected']),
+      confirmed: confirmed,
+      corrected: corrected,
       unresolvable: _asInt(json['unresolvable']),
       accuracy: json['accuracy'] == null ? null : _asDouble(json['accuracy']),
+      effectiveSamples: eff,
+      sufficientData: suff,
     );
   }
 
@@ -67,9 +130,11 @@ class CalibratedPolicySummary {
   final bool autoAdjudicateAllowed;
   final bool patternBulkAllowed;
   final int samples;
+  final int effectiveSamples;
   final int confirmed;
   final int corrected;
   final int unresolvable;
+  final bool sufficientData;
   final double? accuracy;
 }
 
@@ -81,23 +146,43 @@ class AccuracyBucket {
     required this.confirmed,
     required this.corrected,
     required this.accuracy,
-  });
+    this.unresolvable = 0,
+    int? effectiveSamples,
+    bool? sufficientData,
+  }) : effectiveSamples = effectiveSamples ?? (confirmed + corrected),
+       sufficientData =
+           sufficientData ??
+           ((effectiveSamples ?? (confirmed + corrected)) >= 3);
 
   factory AccuracyBucket.fromEntry(String key, Map<String, dynamic> json) {
+    final confirmed = _asInt(json['confirmed']);
+    final corrected = _asInt(json['corrected']);
+    final eff = json['effective_samples'] == null
+        ? confirmed + corrected
+        : _asInt(json['effective_samples']);
+    final suff = json['sufficient_data'] == null
+        ? eff >= 3
+        : (json['sufficient_data'] as bool);
     return AccuracyBucket(
       key: key,
       samples: _asInt(json['samples']),
-      confirmed: _asInt(json['confirmed']),
-      corrected: _asInt(json['corrected']),
-      accuracy: _asDouble(json['accuracy']),
+      effectiveSamples: eff,
+      confirmed: confirmed,
+      corrected: corrected,
+      unresolvable: _asInt(json['unresolvable']),
+      sufficientData: suff,
+      accuracy: json['accuracy'] == null ? null : _asDouble(json['accuracy']),
     );
   }
 
   final String key;
   final int samples;
+  final int effectiveSamples;
   final int confirmed;
   final int corrected;
-  final double accuracy;
+  final int unresolvable;
+  final bool sufficientData;
+  final double? accuracy;
 }
 
 /// Recent autonomous agent adjudication batch summary.
@@ -167,7 +252,17 @@ class AdjudicationScorecard {
     required this.accuracyByConflictType,
     required this.accuracyByModel,
     required this.recentBatches,
-  });
+    this.spotCheckCorrected = 0,
+    this.spotCheckUnresolvable = 0,
+    int? spotCheckEffectiveCount,
+    bool? spotCheckSufficientData,
+  }) : spotCheckEffectiveCount =
+           spotCheckEffectiveCount ?? (spotCheckCount - spotCheckUnresolvable),
+       spotCheckSufficientData =
+           spotCheckSufficientData ??
+           ((spotCheckEffectiveCount ??
+                   (spotCheckCount - spotCheckUnresolvable)) >=
+               3);
 
   factory AdjudicationScorecard.fromJsonString(String raw) {
     final decoded = jsonDecode(raw);
@@ -200,13 +295,30 @@ class AdjudicationScorecard {
         }
       }
     }
+    final spotCount = _asInt(json['spot_check_count']);
+    final spotConfirmed = _asInt(json['spot_check_confirmed']);
+    final spotCorrected = _asInt(json['spot_check_corrected']);
+    final spotUnresolvable = _asInt(json['spot_check_unresolvable']);
+    final spotEffective = json['spot_check_effective_count'] == null
+        ? (spotCorrected > 0
+              ? spotConfirmed + spotCorrected
+              : (spotCount - spotUnresolvable).clamp(0, spotCount))
+        : _asInt(json['spot_check_effective_count']);
+    final spotSufficient = json['spot_check_sufficient_data'] == null
+        ? spotEffective >= 3
+        : (json['spot_check_sufficient_data'] as bool);
+
     return AdjudicationScorecard(
       projectId: _asInt(json['project_id']),
       autoAdjudicatedCount: _asInt(json['auto_adjudicated_count']),
       remainingHumanQueue: _asInt(json['remaining_human_queue']),
       autoAdjudicationCoverage: _asDouble(json['auto_adjudication_coverage']),
-      spotCheckCount: _asInt(json['spot_check_count']),
-      spotCheckConfirmed: _asInt(json['spot_check_confirmed']),
+      spotCheckCount: spotCount,
+      spotCheckEffectiveCount: spotEffective,
+      spotCheckConfirmed: spotConfirmed,
+      spotCheckCorrected: spotCorrected,
+      spotCheckUnresolvable: spotUnresolvable,
+      spotCheckSufficientData: spotSufficient,
       spotCheckAccuracy: json['spot_check_accuracy'] == null
           ? null
           : _asDouble(json['spot_check_accuracy']),
@@ -234,7 +346,11 @@ class AdjudicationScorecard {
   final int remainingHumanQueue;
   final double autoAdjudicationCoverage;
   final int spotCheckCount;
+  final int spotCheckEffectiveCount;
   final int spotCheckConfirmed;
+  final int spotCheckCorrected;
+  final int spotCheckUnresolvable;
+  final bool spotCheckSufficientData;
   final double? spotCheckAccuracy;
   final int crossVerificationTotal;
   final int dualAgentVerifications;
@@ -265,6 +381,10 @@ class AdjudicationScorecard {
 
   bool get hasSuspendedPolicy =>
       calibratedThresholds.any((p) => !p.autoAdjudicateAllowed);
+
+  bool get hasRestrictedPolicy => calibratedThresholds.any(
+    (p) => !p.autoAdjudicateAllowed || !p.patternBulkAllowed,
+  );
 }
 
 /// One sampled MCP Agent decision returned by `adjudication-audit --action spot-check`.
@@ -282,14 +402,40 @@ class SpotCheckSampleItem {
     required this.ruleKey,
     required this.riskScore,
     required this.createdAt,
+    this.verificationId,
+    this.primaryText = '',
+    this.secondaryText = '',
+    this.primaryOcrConfidence,
+    this.secondaryOcrConfidence,
+    this.reportedConfidence,
+    this.contextBefore = const <String>[],
+    this.contextAfter = const <String>[],
+    this.existingFeedback,
   });
 
   factory SpotCheckSampleItem.fromJson(Map<String, dynamic> json) {
+    final rawFb = json['existing_feedback'];
     return SpotCheckSampleItem(
       decisionId: _asInt(json['decision_id']),
+      verificationId: json['verification_id'] == null
+          ? null
+          : _asInt(json['verification_id']),
       pageIndex: _asInt(json['page_index']),
       pairIndex: _asInt(json['pair_index']),
       selectedText: (json['selected_text'] as String?) ?? '',
+      primaryText: (json['primary_text'] as String?) ?? '',
+      secondaryText: (json['secondary_text'] as String?) ?? '',
+      primaryOcrConfidence: json['primary_ocr_confidence'] == null
+          ? null
+          : _asDouble(json['primary_ocr_confidence']),
+      secondaryOcrConfidence: json['secondary_ocr_confidence'] == null
+          ? null
+          : _asDouble(json['secondary_ocr_confidence']),
+      reportedConfidence: json['reported_confidence'] == null
+          ? null
+          : _asDouble(json['reported_confidence']),
+      contextBefore: _asStringList(json['context_before']),
+      contextAfter: _asStringList(json['context_after']),
       agentName: (json['agent_name'] as String?) ?? 'mcp-agent',
       modelName: (json['model_name'] as String?) ?? '',
       confidenceTier: (json['confidence_tier'] as String?) ?? 'UNSPECIFIED',
@@ -300,13 +446,24 @@ class SpotCheckSampleItem {
           ? null
           : _asDouble(json['risk_score']),
       createdAt: (json['created_at'] as String?) ?? '',
+      existingFeedback: rawFb is Map<String, dynamic>
+          ? ExistingSpotCheckFeedback.fromJson(rawFb)
+          : null,
     );
   }
 
   final int decisionId;
+  final int? verificationId;
   final int pageIndex;
   final int pairIndex;
   final String selectedText;
+  final String primaryText;
+  final String secondaryText;
+  final double? primaryOcrConfidence;
+  final double? secondaryOcrConfidence;
+  final double? reportedConfidence;
+  final List<String> contextBefore;
+  final List<String> contextAfter;
   final String agentName;
   final String modelName;
   final String confidenceTier;
@@ -315,6 +472,7 @@ class SpotCheckSampleItem {
   final String? ruleKey;
   final double? riskScore;
   final String createdAt;
+  final ExistingSpotCheckFeedback? existingFeedback;
 
   String get confidenceTierLabel => switch (confidenceTier) {
     'HIGH_CONFIDENCE' => '高置信度',
@@ -323,6 +481,104 @@ class SpotCheckSampleItem {
     'UNRESOLVABLE' => '无法判读',
     _ => confidenceTier,
   };
+}
+
+/// Visual & textual evidence for one spot-check decision from `sample-evidence`.
+class SpotCheckEvidenceDetail {
+  const SpotCheckEvidenceDetail({
+    required this.decisionId,
+    required this.pageIndex,
+    required this.pairIndex,
+    required this.viewMode,
+    required this.selectedText,
+    required this.primaryText,
+    required this.secondaryText,
+    required this.vlmText,
+    required this.primaryOcrConfidence,
+    required this.secondaryOcrConfidence,
+    required this.contextBefore,
+    required this.contextAfter,
+    required this.imageBytes,
+    required this.imageErrorCode,
+    required this.imageErrorMessage,
+    required this.isStale,
+    required this.isActive,
+    required this.existingFeedback,
+    required this.sourceImageUnmodified,
+  });
+
+  factory SpotCheckEvidenceDetail.fromJsonString(String raw) {
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('抽检证据返回的不是有效 JSON 对象。');
+    }
+    Uint8List? bytes;
+    final b64 = decoded['image_base64'] as String?;
+    if (b64 != null && b64.isNotEmpty) {
+      bytes = base64Decode(b64);
+    }
+    final ctx = decoded['context'];
+    final ctxMap = ctx is Map<String, dynamic>
+        ? ctx
+        : const <String, dynamic>{};
+    final rawFb = decoded['existing_feedback'];
+    final modeWire = (decoded['view_mode'] as String?) ?? 'tight_crop';
+    final viewMode = EvidenceViewMode.values.firstWhere(
+      (m) => m.wireValue == modeWire,
+      orElse: () => EvidenceViewMode.tightCrop,
+    );
+    return SpotCheckEvidenceDetail(
+      decisionId: _asInt(decoded['decision_id']),
+      pageIndex: _asInt(decoded['page_index']),
+      pairIndex: _asInt(decoded['pair_index']),
+      viewMode: viewMode,
+      selectedText: (decoded['selected_text'] as String?) ?? '',
+      primaryText: (decoded['primary_text'] as String?) ?? '',
+      secondaryText: (decoded['secondary_text'] as String?) ?? '',
+      vlmText: decoded['vlm_text'] as String?,
+      primaryOcrConfidence: decoded['primary_ocr_confidence'] == null
+          ? null
+          : _asDouble(decoded['primary_ocr_confidence']),
+      secondaryOcrConfidence: decoded['secondary_ocr_confidence'] == null
+          ? null
+          : _asDouble(decoded['secondary_ocr_confidence']),
+      contextBefore: _asStringList(ctxMap['before']),
+      contextAfter: _asStringList(ctxMap['after']),
+      imageBytes: bytes,
+      imageErrorCode: decoded['image_error_code'] as String?,
+      imageErrorMessage: decoded['image_error_message'] as String?,
+      isStale: (decoded['is_stale'] as bool?) ?? false,
+      isActive: (decoded['is_active'] as bool?) ?? true,
+      existingFeedback: rawFb is Map<String, dynamic>
+          ? ExistingSpotCheckFeedback.fromJson(rawFb)
+          : null,
+      sourceImageUnmodified:
+          (decoded['source_image_unmodified'] as bool?) ?? true,
+    );
+  }
+
+  final int decisionId;
+  final int pageIndex;
+  final int pairIndex;
+  final EvidenceViewMode viewMode;
+  final String selectedText;
+  final String primaryText;
+  final String secondaryText;
+  final String? vlmText;
+  final double? primaryOcrConfidence;
+  final double? secondaryOcrConfidence;
+  final List<String> contextBefore;
+  final List<String> contextAfter;
+  final Uint8List? imageBytes;
+  final String? imageErrorCode;
+  final String? imageErrorMessage;
+  final bool isStale;
+  final bool isActive;
+  final ExistingSpotCheckFeedback? existingFeedback;
+  final bool sourceImageUnmodified;
+
+  bool get hasVisualImage =>
+      imageBytes != null && imageBytes!.isNotEmpty && imageErrorCode == null;
 }
 
 /// Stratified spot-check payload returned by `adjudication-audit --action spot-check`.
@@ -374,6 +630,10 @@ class SpotCheckFeedbackResult {
     required this.overrideDecisionId,
     required this.conflictKind,
     required this.updatedPolicy,
+    this.duplicate = false,
+    this.alreadyRecorded = false,
+    this.correctedText,
+    this.notes = '',
   });
 
   factory SpotCheckFeedbackResult.fromJsonString(String raw) {
@@ -390,6 +650,10 @@ class SpotCheckFeedbackResult {
           ? null
           : _asInt(decoded['override_decision_id']),
       conflictKind: (decoded['conflict_kind'] as String?) ?? 'default',
+      duplicate: (decoded['duplicate'] as bool?) ?? false,
+      alreadyRecorded: (decoded['already_recorded'] as bool?) ?? false,
+      correctedText: decoded['corrected_text'] as String?,
+      notes: (decoded['notes'] as String?) ?? '',
       updatedPolicy: rawPolicy is Map<String, dynamic>
           ? CalibratedPolicySummary.fromJson(rawPolicy)
           : null,
@@ -401,6 +665,10 @@ class SpotCheckFeedbackResult {
   final String humanVerdict;
   final int? overrideDecisionId;
   final String conflictKind;
+  final bool duplicate;
+  final bool alreadyRecorded;
+  final String? correctedText;
+  final String notes;
   final CalibratedPolicySummary? updatedPolicy;
 }
 
@@ -413,6 +681,9 @@ class RollbackActionResult {
     required this.batchId,
     required this.ruleKey,
     required this.reason,
+    this.alreadyRolledBackCount = 0,
+    this.alreadyRolledBackIds = const <int>[],
+    this.missingDecisionIds = const <int>[],
   });
 
   factory RollbackActionResult.fromJsonString(String raw) {
@@ -421,15 +692,13 @@ class RollbackActionResult {
       throw const FormatException('回滚结果返回的不是有效 JSON 对象。');
     }
     final rawIds =
+        decoded['matched_decision_ids'] ??
         decoded['rolled_back_decision_ids'] ??
         decoded['would_rollback_decision_ids'] ??
         decoded['decision_ids'];
-    final ids = <int>[];
-    if (rawIds is List<dynamic>) {
-      for (final item in rawIds) {
-        ids.add(_asInt(item));
-      }
-    }
+    final ids = _asIntList(rawIds);
+    final alreadyIds = _asIntList(decoded['already_rolled_back_ids']);
+    final missingIds = _asIntList(decoded['missing_decision_ids']);
     return RollbackActionResult(
       dryRun: (decoded['dry_run'] as bool?) ?? false,
       rolledBackCount: _asInt(
@@ -437,7 +706,10 @@ class RollbackActionResult {
             decoded['would_rollback_count'] ??
             ids.length,
       ),
-      matchedDecisionIds: List<int>.unmodifiable(ids),
+      alreadyRolledBackCount: _asInt(decoded['already_rolled_back_count']),
+      matchedDecisionIds: ids,
+      alreadyRolledBackIds: alreadyIds,
+      missingDecisionIds: missingIds,
       batchId: decoded['batch_id'] as String?,
       ruleKey: decoded['rule_key'] as String?,
       reason: (decoded['reason'] as String?) ?? '',
@@ -446,7 +718,10 @@ class RollbackActionResult {
 
   final bool dryRun;
   final int rolledBackCount;
+  final int alreadyRolledBackCount;
   final List<int> matchedDecisionIds;
+  final List<int> alreadyRolledBackIds;
+  final List<int> missingDecisionIds;
   final String? batchId;
   final String? ruleKey;
   final String reason;
@@ -466,6 +741,16 @@ List<AccuracyBucket> _parseBuckets(Object? raw) {
     }
   }
   return List<AccuracyBucket>.unmodifiable(out);
+}
+
+List<String> _asStringList(Object? raw) {
+  if (raw is! List<dynamic>) return const <String>[];
+  return List<String>.unmodifiable(raw.map((e) => '$e'));
+}
+
+List<int> _asIntList(Object? raw) {
+  if (raw is! List<dynamic>) return const <int>[];
+  return List<int>.unmodifiable(raw.map(_asInt));
 }
 
 int _asInt(Object? value) {

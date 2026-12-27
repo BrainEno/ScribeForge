@@ -611,8 +611,10 @@ class _AdjudicationEngineRepositoryMixin(_SQLiteStoreBase):
             self._ensure_v22_tables(connection)
             connection.execute("BEGIN IMMEDIATE")
             target_rows: list[sqlite3.Row] = []
+            requested_ids: list[int] | None = None
             if decision_ids:
-                placeholders = ",".join("?" for _ in decision_ids)
+                requested_ids = sorted({int(i) for i in decision_ids})
+                placeholders = ",".join("?" for _ in requested_ids)
                 target_rows = connection.execute(
                     f"""
                     SELECT d.id AS decision_id, p.page_index, d.pair_index,
@@ -623,7 +625,7 @@ class _AdjudicationEngineRepositoryMixin(_SQLiteStoreBase):
                     WHERE p.project_id = ? AND d.id IN ({placeholders})
                     ORDER BY d.id
                     """,
-                    (project_id, *decision_ids),
+                    (project_id, *requested_ids),
                 ).fetchall()
             else:
                 clauses = ["abd.project_id = ?"]
@@ -646,6 +648,13 @@ class _AdjudicationEngineRepositoryMixin(_SQLiteStoreBase):
                     """,
                     tuple(params),
                 ).fetchall()
+
+            found_ids = {int(row["decision_id"]) for row in target_rows}
+            missing_ids = (
+                [did for did in requested_ids if did not in found_ids]
+                if requested_ids is not None
+                else []
+            )
 
             already_rolled_back = {
                 int(r[0])
@@ -692,14 +701,30 @@ class _AdjudicationEngineRepositoryMixin(_SQLiteStoreBase):
                         ),
                     )
                 if batch_id is not None and to_rollback:
-                    connection.execute(
-                        """
-                        UPDATE agent_adjudication_batches
-                        SET status = 'rolled_back', updated_at = CURRENT_TIMESTAMP
-                        WHERE project_id = ? AND batch_id = ?
-                        """,
-                        (project_id, batch_id),
+                    remaining_in_batch = int(
+                        connection.execute(
+                            """
+                            SELECT COUNT(*)
+                            FROM agent_batch_decisions abd
+                            WHERE abd.project_id = ? AND abd.batch_id = ?
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM decision_rollbacks dr
+                                  WHERE dr.project_id = abd.project_id
+                                    AND dr.decision_id = abd.decision_id
+                              )
+                            """,
+                            (project_id, batch_id),
+                        ).fetchone()[0]
                     )
+                    if remaining_in_batch == 0:
+                        connection.execute(
+                            """
+                            UPDATE agent_adjudication_batches
+                            SET status = 'rolled_back', updated_at = CURRENT_TIMESTAMP
+                            WHERE project_id = ? AND batch_id = ?
+                            """,
+                            (project_id, batch_id),
+                        )
 
             return {
                 "dry_run": dry_run,
@@ -709,6 +734,9 @@ class _AdjudicationEngineRepositoryMixin(_SQLiteStoreBase):
                 "reason": clean_reason,
                 "rolled_back_count": len(to_rollback),
                 "already_rolled_back_count": len(skipped_already),
+                "matched_decision_ids": [item["decision_id"] for item in to_rollback],
+                "already_rolled_back_ids": skipped_already,
+                "missing_decision_ids": missing_ids,
                 "rolled_back_decisions": to_rollback[:50],
                 "historical_rows_preserved": True,
             }
@@ -781,59 +809,6 @@ class _AdjudicationEngineRepositoryMixin(_SQLiteStoreBase):
             rows = connection.execute(
                 """
                 SELECT * FROM agent_cross_verifications
-                WHERE project_id = ?
-                ORDER BY id
-                """,
-                (project_id,),
-            ).fetchall()
-            return [dict(row) for row in rows]
-
-    def record_calibration_feedback(
-        self,
-        *,
-        project_id: int,
-        decision_id: int,
-        conflict_kind: str,
-        agent_name: str,
-        model_name: str,
-        reported_tier: str,
-        reported_confidence: float | None,
-        human_verdict: str,
-        corrected_text: str | None = None,
-        notes: str = "",
-    ) -> int:
-        with self._connection() as connection:
-            self._ensure_v22_tables(connection)
-            cursor = connection.execute(
-                """
-                INSERT INTO agent_calibration_feedback(
-                    project_id, decision_id, conflict_kind, agent_name, model_name,
-                    reported_tier, reported_confidence, human_verdict,
-                    corrected_text, notes
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    project_id,
-                    decision_id,
-                    conflict_kind,
-                    agent_name,
-                    model_name,
-                    reported_tier,
-                    reported_confidence,
-                    human_verdict,
-                    corrected_text,
-                    notes,
-                ),
-            )
-            return self._last_id(cursor)
-
-    def list_calibration_feedback(self, project_id: int) -> list[dict[str, Any]]:
-        with self._connection() as connection:
-            if int(connection.execute("PRAGMA user_version").fetchone()[0]) < 22:
-                return []
-            rows = connection.execute(
-                """
-                SELECT * FROM agent_calibration_feedback
                 WHERE project_id = ?
                 ORDER BY id
                 """,

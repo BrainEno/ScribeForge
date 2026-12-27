@@ -1,4 +1,4 @@
-"""SQLite schema creation and incremental migrations (v1 through v22)."""
+"""SQLite schema creation and incremental migrations (v1 through v23)."""
 
 from __future__ import annotations
 
@@ -101,6 +101,24 @@ class _SchemaMixin(_SQLiteStoreBase):
                 self._migrate_v21(connection)
             if version < 22:
                 self._migrate_v22(connection)
+            if version < 23:
+                self._migrate_v23(connection)
+
+    @staticmethod
+    def _migrate_v23(connection: sqlite3.Connection) -> None:
+        """Enforce single active spot-check feedback per decision without deleting history."""
+
+        from .adjudication_calibration import migrate_adjudication_v23
+
+        connection.execute("SAVEPOINT autonomous_adjudication_v23")
+        try:
+            migrate_adjudication_v23(connection)
+            connection.execute("PRAGMA user_version = 23")
+        except Exception:
+            connection.execute("ROLLBACK TO autonomous_adjudication_v23")
+            connection.execute("RELEASE autonomous_adjudication_v23")
+            raise
+        connection.execute("RELEASE autonomous_adjudication_v23")
 
     @staticmethod
     def _migrate_v22(connection: sqlite3.Connection) -> None:

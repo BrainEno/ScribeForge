@@ -464,15 +464,21 @@ def register_adjudication_audit_parser(
     adj_audit.add_argument("--project-id", type=int, default=None)
     adj_audit.add_argument(
         "--action",
-        choices=("scorecard", "rollback", "spot-check", "record-spot-check"),
+        choices=("scorecard", "rollback", "spot-check", "sample-evidence", "record-spot-check"),
         default="scorecard",
     )
     adj_audit.add_argument("--batch-id", type=str, default=None)
     adj_audit.add_argument("--rule-key", type=str, default=None)
+    adj_audit.add_argument("--decision-ids", type=str, default=None)
     adj_audit.add_argument("--reason", type=str, default="")
     adj_audit.add_argument("--strategy", type=str, default="stratified_all")
     adj_audit.add_argument("--sample-size", type=int, default=15)
     adj_audit.add_argument("--decision-id", type=int, default=None)
+    adj_audit.add_argument(
+        "--view-mode",
+        choices=("tight_crop", "expanded_context", "full_page"),
+        default="tight_crop",
+    )
     adj_audit.add_argument(
         "--verdict",
         choices=("confirmed", "corrected", "unresolvable"),
@@ -496,6 +502,20 @@ def run_adjudication_audit(args: argparse.Namespace, out: TextIO) -> int:
             "scribeforge_spot_check_sample",
             {"strategy": args.strategy, "sample_size": args.sample_size},
         )
+    elif args.action == "sample-evidence":
+        if args.decision_id is None:
+            print(
+                json.dumps(
+                    {"error": "--decision-id is required for sample-evidence"},
+                    ensure_ascii=False,
+                ),
+                file=out,
+            )
+            return EXIT_FATAL
+        res = server.call_tool(
+            "scribeforge_spot_check_evidence",
+            {"decision_id": args.decision_id, "view_mode": args.view_mode},
+        )
     elif args.action == "record-spot-check":
         if args.decision_id is None or args.verdict is None:
             print(
@@ -516,11 +536,17 @@ def run_adjudication_audit(args: argparse.Namespace, out: TextIO) -> int:
             },
         )
     else:
+        parsed_ids: list[int] | None = None
+        if args.decision_ids:
+            parsed_ids = [
+                int(part.strip()) for part in args.decision_ids.split(",") if part.strip()
+            ]
         res = server.call_tool(
             "scribeforge_rollback_agent_batch",
             {
                 "batch_id": args.batch_id,
                 "rule_key": args.rule_key,
+                "decision_ids": parsed_ids,
                 "reason": args.reason or "desktop user rollback",
                 "dry_run": bool(args.dry_run),
             },
