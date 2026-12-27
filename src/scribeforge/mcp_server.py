@@ -25,6 +25,8 @@ from scribeforge.domain.normalize import similarity_for_comparison
 from scribeforge.domain.risk import RiskReason
 from scribeforge.pipeline.adjudication import (
     _evidence_refs,
+    _latest_readings,
+    _line_text,
     _pair_context,
     _review_token,
     review_detail,
@@ -1986,22 +1988,35 @@ class ScribeForgeProofreadMCPServer:
                     status="running",
                     total_targeted=1,
                 )
-                res = _record_agent_decision(
-                    store,
-                    pid,
-                    page_index,
-                    pair_index,
-                    choice=primary_choice,
-                    custom_text=primary_custom,
-                    review_token=review_token,
-                    agent_name=primary_agent,
-                    model_name=primary_model,
-                    rationale=primary_rationale or "degraded single-agent cross-verification",
-                    extra_refs=("mcp_xver:degraded_single_agent",),
-                    confidence=primary_conf,
-                    batch_id=batch_id,
-                    lease_token=lease_token,
-                )
+                try:
+                    res = _record_agent_decision(
+                        store,
+                        pid,
+                        page_index,
+                        pair_index,
+                        choice=primary_choice,
+                        custom_text=primary_custom,
+                        review_token=review_token,
+                        agent_name=primary_agent,
+                        model_name=primary_model,
+                        rationale=primary_rationale or "degraded single-agent cross-verification",
+                        extra_refs=("mcp_xver:degraded_single_agent",),
+                        confidence=primary_conf,
+                        batch_id=batch_id,
+                        lease_token=lease_token,
+                    )
+                except Exception:
+                    store.upsert_agent_batch(
+                        batch_id=batch_id,
+                        project_id=pid,
+                        batch_kind="cross_verify",
+                        agent_name=primary_agent,
+                        model_name=primary_model,
+                        status="failed",
+                        total_targeted=1,
+                        rejected_count=1,
+                    )
+                    raise
                 decision_id = int(res["decision_id"])
                 final_status = "degraded_accepted"
                 store.upsert_agent_batch(
@@ -2123,25 +2138,40 @@ class ScribeForgeProofreadMCPServer:
                 status="running",
                 total_targeted=1,
             )
-            res = _record_agent_decision(
-                store,
-                pid,
-                page_index,
-                pair_index,
-                choice=primary_choice,
-                custom_text=primary_custom,
-                review_token=review_token,
-                agent_name=primary_agent,
-                model_name=primary_model,
-                rationale=primary_rationale or f"cross-verified by {verifier_agent}",
-                extra_refs=(
-                    f"mcp_verifier:{verifier_agent}",
-                    f"mcp_verifier_model:{verifier_model}" if verifier_model else "mcp_xver:agreed",
-                ),
-                confidence=primary_conf,
-                batch_id=batch_id,
-                lease_token=lease_token,
-            )
+            try:
+                res = _record_agent_decision(
+                    store,
+                    pid,
+                    page_index,
+                    pair_index,
+                    choice=primary_choice,
+                    custom_text=primary_custom,
+                    review_token=review_token,
+                    agent_name=primary_agent,
+                    model_name=primary_model,
+                    rationale=primary_rationale or f"cross-verified by {verifier_agent}",
+                    extra_refs=(
+                        f"mcp_verifier:{verifier_agent}",
+                        f"mcp_verifier_model:{verifier_model}"
+                        if verifier_model
+                        else "mcp_xver:agreed",
+                    ),
+                    confidence=primary_conf,
+                    batch_id=batch_id,
+                    lease_token=lease_token,
+                )
+            except Exception:
+                store.upsert_agent_batch(
+                    batch_id=batch_id,
+                    project_id=pid,
+                    batch_kind="cross_verify",
+                    agent_name=primary_agent,
+                    model_name=primary_model,
+                    status="failed",
+                    total_targeted=1,
+                    rejected_count=1,
+                )
+                raise
             decision_id = int(res["decision_id"])
             store.upsert_agent_batch(
                 batch_id=batch_id,
@@ -2398,22 +2428,36 @@ class ScribeForgeProofreadMCPServer:
         limit = min(500, max(1, int(args.get("limit", 100))))
         rows = store.list_active_escalations(pid, routing=routing, limit=limit)
         by_routing = store.count_active_escalations_by_routing(pid)
+        ver_cache: dict[int, tuple[Any, Any, Any, dict[int, Any]] | None] = {}
         enriched: list[dict[str, Any]] = []
         for row in rows:
             primary_text: str | None = None
             secondary_text: str | None = None
             score: float | None = None
             is_stale_token = False
-            try:
-                detail = review_detail(store, pid, int(row["page_index"]), int(row["pair_index"]))
-                if detail.verification_id == int(row["verification_id"]):
-                    primary_text = detail.primary_text
-                    secondary_text = detail.secondary_text
-                    score = detail.score
-                    if row["review_token"] and detail.review_token != str(row["review_token"]):
+            ver_id = int(row["verification_id"])
+            pair_index = int(row["pair_index"])
+            if ver_id not in ver_cache:
+                try:
+                    record = store.load_verification(ver_id)
+                    primary = store.load_ocr_run(record.primary_run_id)
+                    secondary = store.load_ocr_run(record.secondary_run_id)
+                    readings = _latest_readings(store.list_vlm_reviews(ver_id))
+                    ver_cache[ver_id] = (record, primary, secondary, readings)
+                except (ValueError, KeyError, IndexError):
+                    ver_cache[ver_id] = None
+            cached = ver_cache[ver_id]
+            if cached is not None:
+                record, primary, secondary, readings = cached
+                if 0 <= pair_index < len(record.alignment.pairs):
+                    pair = record.alignment.pairs[pair_index]
+                    primary_text = _line_text(primary, pair.primary_line_indexes)
+                    secondary_text = _line_text(secondary, pair.secondary_line_indexes)
+                    score = record.risks[pair_index].score
+                    reading = readings.get(pair_index)
+                    live_token = _review_token(ver_id, None if reading is None else reading.id)
+                    if row["review_token"] and live_token != str(row["review_token"]):
                         is_stale_token = True
-            except (ValueError, KeyError, IndexError):
-                pass
             enriched.append(
                 {
                     **row,

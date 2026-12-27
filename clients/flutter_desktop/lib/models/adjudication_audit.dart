@@ -757,6 +757,7 @@ class AgentEscalationItem {
     this.primaryText,
     this.secondaryText,
     this.score,
+    this.isStaleToken = false,
   });
 
   factory AgentEscalationItem.fromJson(Map<String, dynamic> json) {
@@ -781,6 +782,7 @@ class AgentEscalationItem {
       primaryText: json['primary_text'] as String?,
       secondaryText: json['secondary_text'] as String?,
       score: json['score'] == null ? null : _asDouble(json['score']),
+      isStaleToken: json['is_stale_token'] == true,
     );
   }
 
@@ -802,6 +804,7 @@ class AgentEscalationItem {
   final String? primaryText;
   final String? secondaryText;
   final double? score;
+  final bool isStaleToken;
 
   String get routingLabel => routingLabelFor(routing);
 

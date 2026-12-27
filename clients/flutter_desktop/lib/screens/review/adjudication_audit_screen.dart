@@ -254,7 +254,7 @@ class _AdjudicationAuditScreenState extends State<AdjudicationAuditScreen>
       ScaffoldMessenger.of(context)
           .showSnackBar(SnackBar(content: Text('释放租约失败：$error')));
     } finally {
-      if (mounted && reqId == _leasesReq) {
+      if (mounted) {
         setState(() => _busyReleaseLeases = false);
       }
     }
@@ -1480,6 +1480,15 @@ class _AdjudicationAuditScreenState extends State<AdjudicationAuditScreen>
                 if (item.conflictKind.isNotEmpty)
                   Chip(label: Text(item.conflictKind)),
                 Chip(label: Text('置信度：$confText')),
+                if (item.isStaleToken)
+                  Chip(
+                    key: ValueKey(
+                      'audit-escalation-stale-${item.escalationId}',
+                    ),
+                    label: const Text('证据已更新（可重新认领）'),
+                    backgroundColor: scheme.tertiaryContainer,
+                    labelStyle: TextStyle(color: scheme.onTertiaryContainer),
+                  ),
               ],
             ),
             const SizedBox(height: ScribeSpacing.x2),

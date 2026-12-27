@@ -17,6 +17,7 @@ class _FakeAuditCliExecutor implements ScribeForgeCliExecutor {
     this.imageErrorCode,
     this.imageErrorMessage,
     this.spotCheckCompleters,
+    this.releaseLeasesGate,
   });
 
   final List<List<String>> calls = <List<String>>[];
@@ -25,6 +26,7 @@ class _FakeAuditCliExecutor implements ScribeForgeCliExecutor {
   final String? imageErrorCode;
   final String? imageErrorMessage;
   final List<Completer<String>>? spotCheckCompleters;
+  final Completer<void>? releaseLeasesGate;
   int _spotCheckCallIndex = 0;
 
   @override
@@ -304,6 +306,7 @@ class _FakeAuditCliExecutor implements ScribeForgeCliExecutor {
           'primary_text': '入夜后风势渐紧',
           'secondary_text': '人夜后风势渐紧',
           'score': 0.65,
+          'is_stale_token': false,
         },
         <String, Object?>{
           'escalation_id': 302,
@@ -324,6 +327,7 @@ class _FakeAuditCliExecutor implements ScribeForgeCliExecutor {
           'primary_text': '顾维钧',
           'secondary_text': '顾维均',
           'score': 0.71,
+          'is_stale_token': true,
         },
       ];
       final filtered = routingFilter == null
@@ -377,6 +381,9 @@ class _FakeAuditCliExecutor implements ScribeForgeCliExecutor {
     }
 
     if (action == 'release-leases') {
+      if (releaseLeasesGate != null) {
+        await releaseLeasesGate!.future;
+      }
       leasesReleased = true;
       onOutput(
         jsonEncode(<String, Object?>{
@@ -753,6 +760,8 @@ void main() {
     expect(escFiltered.items.single.escalationId, 302);
     expect(escFiltered.items.single.routingLabel, '低置信度 / 人工复核');
     expect(escFiltered.items.single.suggestedText, '顾维钧');
+    expect(escFiltered.items.single.isStaleToken, isTrue);
+    expect(escAll.items.first.isStaleToken, isFalse);
 
     final leases = await service.fetchLeases();
     expect(leases.activeCount, 2);
@@ -834,6 +843,14 @@ void main() {
         find.byKey(const ValueKey('audit-escalation-card-302')),
         findsOneWidget,
       );
+      expect(
+        find.byKey(const ValueKey('audit-escalation-stale-301')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('audit-escalation-stale-302')),
+        findsOneWidget,
+      );
       expect(find.textContaining('入夜后风势渐紧'), findsOneWidget);
       expect(find.textContaining('顾维钧'), findsWidgets);
 
@@ -861,6 +878,51 @@ void main() {
         ),
         isTrue,
       );
+    },
+  );
+
+  testWidgets(
+    'AdjudicationAuditScreen resets _busyReleaseLeases even when a concurrent refresh supersedes _leasesReq',
+    (tester) async {
+      final gate = Completer<void>();
+      final executor = _FakeAuditCliExecutor(releaseLeasesGate: gate);
+      final service = AdjudicationAuditService(
+        executor: executor,
+        executable: 'scribeforge',
+        storePath: '/tmp/store',
+        projectId: 7,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(home: AdjudicationAuditScreen(service: service)),
+      );
+      await tester.pumpAndSettle();
+
+      // Start releasing leases (held open by gate).
+      final releaseAllBtn = find.byKey(
+        const ValueKey('audit-release-all-leases-button'),
+      );
+      await tester.ensureVisible(releaseAllBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(releaseAllBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('audit-release-leases-confirm-button')),
+      );
+      await tester.pump();
+
+      // While release-leases is still in-flight, trigger a full refresh so _leasesReq increments.
+      await tester.tap(find.byKey(const ValueKey('audit-refresh-button')));
+      await tester.pumpAndSettle();
+
+      // Now complete the in-flight release-leases call.
+      gate.complete();
+      await tester.pumpAndSettle();
+
+      // Because the concurrent refresh kept leases visible (before gate completed),
+      // verify the release button is re-enabled and NOT permanently locked.
+      final btnWidget = tester.widget<FilledButton>(releaseAllBtn);
+      expect(btnWidget.onPressed, isNotNull);
     },
   );
 }

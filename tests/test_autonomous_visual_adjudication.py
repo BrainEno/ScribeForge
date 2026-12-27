@@ -2447,3 +2447,148 @@ def test_stale_escalations_excluded_after_newer_verification_run(tmp_path: Path)
         server.call_tool("scribeforge_adjudication_scorecard", {})["content"][0]["text"]
     )
     assert scorecard["active_escalations_count"] == 0
+
+
+def test_list_escalations_caches_verification_and_marks_stale_vlm_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_tool_list_escalations caches per verification_id and preserves OCR text on stale VLM token."""
+    from scribeforge.domain.vlm import VLMReading
+
+    store_dir, store, pid = _build_multi_page_store(
+        tmp_path,
+        [
+            {
+                "primary": "甲行正文：",
+                "secondary": "甲行正文:",
+                "conflict_kind": ConflictKind.PUNCTUATION,
+                "conflict_p": "：",
+                "conflict_s": ":",
+                "risk_score": 0.78,
+                "reasons": (RiskReason.PUNCTUATION_DISAGREEMENT, RiskReason.SPATIAL_MISMATCH),
+            },
+            {
+                "primary": "乙行正文：",
+                "secondary": "乙行正文:",
+                "conflict_kind": ConflictKind.PUNCTUATION,
+                "conflict_p": "：",
+                "conflict_s": ":",
+                "risk_score": 0.78,
+                "reasons": (RiskReason.PUNCTUATION_DISAGREEMENT, RiskReason.SPATIAL_MISMATCH),
+            },
+        ],
+    )
+    server = ScribeForgeProofreadMCPServer(store_dir)
+
+    batch = json.loads(
+        server.call_tool("scribeforge_next_review_batch", {"limit": 5})["content"][0]["text"]
+    )["items"]
+    assert len(batch) >= 2
+    first = batch[0]
+    second = batch[1]
+
+    for item in (first, second):
+        server.call_tool(
+            "scribeforge_submit_review_decision",
+            {
+                "page_index": item["page_index"],
+                "pair_index": item["pair_index"],
+                "choice": "unresolvable",
+                "review_token": item["review_token"],
+                "agent_name": "agent-cache",
+            },
+        )
+
+    # Record a newer VLM review on the first item's page -> its review_token becomes stale.
+    ver_id = store.latest_verification_id(pid, int(first["page_index"]))
+    record = store.load_verification(ver_id)
+    cand = next(c for c in record.candidates if c.pair_index == int(first["pair_index"]))
+    store.record_vlm_review(
+        ver_id,
+        VLMReading(
+            page_index=int(first["page_index"]),
+            pair_index=cand.pair_index,
+            model="qwen2.5-vl-7b",
+            model_version="1.0",
+            text=first["primary_text"],
+            uncertain=False,
+        ),
+        crop_path="crops/p0_0.png",
+        crop_sha256="a" * 64,
+    )
+
+    # Count load_verification calls to verify per-verification_id caching.
+    load_calls: list[int] = []
+    orig_load = SQLiteStore.load_verification
+
+    def _counting_load(self: SQLiteStore, vid: int) -> object:
+        load_calls.append(vid)
+        return orig_load(self, vid)
+
+    monkeypatch.setattr(SQLiteStore, "load_verification", _counting_load)
+
+    esc = json.loads(server.call_tool("scribeforge_list_escalations", {})["content"][0]["text"])
+    assert esc["returned"] == 2
+    distinct_vids = {int(it["verification_id"]) for it in esc["items"]}
+    assert len(load_calls) == len(distinct_vids)
+
+    by_coord = {(it["page_index"], it["pair_index"]): it for it in esc["items"]}
+    stale_item = by_coord[(first["page_index"], first["pair_index"])]
+    assert stale_item["is_stale_token"] is True
+    assert stale_item["primary_text"] == first["primary_text"]
+    assert stale_item["secondary_text"] == first["secondary_text"]
+    assert stale_item["score"] is not None
+
+
+def test_cross_verification_guard_failure_marks_batch_failed(tmp_path: Path) -> None:
+    """Guard errors during cross-verification write must transition the batch to failed, not stuck running."""
+    from scribeforge.mcp_server import AgentDecisionGuardError
+
+    store_dir, store, pid = _build_multi_page_store(
+        tmp_path,
+        [
+            {
+                "primary": "正文：",
+                "secondary": "正文:",
+                "conflict_kind": ConflictKind.PUNCTUATION,
+                "conflict_p": "：",
+                "conflict_s": ":",
+                "risk_score": 0.78,
+                "reasons": (RiskReason.PUNCTUATION_DISAGREEMENT, RiskReason.SPATIAL_MISMATCH),
+            }
+        ],
+    )
+    server = ScribeForgeProofreadMCPServer(store_dir)
+
+    claimed = json.loads(
+        server.call_tool(
+            "scribeforge_claim_review_batch",
+            {"agent_name": "owner-agent", "limit": 1, "ttl_seconds": 300},
+        )["content"][0]["text"]
+    )
+    item = claimed["items"][0]
+
+    # Another agent tries an agreed cross-verification without owning the lease -> lease_conflict.
+    batch_id = "xver-guard-fail-01"
+    with pytest.raises(AgentDecisionGuardError) as exc_info:
+        server.call_tool(
+            "scribeforge_submit_cross_verification",
+            {
+                "page_index": item["page_index"],
+                "pair_index": item["pair_index"],
+                "review_token": item["review_token"],
+                "primary_agent": "other-agent",
+                "primary_choice": "primary",
+                "primary_confidence": 0.95,
+                "verifier_agent": "verifier-b",
+                "verifier_choice": "primary",
+                "verifier_confidence": 0.94,
+                "batch_id": batch_id,
+            },
+        )
+    assert exc_info.value.code == "lease_conflict"
+
+    batches = {b["batch_id"]: b for b in store.list_agent_batches(pid)}
+    assert batch_id in batches
+    assert batches[batch_id]["status"] == "failed"
+    assert batches[batch_id]["rejected_count"] == 1
