@@ -13,6 +13,7 @@ Decomposes ``SQLiteStore`` into cohesive repository mixins:
 
 from __future__ import annotations
 
+from .adjudication_calibration import _AdjudicationCalibrationMixin
 from .adjudication_engine import _AdjudicationEngineRepositoryMixin
 from .decisions import _DecisionRepositoryMixin
 from .jobs import _JobRepositoryMixin
@@ -47,6 +48,7 @@ class SQLiteStore(
     _VerificationRepositoryMixin,
     _DecisionRepositoryMixin,
     _AdjudicationEngineRepositoryMixin,
+    _AdjudicationCalibrationMixin,
 ):
     """Evidence-grade SQLite persistence store for ScribeForge projects."""
 

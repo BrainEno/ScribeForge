@@ -33,6 +33,7 @@ from scribeforge.pipeline.adjudication import (
 from scribeforge.pipeline.visual_adjudication import (
     ConfidenceTier,
     VisualEvidenceError,
+    build_decision_visual_evidence,
     build_visual_evidence,
     classify_confidence_tier,
     compute_adjudication_scorecard,
@@ -896,6 +897,8 @@ class ScribeForgeProofreadMCPServer:
             return self._json_content(self._tool_submit_cross_verification(args))
         if name == "scribeforge_spot_check_sample":
             return self._json_content(self._tool_spot_check_sample(args))
+        if name == "scribeforge_spot_check_evidence":
+            return self._json_content(self._tool_spot_check_evidence(args))
         if name == "scribeforge_record_spot_check_feedback":
             return self._json_content(self._tool_record_spot_check_feedback(args))
         if name == "scribeforge_adjudication_scorecard":
@@ -2040,6 +2043,18 @@ class ScribeForgeProofreadMCPServer:
             ),
         )
 
+    def _tool_spot_check_evidence(self, args: dict[str, Any]) -> dict[str, Any]:
+        store, pid = self._open_store()
+        decision_id = int(args["decision_id"])
+        view_mode = str(args.get("view_mode", "tight_crop"))
+        return build_decision_visual_evidence(
+            store,
+            pid,
+            decision_id,
+            view_mode=view_mode,
+            store_root=self._store_path.parent,
+        )
+
     def _tool_record_spot_check_feedback(self, args: dict[str, Any]) -> dict[str, Any]:
         store, pid = self._open_store()
         decision_id = int(args["decision_id"])
@@ -2049,94 +2064,60 @@ class ScribeForgeProofreadMCPServer:
         corrected_text = None if args.get("corrected_text") is None else str(args["corrected_text"])
         notes = str(args.get("notes", ""))
 
-        # Locate the target decision across project pages.
-        target_dec = None
-        target_page_idx: int | None = None
-        for page in store.list_pages(pid):
-            ver_id = store.latest_verification_id(pid, page.page_index)
-            if ver_id is None:
-                continue
-            ver = store.load_verification(ver_id)
-            for pair_idx in range(len(ver.alignment.pairs)):
-                for dec in store.list_decisions(pid, page.page_index, pair_idx):
-                    if dec.id == decision_id:
-                        target_dec = dec
-                        target_page_idx = page.page_index
-                        break
-                if target_dec is not None:
-                    break
-            if target_dec is not None:
-                break
+        expected_page = None
+        expected_verification_id: int | None = None
+        override_evidence_refs: tuple[str, ...] = ()
+        override_risk_score: float | None = None
+        override_risk_reasons: tuple[str, ...] = ()
 
-        if target_dec is None or target_page_idx is None:
-            raise ValueError(f"decision_id {decision_id} not found in project {pid}")
-
-        refs = target_dec.evidence_refs
-        agent_name = next(
-            (r[len("mcp_agent:") :] for r in refs if r.startswith("mcp_agent:")),
-            target_dec.actor,
-        )
-        model_name = next(
-            (r[len("mcp_model:") :] for r in refs if r.startswith("mcp_model:")),
-            "",
-        )
-        conflict_kind = next(
-            (r[len("mcp_conflict:") :] for r in refs if r.startswith("mcp_conflict:")),
-            target_dec.risk_reasons[0] if target_dec.risk_reasons else "default",
-        )
-        tier = next(
-            (r[len("mcp_tier:") :] for r in refs if r.startswith("mcp_tier:")),
-            "",
-        )
-        conf_str = next(
-            (r[len("mcp_conf:") :] for r in refs if r.startswith("mcp_conf:")),
-            None,
-        )
-        reported_conf = float(conf_str) if conf_str is not None else None
-
-        override_decision_id: int | None = None
         if human_verdict == "corrected":
-            if not corrected_text or not corrected_text.strip():
-                raise ValueError("corrected_text is required when human_verdict='corrected'")
-            context = _pair_context(store, pid, target_page_idx, target_dec.pair_index)
-            expected_page = store.verification_page_record(pid, context.record.id)
-            override_decision_id = store.append_decision(
-                project_id=pid,
-                page_index=target_page_idx,
-                pair_index=target_dec.pair_index,
-                selected_text=corrected_text,
-                actor=DecisionActor.HUMAN.value,
-                evidence_refs=(
+            # Resolve pair context for override provenance before entering the single atomic tx.
+            target_page_idx: int | None = None
+            target_pair_idx: int | None = None
+            for page in store.list_pages(pid):
+                ver_id = store.latest_verification_id(pid, page.page_index)
+                if ver_id is None:
+                    continue
+                ver = store.load_verification(ver_id)
+                for pair_idx in range(len(ver.alignment.pairs)):
+                    for dec in store.list_decisions(pid, page.page_index, pair_idx):
+                        if dec.id == decision_id:
+                            target_page_idx = page.page_index
+                            target_pair_idx = pair_idx
+                            break
+                    if target_page_idx is not None:
+                        break
+                if target_page_idx is not None:
+                    break
+            if target_page_idx is not None and target_pair_idx is not None:
+                context = _pair_context(store, pid, target_page_idx, target_pair_idx)
+                expected_page = store.verification_page_record(pid, context.record.id)
+                expected_verification_id = context.record.id
+                override_evidence_refs = (
                     *_evidence_refs(context.record, context.reading),
                     f"spot_check_override:{decision_id}",
-                ),
-                expected_page=expected_page,
-                expected_verification_id=context.record.id,
-                risk_score=context.risk.score,
-                risk_reasons=tuple(r.value for r in context.risk.reasons),
-                require_undecided=False,
-            )
+                )
+                override_risk_score = context.risk.score
+                override_risk_reasons = tuple(r.value for r in context.risk.reasons)
 
-        feedback_id = store.record_calibration_feedback(
+        outcome = store.record_spot_check_feedback_atomic(
             project_id=pid,
             decision_id=decision_id,
-            conflict_kind=conflict_kind,
-            agent_name=agent_name,
-            model_name=model_name,
-            reported_tier=tier,
-            reported_confidence=reported_conf,
             human_verdict=human_verdict,
             corrected_text=corrected_text,
             notes=notes,
+            expected_page=expected_page,
+            expected_verification_id=expected_verification_id,
+            override_evidence_refs=override_evidence_refs,
+            override_risk_score=override_risk_score,
+            override_risk_reasons=override_risk_reasons,
+            override_actor=DecisionActor.HUMAN.value,
         )
         calibrated = compute_calibrated_thresholds(store, pid)
+        conflict_kind = str(outcome["conflict_kind"])
         updated_policy = calibrated.get(conflict_kind) or calibrated["default"]
         return {
-            "feedback_id": feedback_id,
-            "decision_id": decision_id,
-            "human_verdict": human_verdict,
-            "override_decision_id": override_decision_id,
-            "conflict_kind": conflict_kind,
+            **outcome,
             "updated_calibrated_policy": updated_policy.to_dict(),
         }
 

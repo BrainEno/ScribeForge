@@ -24,9 +24,11 @@ from __future__ import annotations
 import base64
 import io
 import json
+import sqlite3
 import time
 from pathlib import Path
 
+import pytest
 from PIL import Image, ImageDraw, ImageFilter
 
 from scribeforge.cli import run as cli_run
@@ -1056,6 +1058,48 @@ def test_edge_cases_calibration_rule_rollback_and_cli_audit_actions(tmp_path: Pa
         == 0
     )
     assert len(json.loads(out_sc.getvalue())["samples"]) == 2
+    sampled_decision_id = int(json.loads(out_sc.getvalue())["samples"][0]["decision_id"])
+
+    # 4b. CLI record-spot-check validation and confirmed feedback.
+    out_missing = io.StringIO()
+    assert (
+        cli_run(
+            [
+                "adjudication-audit",
+                "--store",
+                str(store_dir),
+                "--action",
+                "record-spot-check",
+            ],
+            stdout=out_missing,
+        )
+        != 0
+    )
+    assert "error" in json.loads(out_missing.getvalue())
+
+    out_fb = io.StringIO()
+    assert (
+        cli_run(
+            [
+                "adjudication-audit",
+                "--store",
+                str(store_dir),
+                "--action",
+                "record-spot-check",
+                "--decision-id",
+                str(sampled_decision_id),
+                "--verdict",
+                "confirmed",
+                "--notes",
+                "verified via desktop console",
+            ],
+            stdout=out_fb,
+        )
+        == 0
+    )
+    fb_payload = json.loads(out_fb.getvalue())
+    assert fb_payload["human_verdict"] == "confirmed"
+    assert fb_payload["updated_calibrated_policy"]["samples"] >= 1
 
     # 5. CLI dry-run rollback and real rule_key rollback restore all 5 items to queue.
     out_rb_dry = io.StringIO()
@@ -1204,3 +1248,645 @@ def test_edge_cases_calibration_rule_rollback_and_cli_audit_actions(tmp_path: Pa
     assert len(eval_invalid["invalid_samples"]) == 3
     assert eval_invalid["context_dependent_count"] == 1
     assert eval_invalid["poor_quality_count"] == 1
+
+
+def test_spot_check_visual_evidence_reuse_and_missing_image_error(tmp_path: Path) -> None:
+    """A1: sample-evidence CLI & MCP reuse build_visual_evidence() and surface scan errors."""
+
+    specs = [
+        {
+            "primary": "第一章 入山记",
+            "secondary": "第一章 人山记",
+            "conflict_p": "入",
+            "conflict_s": "人",
+        }
+    ]
+    store_dir, store, pid = _build_multi_page_store(tmp_path, specs)
+    server = ScribeForgeProofreadMCPServer(store_dir)
+    items = json.loads(
+        server.call_tool("scribeforge_next_review_batch", {"limit": 5})["content"][0]["text"]
+    )["items"]
+    submitted = json.loads(
+        server.call_tool(
+            "scribeforge_submit_batch_decisions",
+            {
+                "agent_name": "opencode-vl",
+                "model_name": "qwen2.5-vl-7b",
+                "decisions": [
+                    {
+                        "page_index": items[0]["page_index"],
+                        "pair_index": items[0]["pair_index"],
+                        "choice": "primary",
+                        "review_token": items[0]["review_token"],
+                        "confidence": 0.95,
+                    }
+                ],
+            },
+        )["content"][0]["text"]
+    )
+    dec_id = submitted["accepted"][0]["decision_id"]
+
+    # Spot-check sample includes OCR primary/secondary texts and persisted feedback (None initially).
+    sample = json.loads(
+        server.call_tool("scribeforge_spot_check_sample", {"sample_size": 5})["content"][0]["text"]
+    )
+    assert sample["sample_count"] == 1
+    row = sample["samples"][0]
+    assert row["primary_text"] == "第一章 入山记"
+    assert row["secondary_text"] == "第一章 人山记"
+    assert row["selected_text"] == "第一章 入山记"
+    assert row["existing_feedback"] is None
+
+    # CLI sample-evidence returns real base64 images for tight_crop, expanded_context, full_page.
+    for mode in ("tight_crop", "expanded_context", "full_page"):
+        out = io.StringIO()
+        assert (
+            cli_run(
+                [
+                    "adjudication-audit",
+                    "--store",
+                    str(store_dir),
+                    "--action",
+                    "sample-evidence",
+                    "--decision-id",
+                    str(dec_id),
+                    "--view-mode",
+                    mode,
+                ],
+                stdout=out,
+            )
+            == 0
+        )
+        ev = json.loads(out.getvalue())
+        assert ev["decision_id"] == dec_id
+        assert ev["view_mode"] == mode
+        assert ev["image_base64"] is not None and len(ev["image_base64"]) > 20
+        assert ev["image_error_code"] is None
+        assert ev["primary_text"] == "第一章 入山记"
+        assert ev["secondary_text"] == "第一章 人山记"
+        assert ev["is_stale"] is False
+        assert ev["source_image_unmodified"] is True
+
+    # Missing/corrupt image is surfaced explicitly instead of silently falling back.
+    page = store.list_pages(pid)[0]
+    asset = Path(page.source_image)
+    if not asset.is_absolute():
+        asset = store_dir / asset
+    asset.unlink()
+    ev_missing = json.loads(
+        server.call_tool(
+            "scribeforge_spot_check_evidence",
+            {"decision_id": dec_id, "view_mode": "tight_crop"},
+        )["content"][0]["text"]
+    )
+    assert ev_missing["image_base64"] is None
+    assert ev_missing["image_error_code"] is not None
+    assert ev_missing["image_error_message"] is not None
+
+    # CLI missing --decision-id returns fatal exit code with JSON error.
+    out_err = io.StringIO()
+    assert (
+        cli_run(
+            ["adjudication-audit", "--store", str(store_dir), "--action", "sample-evidence"],
+            stdout=out_err,
+        )
+        != 0
+    )
+    assert "error" in json.loads(out_err.getvalue())
+
+
+def test_spot_check_idempotency_concurrency_atomic_tx_and_rejections(tmp_path: Path) -> None:
+    """A2/A4: duplicate protection, concurrency, atomic corrected write, and guard rejections."""
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    specs = [
+        {
+            "primary": f"第{i}页入山。",
+            "secondary": f"第{i}页人山。",
+            "conflict_p": "入",
+            "conflict_s": "人",
+        }
+        for i in range(4)
+    ]
+    store_dir, store, pid = _build_multi_page_store(tmp_path, specs)
+    server = ScribeForgeProofreadMCPServer(store_dir)
+    items = json.loads(
+        server.call_tool("scribeforge_next_review_batch", {"limit": 10})["content"][0]["text"]
+    )["items"]
+
+    # Record one human decision (non-Agent) on page 0 to test non-Agent rejection.
+    p0 = items[0]
+    human_dec_id = store.append_decision(
+        project_id=pid,
+        page_index=p0["page_index"],
+        pair_index=p0["pair_index"],
+        selected_text="第0页入山。",
+        actor="human",
+        evidence_refs=(f"verification_run:{store.latest_verification_id(pid, p0['page_index'])}",),
+    )
+
+    # Submit 3 MCP Agent decisions on pages 1..3.
+    submitted = json.loads(
+        server.call_tool(
+            "scribeforge_submit_batch_decisions",
+            {
+                "agent_name": "opencode-vl",
+                "model_name": "qwen2.5-vl-7b",
+                "decisions": [
+                    {
+                        "page_index": it["page_index"],
+                        "pair_index": it["pair_index"],
+                        "choice": "secondary",
+                        "review_token": it["review_token"],
+                        "confidence": 0.94,
+                    }
+                    for it in items[1:]
+                ],
+            },
+        )["content"][0]["text"]
+    )
+    d1, d2, d3 = [a["decision_id"] for a in submitted["accepted"]]
+
+    # 1. Reject non-Agent decision, non-existent / cross-project decision, and unchanged corrected_text.
+    with pytest.raises(ValueError, match="not an MCP Agent decision"):
+        store.record_spot_check_feedback_atomic(
+            project_id=pid, decision_id=human_dec_id, human_verdict="confirmed"
+        )
+    with pytest.raises(ValueError, match="not found"):
+        store.record_spot_check_feedback_atomic(
+            project_id=pid, decision_id=999999, human_verdict="confirmed"
+        )
+    with pytest.raises(ValueError, match="must differ"):
+        server.call_tool(
+            "scribeforge_record_spot_check_feedback",
+            {"decision_id": d1, "human_verdict": "corrected", "corrected_text": "第1页人山。"},
+        )
+
+    # 2. Concurrent duplicate submissions for d1 write strictly ONE active feedback row.
+    def _submit_d1(_: int) -> dict[str, object]:
+        return json.loads(
+            server.call_tool(
+                "scribeforge_record_spot_check_feedback",
+                {"decision_id": d1, "human_verdict": "confirmed", "notes": "concurrent"},
+            )["content"][0]["text"]
+        )
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(_submit_d1, range(4)))
+    assert len(store.list_calibration_feedback(pid, active_only=True)) == 1
+    assert sum(1 for r in results if not r["duplicate"]) == 1
+    assert sum(1 for r in results if r["duplicate"]) == 3
+    assert len({r["feedback_id"] for r in results}) == 1
+
+    # Persisted feedback shows up in spot-check sample after reload.
+    sample = json.loads(
+        server.call_tool("scribeforge_spot_check_sample", {"sample_size": 10})["content"][0]["text"]
+    )
+    d1_row = next(s for s in sample["samples"] if s["decision_id"] == d1)
+    assert d1_row["existing_feedback"] is not None
+    assert d1_row["existing_feedback"]["human_verdict"] == "confirmed"
+
+    # 3. Atomic corrected write: if feedback INSERT fails, override decision is rolled back too.
+    with store._connection() as conn:
+        conn.execute(
+            """
+            CREATE TRIGGER fail_feedback_once
+            BEFORE INSERT ON agent_calibration_feedback
+            WHEN NEW.notes = 'trigger_abort'
+            BEGIN
+                SELECT RAISE(ABORT, 'simulated feedback insert failure');
+            END;
+            """
+        )
+    before_decisions = store.list_decisions(pid, items[2]["page_index"], items[2]["pair_index"])
+    with pytest.raises(sqlite3.IntegrityError, match="simulated feedback insert failure"):
+        server.call_tool(
+            "scribeforge_record_spot_check_feedback",
+            {
+                "decision_id": d2,
+                "human_verdict": "corrected",
+                "corrected_text": "第2页入山。",
+                "notes": "trigger_abort",
+            },
+        )
+    after_decisions = store.list_decisions(pid, items[2]["page_index"], items[2]["pair_index"])
+    assert len(after_decisions) == len(before_decisions)
+    with store._connection() as conn:
+        conn.execute("DROP TRIGGER fail_feedback_once")
+
+    # 4. Normal corrected write succeeds atomically and duplicate corrected returns idempotently.
+    corr1 = json.loads(
+        server.call_tool(
+            "scribeforge_record_spot_check_feedback",
+            {
+                "decision_id": d2,
+                "human_verdict": "corrected",
+                "corrected_text": "第2页入山。",
+                "notes": "real fix",
+            },
+        )["content"][0]["text"]
+    )
+    assert corr1["duplicate"] is False
+    assert corr1["override_decision_id"] is not None
+    corr2 = json.loads(
+        server.call_tool(
+            "scribeforge_record_spot_check_feedback",
+            {
+                "decision_id": d2,
+                "human_verdict": "corrected",
+                "corrected_text": "第2页入山。",
+            },
+        )["content"][0]["text"]
+    )
+    assert corr2["duplicate"] is True
+    assert corr2["override_decision_id"] is None
+
+    # 5. Rolled-back decision is rejected for spot-check feedback.
+    store.rollback_agent_decisions(project_id=pid, decision_ids=[d3], reason="rollback d3")
+    with pytest.raises(ValueError, match="already been rolled back"):
+        store.record_spot_check_feedback_atomic(
+            project_id=pid, decision_id=d3, human_verdict="confirmed"
+        )
+
+
+def test_v22_to_v23_migration_preserves_history_and_deduplicates_feedback(tmp_path: Path) -> None:
+    """A2: upgrading a v22 DB with duplicate calibration feedback keeps all rows and enforces v23."""
+
+    specs = [
+        {
+            "primary": "第0页入山。",
+            "secondary": "第0页人山。",
+            "conflict_p": "入",
+            "conflict_s": "人",
+        }
+    ]
+    store_dir, store, pid = _build_multi_page_store(tmp_path, specs)
+    server = ScribeForgeProofreadMCPServer(store_dir)
+    items = json.loads(
+        server.call_tool("scribeforge_next_review_batch", {"limit": 5})["content"][0]["text"]
+    )["items"]
+    submitted = json.loads(
+        server.call_tool(
+            "scribeforge_submit_batch_decisions",
+            {
+                "agent_name": "opencode-vl",
+                "model_name": "qwen2.5-vl-7b",
+                "decisions": [
+                    {
+                        "page_index": items[0]["page_index"],
+                        "pair_index": items[0]["pair_index"],
+                        "choice": "primary",
+                        "review_token": items[0]["review_token"],
+                        "confidence": 0.95,
+                    }
+                ],
+            },
+        )["content"][0]["text"]
+    )
+    dec_id = submitted["accepted"][0]["decision_id"]
+
+    # Downgrade table back to v22 shape with two duplicate rows for the same decision_id.
+    db_path = store._path
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("DROP INDEX IF EXISTS idx_agent_calibration_active_unique")
+        conn.execute("DROP INDEX IF EXISTS idx_agent_calibration_project_decision_active")
+        conn.execute("DROP TABLE agent_calibration_feedback")
+        conn.execute(
+            """
+            CREATE TABLE agent_calibration_feedback (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+                decision_id INTEGER NOT NULL REFERENCES decisions(id) ON DELETE RESTRICT,
+                conflict_kind TEXT NOT NULL DEFAULT '',
+                agent_name TEXT NOT NULL DEFAULT '',
+                model_name TEXT NOT NULL DEFAULT '',
+                reported_tier TEXT NOT NULL DEFAULT '',
+                reported_confidence REAL,
+                human_verdict TEXT NOT NULL CHECK(
+                    human_verdict IN ('confirmed', 'corrected', 'unresolvable')
+                ),
+                corrected_text TEXT,
+                notes TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO agent_calibration_feedback(
+                project_id, decision_id, conflict_kind, agent_name, model_name,
+                reported_tier, reported_confidence, human_verdict, notes
+            ) VALUES (?, ?, 'substitution', 'opencode-vl', 'qwen', 'HIGH', 0.95, 'confirmed', 'old')
+            """,
+            (pid, dec_id),
+        )
+        conn.execute(
+            """
+            INSERT INTO agent_calibration_feedback(
+                project_id, decision_id, conflict_kind, agent_name, model_name,
+                reported_tier, reported_confidence, human_verdict, notes
+            ) VALUES (?, ?, 'substitution', 'opencode-vl', 'qwen', 'HIGH', 0.95, 'corrected', 'new')
+            """,
+            (pid, dec_id),
+        )
+        conn.execute("PRAGMA user_version = 22")
+        conn.commit()
+
+    # Re-initialize triggers v22 -> v23 migration.
+    reopened = SQLiteStore(db_path)
+    reopened.initialize()
+
+    all_rows = reopened.list_calibration_feedback(pid, active_only=False)
+    active_rows = reopened.list_calibration_feedback(pid, active_only=True)
+    assert len(all_rows) == 2  # Zero deletion!
+    assert len(active_rows) == 1
+    assert active_rows[0]["human_verdict"] == "corrected"
+    assert active_rows[0]["notes"] == "new"
+    older = next(r for r in all_rows if r["id"] != active_rows[0]["id"])
+    assert older["is_active"] == 0
+    assert older["superseded_by_id"] == active_rows[0]["id"]
+
+    # Partial unique index blocks raw duplicate active INSERT.
+    with pytest.raises(sqlite3.IntegrityError):
+        reopened.record_calibration_feedback(
+            project_id=pid,
+            decision_id=dec_id,
+            conflict_kind="substitution",
+            agent_name="opencode-vl",
+            model_name="qwen",
+            reported_tier="HIGH",
+            reported_confidence=0.95,
+            human_verdict="confirmed",
+        )
+
+
+def test_calibration_accuracy_excludes_unresolvable_across_all_cases(tmp_path: Path) -> None:
+    """A3: unresolvable is excluded from accuracy denominator and effective_samples."""
+
+    from scribeforge.pipeline.visual_adjudication import (
+        compute_adjudication_scorecard,
+        compute_calibrated_thresholds,
+    )
+
+    specs = [
+        {
+            "primary": f"第{i}页入山。",
+            "secondary": f"第{i}页人山。",
+            "conflict_p": "入",
+            "conflict_s": "人",
+        }
+        for i in range(10)
+    ]
+    store_dir, store, pid = _build_multi_page_store(tmp_path, specs)
+    server = ScribeForgeProofreadMCPServer(store_dir)
+    items = json.loads(
+        server.call_tool("scribeforge_next_review_batch", {"limit": 10})["content"][0]["text"]
+    )["items"]
+    submitted = json.loads(
+        server.call_tool(
+            "scribeforge_submit_batch_decisions",
+            {
+                "agent_name": "opencode-vl",
+                "model_name": "qwen2.5-vl-7b",
+                "decisions": [
+                    {
+                        "page_index": it["page_index"],
+                        "pair_index": it["pair_index"],
+                        "choice": "secondary",
+                        "review_token": it["review_token"],
+                        "confidence": 0.94,
+                    }
+                    for it in items
+                ],
+            },
+        )["content"][0]["text"]
+    )
+    dids = [a["decision_id"] for a in submitted["accepted"]]
+
+    # Case 1: 3 unresolvable only -> accuracy=None, effective=0, sufficient_data=False, still allowed.
+    for did in dids[:3]:
+        store.record_calibration_feedback(
+            project_id=pid,
+            decision_id=did,
+            conflict_kind="substitution",
+            agent_name="opencode-vl",
+            model_name="qwen2.5-vl-7b",
+            reported_tier="HIGH",
+            reported_confidence=0.94,
+            human_verdict="unresolvable",
+        )
+    cal = compute_calibrated_thresholds(store, pid)["substitution"]
+    assert cal.samples == 3
+    assert cal.effective_samples == 0
+    assert cal.unresolvable == 3
+    assert cal.accuracy is None
+    assert cal.sufficient_data is False
+    assert cal.auto_adjudicate_allowed is True
+    assert cal.pattern_bulk_allowed is True
+
+    sc = compute_adjudication_scorecard(store, pid)
+    assert sc["spot_check_count"] == 3
+    assert sc["spot_check_effective_count"] == 0
+    assert sc["spot_check_unresolvable"] == 3
+    assert sc["spot_check_accuracy"] is None
+    assert sc["spot_check_sufficient_data"] is False
+    assert sc["accuracy_by_conflict_type"]["substitution"]["accuracy"] is None
+    assert sc["accuracy_by_conflict_type"]["substitution"]["unresolvable"] == 3
+
+    # Case 2: add 2 confirmed -> effective=2 (<3), accuracy=1.0, sufficient_data=False.
+    for did in dids[3:5]:
+        store.record_calibration_feedback(
+            project_id=pid,
+            decision_id=did,
+            conflict_kind="substitution",
+            agent_name="opencode-vl",
+            model_name="qwen2.5-vl-7b",
+            reported_tier="HIGH",
+            reported_confidence=0.94,
+            human_verdict="confirmed",
+        )
+    cal2 = compute_calibrated_thresholds(store, pid)["substitution"]
+    assert cal2.samples == 5
+    assert cal2.effective_samples == 2
+    assert cal2.accuracy == 1.0
+    assert cal2.sufficient_data is False
+    assert cal2.calibrated_threshold == cal2.base_threshold
+
+    # Case 3: add 1 confirmed (total 3 confirmed, 0 corrected, 3 unresolvable) -> accuracy=1.0, NOT 0.5!
+    store.record_calibration_feedback(
+        project_id=pid,
+        decision_id=dids[5],
+        conflict_kind="substitution",
+        agent_name="opencode-vl",
+        model_name="qwen2.5-vl-7b",
+        reported_tier="HIGH",
+        reported_confidence=0.94,
+        human_verdict="confirmed",
+    )
+    cal3 = compute_calibrated_thresholds(store, pid)["substitution"]
+    assert cal3.effective_samples == 3
+    assert cal3.accuracy == 1.0
+    assert cal3.sufficient_data is True
+    assert cal3.auto_adjudicate_allowed is True
+    assert cal3.pattern_bulk_allowed is True
+
+    # Case 4: add 1 corrected (3 confirmed, 1 corrected, 3 unresolvable) -> accuracy=0.75 -> bulk disabled!
+    store.record_calibration_feedback(
+        project_id=pid,
+        decision_id=dids[6],
+        conflict_kind="substitution",
+        agent_name="opencode-vl",
+        model_name="qwen2.5-vl-7b",
+        reported_tier="HIGH",
+        reported_confidence=0.94,
+        human_verdict="corrected",
+        corrected_text="第6页入山。",
+    )
+    cal4 = compute_calibrated_thresholds(store, pid)["substitution"]
+    assert cal4.effective_samples == 4
+    assert cal4.accuracy == 0.75
+    assert cal4.auto_adjudicate_allowed is True
+    assert cal4.pattern_bulk_allowed is False
+    assert cal4.calibrated_threshold > cal4.base_threshold
+
+    # Case 5: add 2 more corrected (3 confirmed, 3 corrected) -> accuracy=0.50 -> auto suspended!
+    for did in dids[7:9]:
+        store.record_calibration_feedback(
+            project_id=pid,
+            decision_id=did,
+            conflict_kind="substitution",
+            agent_name="opencode-vl",
+            model_name="qwen2.5-vl-7b",
+            reported_tier="HIGH",
+            reported_confidence=0.94,
+            human_verdict="corrected",
+            corrected_text="修正",
+        )
+    cal5 = compute_calibrated_thresholds(store, pid)["substitution"]
+    assert cal5.effective_samples == 6
+    assert cal5.accuracy == 0.5
+    assert cal5.auto_adjudicate_allowed is False
+    assert cal5.pattern_bulk_allowed is False
+
+
+def test_rollback_snapshot_consistency_locks_to_previewed_decision_ids(tmp_path: Path) -> None:
+    """A5: confirming rollback with previewed matched_decision_ids prevents scope expansion."""
+
+    specs = [
+        {
+            "primary": f"第{i}页她说:好。",
+            "secondary": f"第{i}页她说：好。",
+            "conflict_kind": ConflictKind.PUNCTUATION,
+            "conflict_p": ":",
+            "conflict_s": "：",
+            "risk_score": 0.78,
+            "reasons": (RiskReason.PUNCTUATION_DISAGREEMENT, RiskReason.SPATIAL_MISMATCH),
+        }
+        for i in range(4)
+    ]
+    store_dir, store, pid = _build_multi_page_store(tmp_path, specs)
+    server = ScribeForgeProofreadMCPServer(store_dir)
+    items = json.loads(
+        server.call_tool("scribeforge_next_review_batch", {"limit": 10})["content"][0]["text"]
+    )["items"]
+
+    # First batch of 2 items under rule_key.
+    batch1 = json.loads(
+        server.call_tool(
+            "scribeforge_submit_batch_decisions",
+            {
+                "agent_name": "opencode-vl",
+                "model_name": "qwen2.5-vl-7b",
+                "decisions": [
+                    {
+                        "page_index": it["page_index"],
+                        "pair_index": it["pair_index"],
+                        "choice": "secondary",
+                        "review_token": it["review_token"],
+                        "confidence": 0.95,
+                    }
+                    for it in items[:2]
+                ],
+            },
+        )["content"][0]["text"]
+    )
+    batch_id = batch1["batch_id"]
+
+    # Dry-run preview returns exact matched_decision_ids (2 items).
+    preview = store.rollback_agent_decisions(
+        project_id=pid, batch_id=batch_id, reason="preview", dry_run=True
+    )
+    assert preview["rolled_back_count"] == 2
+    previewed_ids = preview["matched_decision_ids"]
+    assert len(previewed_ids) == 2
+
+    # Simulate a 3rd decision concurrently linked to the same batch after preview.
+    batch2 = json.loads(
+        server.call_tool(
+            "scribeforge_submit_batch_decisions",
+            {
+                "agent_name": "opencode-vl",
+                "model_name": "qwen2.5-vl-7b",
+                "decisions": [
+                    {
+                        "page_index": items[2]["page_index"],
+                        "pair_index": items[2]["pair_index"],
+                        "choice": "secondary",
+                        "review_token": items[2]["review_token"],
+                        "confidence": 0.95,
+                    }
+                ],
+            },
+        )["content"][0]["text"]
+    )
+    extra_dec_id = batch2["accepted"][0]["decision_id"]
+    with store._connection() as conn:
+        conn.execute(
+            "UPDATE agent_batch_decisions SET batch_id = ? WHERE decision_id = ?",
+            (batch_id, extra_dec_id),
+        )
+
+    # Execute rollback via CLI locked to previewed_ids -> rolls back ONLY the 2 previewed IDs.
+    out = io.StringIO()
+    assert (
+        cli_run(
+            [
+                "adjudication-audit",
+                "--store",
+                str(store_dir),
+                "--action",
+                "rollback",
+                "--batch-id",
+                batch_id,
+                "--decision-ids",
+                ",".join(str(i) for i in previewed_ids),
+                "--reason",
+                "locked rollback",
+            ],
+            stdout=out,
+        )
+        == 0
+    )
+    rb = json.loads(out.getvalue())
+    assert rb["rolled_back_count"] == 2
+    assert rb["matched_decision_ids"] == previewed_ids
+    # Extra decision remains active (not rolled back!).
+    active_ids = {
+        d["decision_id"]
+        for d in json.loads(
+            server.call_tool("scribeforge_spot_check_sample", {"sample_size": 10})["content"][0][
+                "text"
+            ]
+        )["samples"]
+    }
+    assert extra_dec_id in active_ids
+    assert all(did not in active_ids for did in previewed_ids)
+
+    # Re-running on already-rolled-back IDs reports already_rolled_back_count cleanly.
+    rb_again = store.rollback_agent_decisions(
+        project_id=pid, decision_ids=previewed_ids, reason="repeat"
+    )
+    assert rb_again["rolled_back_count"] == 0
+    assert rb_again["already_rolled_back_count"] == 2
+    assert rb_again["already_rolled_back_ids"] == previewed_ids

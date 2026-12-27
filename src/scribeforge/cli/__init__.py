@@ -402,28 +402,9 @@ def _dispatch(
         server = ScribeForgeProofreadMCPServer(args.store, project_id=args.project_id)
         return server.serve_stdio(stdout=out)
     if args.command == "adjudication-audit":
-        from scribeforge.mcp_server import ScribeForgeProofreadMCPServer
+        from scribeforge.cli._review import run_adjudication_audit
 
-        server = ScribeForgeProofreadMCPServer(args.store, project_id=args.project_id)
-        if args.action == "scorecard":
-            res = server.call_tool("scribeforge_adjudication_scorecard", {})
-        elif args.action == "spot-check":
-            res = server.call_tool(
-                "scribeforge_spot_check_sample",
-                {"strategy": args.strategy, "sample_size": args.sample_size},
-            )
-        else:
-            res = server.call_tool(
-                "scribeforge_rollback_agent_batch",
-                {
-                    "batch_id": args.batch_id,
-                    "rule_key": args.rule_key,
-                    "reason": args.reason or "desktop user rollback",
-                    "dry_run": bool(args.dry_run),
-                },
-            )
-        print(res["content"][0]["text"], file=out)
-        return 0 if not res.get("isError") else EXIT_FATAL
+        return run_adjudication_audit(args, out)
     if args.command in (
         "scan-audit",
         "layout-analyze",

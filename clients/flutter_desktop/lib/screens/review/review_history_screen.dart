@@ -5,8 +5,10 @@ import 'package:flutter/services.dart';
 
 import '../../models/review_history.dart';
 import '../../models/review_triage.dart';
+import '../../services/adjudication_audit_service.dart';
 import '../../services/review_history_service.dart';
 import '../../theme/scribe_theme.dart';
+import 'adjudication_audit_screen.dart';
 
 Future<void> showReviewHistory(
   BuildContext context, {
@@ -272,6 +274,25 @@ class _ReviewHistoryScreenState extends State<ReviewHistoryScreen> {
                     );
                     unawaited(_loadSpotCheck());
                   }
+                },
+              ),
+              ActionChip(
+                key: const ValueKey('history-open-audit-console-button'),
+                avatar: const Icon(Icons.analytics_outlined, size: 16),
+                label: const Text('AI 裁决质检台'),
+                onPressed: () {
+                  unawaited(
+                    showAdjudicationAuditConsole(
+                      context,
+                      projectTitle: _activeProjectTitle,
+                      service: AdjudicationAuditService(
+                        executor: widget.service.executor,
+                        executable: widget.service.executable,
+                        storePath: widget.service.storePath,
+                        projectId: widget.service.projectId,
+                      ),
+                    ),
+                  );
                 },
               ),
               if (!_filter.isEmpty)
