@@ -408,7 +408,19 @@ class _DecisionRepositoryMixin(_SQLiteStoreBase):
                     json.dumps(list(risk_reasons), ensure_ascii=False),
                 ),
             )
-            return self._last_id(cursor)
+            decision_id = self._last_id(cursor)
+            if int(connection.execute("PRAGMA user_version").fetchone()[0]) >= 24:
+                connection.execute(
+                    """
+                    UPDATE agent_escalations
+                    SET is_active = 0,
+                        resolved_by_decision_id = ?,
+                        resolved_at = CURRENT_TIMESTAMP
+                    WHERE project_id = ? AND page_index = ? AND pair_index = ? AND is_active = 1
+                    """,
+                    (decision_id, project_id, page_index, pair_index),
+                )
+            return decision_id
 
     def list_decisions(
         self, project_id: int, page_index: int, pair_index: int

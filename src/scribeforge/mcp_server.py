@@ -179,14 +179,48 @@ def _record_agent_decision(
             )
         selected = custom_text
     elif choice == "unresolvable":
+        clean_agent_u = _clean_tag(agent_name, "mcp-agent")
+        clean_model_u = _clean_tag(model_name, "")
+        store.check_or_consume_lease(
+            project_id,
+            page_index,
+            pair_index,
+            agent_name=clean_agent_u,
+            lease_token=lease_token,
+            release_on_match=True,
+        )
+        pair_u = context.record.alignment.pairs[pair_index]
+        conflict_kind_u = (
+            pair_u.conflicts[0].kind.value
+            if pair_u.conflicts
+            else (context.risk.reasons[0].value if context.risk.reasons else "default")
+        )
+        esc_reason = rationale.strip() or "marked unresolvable by agent; retained in human queue"
+        escalation_id = store.record_agent_escalation(
+            project_id=project_id,
+            page_index=page_index,
+            pair_index=pair_index,
+            verification_id=context.record.id,
+            review_token=expected_token,
+            conflict_kind=conflict_kind_u,
+            routing="human_unresolvable",
+            tier=ConfidenceTier.UNRESOLVABLE.value,
+            agent_name=clean_agent_u,
+            model_name=clean_model_u,
+            suggested_choice="unresolvable",
+            suggested_text=None,
+            reported_confidence=confidence,
+            rationale=esc_reason,
+        )
         return {
             "status": "deferred",
             "written": False,
+            "escalation_id": escalation_id,
             "tier": ConfidenceTier.UNRESOLVABLE.value,
             "routing": "human_unresolvable",
             "page_index": page_index,
             "pair_index": pair_index,
-            "reason": rationale or "marked unresolvable by agent; retained in human queue",
+            "reason": esc_reason,
         }
     else:
         raise ValueError(
@@ -249,9 +283,27 @@ def _record_agent_decision(
         risk_score=context.risk.score,
     )
     if enforce_confidence_tier and not tier_info["auto_write_allowed"]:
+        esc_rationale = rationale.strip() or str(tier_info["reason"])
+        escalation_id = store.record_agent_escalation(
+            project_id=project_id,
+            page_index=page_index,
+            pair_index=pair_index,
+            verification_id=context.record.id,
+            review_token=expected_token,
+            conflict_kind=conflict_kind,
+            routing=str(tier_info["routing"]),
+            tier=str(tier_info["tier"]),
+            agent_name=clean_agent,
+            model_name=clean_model,
+            suggested_choice=choice,
+            suggested_text=selected,
+            reported_confidence=confidence,
+            rationale=esc_rationale,
+        )
         return {
             "status": "deferred",
             "written": False,
+            "escalation_id": escalation_id,
             "page_index": page_index,
             "pair_index": pair_index,
             "tier": tier_info["tier"],
@@ -571,6 +623,7 @@ class ScribeForgeProofreadMCPServer:
                         "page_start": {"type": "integer", "minimum": 0},
                         "page_end": {"type": "integer", "minimum": 0},
                         "include_page_furniture": {"type": "boolean", "default": False},
+                        "include_escalated": {"type": "boolean", "default": False},
                     },
                 },
             },
@@ -598,6 +651,7 @@ class ScribeForgeProofreadMCPServer:
                         "page_start": {"type": "integer", "minimum": 0},
                         "page_end": {"type": "integer", "minimum": 0},
                         "include_page_furniture": {"type": "boolean", "default": False},
+                        "include_escalated": {"type": "boolean", "default": False},
                     },
                 },
             },
@@ -869,6 +923,40 @@ class ScribeForgeProofreadMCPServer:
                     },
                 },
             },
+            {
+                "name": "scribeforge_list_escalations",
+                "description": (
+                    "List active AI-escalated review items awaiting human adjudication, enriched "
+                    "with OCR candidates, AI rationale, confidence, model name, and routing counts."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "routing": {"type": "string"},
+                        "limit": {"type": "integer", "default": 100, "minimum": 1, "maximum": 500},
+                    },
+                },
+            },
+            {
+                "name": "scribeforge_manage_leases",
+                "description": (
+                    "Inspect active multi-agent claim leases or safely release stuck leases after "
+                    "a crashed agent session (action='list' or action='release')."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": ["list", "release"],
+                            "default": "list",
+                        },
+                        "owner_agent": {"type": "string"},
+                        "lease_token": {"type": "string"},
+                        "force_all": {"type": "boolean", "default": False},
+                    },
+                },
+            },
         ]
 
     def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -905,6 +993,10 @@ class ScribeForgeProofreadMCPServer:
             return self._json_content(self._tool_adjudication_scorecard(args))
         if name == "scribeforge_rollback_agent_batch":
             return self._json_content(self._tool_rollback_agent_batch(args))
+        if name == "scribeforge_list_escalations":
+            return self._json_content(self._tool_list_escalations(args))
+        if name == "scribeforge_manage_leases":
+            return self._json_content(self._tool_manage_leases(args))
         raise ValueError(f"unknown tool: {name}")
 
     @staticmethod
@@ -952,6 +1044,9 @@ class ScribeForgeProofreadMCPServer:
             "scorecard_summary": {
                 "auto_adjudicated_count": scorecard["auto_adjudicated_count"],
                 "auto_adjudication_coverage": scorecard["auto_adjudication_coverage"],
+                "active_escalations_count": scorecard["active_escalations_count"],
+                "escalations_by_routing": scorecard["escalations_by_routing"],
+                "active_leases_count": scorecard["active_leases_count"],
                 "spot_check_count": scorecard["spot_check_count"],
                 "spot_check_accuracy": scorecard["spot_check_accuracy"],
                 "inter_agent_disagreement_rate": scorecard["inter_agent_disagreement_rate"],
@@ -1439,6 +1534,38 @@ class ScribeForgeProofreadMCPServer:
             filtered.append(item)
         return filtered
 
+    @staticmethod
+    def _filter_out_escalated(
+        store: SQLiteStore,
+        pid: int,
+        items: list[Any],
+        *,
+        include_escalated: bool,
+    ) -> tuple[list[Any], int]:
+        if include_escalated:
+            return items, 0
+        escalated_tokens = store.active_escalated_tokens(pid)
+        if not escalated_tokens:
+            return items, 0
+        kept: list[Any] = []
+        skipped = 0
+        for item in items:
+            coord = (item.page_index, item.pair_index)
+            esc_token = escalated_tokens.get(coord)
+            if esc_token is not None:
+                detail = review_detail(
+                    store,
+                    pid,
+                    item.page_index,
+                    item.pair_index,
+                    furniture_reason=item.furniture_reason,
+                )
+                if not esc_token or detail.review_token == esc_token:
+                    skipped += 1
+                    continue
+            kept.append(item)
+        return kept, skipped
+
     def _tool_next_review_batch(self, args: dict[str, Any]) -> dict[str, Any]:
         limit = min(50, max(1, int(args.get("limit", 5))))
         offset = max(0, int(args.get("offset", 0)))
@@ -1446,11 +1573,15 @@ class ScribeForgeProofreadMCPServer:
         page_start = args.get("page_start")
         page_end = args.get("page_end")
         include_furniture = bool(args.get("include_page_furniture", False))
+        include_escalated = bool(args.get("include_escalated", False))
 
         store, pid = self._open_store()
         queued = review_queue(store, pid, include_page_furniture=include_furniture)
         filtered = self._filter_queue_items(
             queued, risk_filter=risk_filter, page_start=page_start, page_end=page_end
+        )
+        filtered, skipped_escalated = self._filter_out_escalated(
+            store, pid, filtered, include_escalated=include_escalated
         )
         calibrated = compute_calibrated_thresholds(store, pid)
         ver_cache: dict[int, Any] = {}
@@ -1505,6 +1636,7 @@ class ScribeForgeProofreadMCPServer:
         return {
             "project_id": pid,
             "total_matching": len(filtered),
+            "skipped_escalated_count": skipped_escalated,
             "offset": offset,
             "returned": len(items_out),
             "items": items_out,
@@ -1519,11 +1651,15 @@ class ScribeForgeProofreadMCPServer:
         page_start = args.get("page_start")
         page_end = args.get("page_end")
         include_furniture = bool(args.get("include_page_furniture", False))
+        include_escalated = bool(args.get("include_escalated", False))
 
         store, pid = self._open_store()
         queued = review_queue(store, pid, include_page_furniture=include_furniture)
         filtered = self._filter_queue_items(
             queued, risk_filter=risk_filter, page_start=page_start, page_end=page_end
+        )
+        filtered, skipped_escalated = self._filter_out_escalated(
+            store, pid, filtered, include_escalated=include_escalated
         )
         candidates = filtered[offset : offset + limit]
         coords = [(it.page_index, it.pair_index) for it in candidates]
@@ -1568,6 +1704,7 @@ class ScribeForgeProofreadMCPServer:
             "owner_agent": _clean_tag(agent_name, "mcp-agent"),
             "claimed_count": len(claimed_items),
             "conflicted_count": len(conflicted),
+            "skipped_escalated_count": skipped_escalated,
             "items": claimed_items,
             "conflicted": conflicted,
         }
@@ -1875,6 +2012,31 @@ class ScribeForgeProofreadMCPServer:
                     accepted_count=1,
                 )
 
+            escalation_id: int | None = None
+            if decision_id is None:
+                pair_x = context.record.alignment.pairs[pair_index]
+                conflict_kind_x = (
+                    pair_x.conflicts[0].kind.value
+                    if pair_x.conflicts
+                    else (context.risk.reasons[0].value if context.risk.reasons else "default")
+                )
+                escalation_id = store.record_agent_escalation(
+                    project_id=pid,
+                    page_index=page_index,
+                    pair_index=pair_index,
+                    verification_id=context.record.id,
+                    review_token=expected_token,
+                    conflict_kind=conflict_kind_x,
+                    routing="human_cross_verify_required",
+                    tier=ConfidenceTier.MEDIUM_CONFIDENCE.value,
+                    agent_name=primary_agent,
+                    model_name=primary_model,
+                    suggested_choice=primary_choice,
+                    suggested_text=primary_text,
+                    reported_confidence=primary_conf,
+                    rationale=primary_rationale
+                    or "verifier agent unavailable; degraded to human review",
+                )
             xver_id = store.record_cross_verification(
                 project_id=pid,
                 page_index=page_index,
@@ -1897,6 +2059,7 @@ class ScribeForgeProofreadMCPServer:
             )
             return {
                 "cross_verification_id": xver_id,
+                "escalation_id": escalation_id,
                 "degraded_single_agent": True,
                 "agreed": None,
                 "final_status": final_status,
@@ -1993,6 +2156,28 @@ class ScribeForgeProofreadMCPServer:
             f"{primary_agent} chose {primary_choice!r} ({primary_rationale or primary_text[:30]}) "
             f"vs {verifier_agent} chose {verifier_choice!r} ({verifier_rationale or verifier_text[:30]})"
         )
+        pair_d = context.record.alignment.pairs[pair_index]
+        conflict_kind_d = (
+            pair_d.conflicts[0].kind.value
+            if pair_d.conflicts
+            else (context.risk.reasons[0].value if context.risk.reasons else "default")
+        )
+        escalation_id = store.record_agent_escalation(
+            project_id=pid,
+            page_index=page_index,
+            pair_index=pair_index,
+            verification_id=context.record.id,
+            review_token=expected_token,
+            conflict_kind=conflict_kind_d,
+            routing="human_cross_verify_disagreement",
+            tier=ConfidenceTier.MEDIUM_CONFIDENCE.value,
+            agent_name=primary_agent,
+            model_name=primary_model,
+            suggested_choice=primary_choice,
+            suggested_text=primary_text,
+            reported_confidence=primary_conf,
+            rationale=reason,
+        )
         xver_id = store.record_cross_verification(
             project_id=pid,
             page_index=page_index,
@@ -2015,6 +2200,7 @@ class ScribeForgeProofreadMCPServer:
         )
         return {
             "cross_verification_id": xver_id,
+            "escalation_id": escalation_id,
             "degraded_single_agent": False,
             "agreed": False,
             "final_status": "deferred_to_human",
@@ -2143,6 +2329,72 @@ class ScribeForgeProofreadMCPServer:
             actor=str(args.get("actor", "human")),
             dry_run=bool(args.get("dry_run", False)),
         )
+
+    def _tool_list_escalations(self, args: dict[str, Any]) -> dict[str, Any]:
+        store, pid = self._open_store()
+        routing = None if args.get("routing") is None else (str(args["routing"]).strip() or None)
+        limit = min(500, max(1, int(args.get("limit", 100))))
+        rows = store.list_active_escalations(pid, routing=routing, limit=limit)
+        by_routing = store.count_active_escalations_by_routing(pid)
+        enriched: list[dict[str, Any]] = []
+        for row in rows:
+            primary_text: str | None = None
+            secondary_text: str | None = None
+            score: float | None = None
+            try:
+                detail = review_detail(store, pid, int(row["page_index"]), int(row["pair_index"]))
+                primary_text = detail.primary_text
+                secondary_text = detail.secondary_text
+                score = detail.score
+            except (ValueError, KeyError, IndexError):
+                pass
+            enriched.append(
+                {
+                    **row,
+                    "primary_text": primary_text,
+                    "secondary_text": secondary_text,
+                    "score": score,
+                }
+            )
+        return {
+            "project_id": pid,
+            "total_active": sum(by_routing.values()),
+            "returned": len(enriched),
+            "by_routing": by_routing,
+            "items": enriched,
+        }
+
+    def _tool_manage_leases(self, args: dict[str, Any]) -> dict[str, Any]:
+        store, pid = self._open_store()
+        action = str(args.get("action", "list")).strip() or "list"
+        if action == "list":
+            leases = store.list_active_leases(pid)
+            by_owner: Counter[str] = Counter(str(lease["owner_agent"]) for lease in leases)
+            return {
+                "project_id": pid,
+                "action": "list",
+                "active_count": len(leases),
+                "by_owner": dict(by_owner.most_common()),
+                "leases": leases,
+            }
+        if action == "release":
+            outcome = store.release_agent_leases(
+                pid,
+                owner_agent=(None if args.get("owner_agent") is None else str(args["owner_agent"])),
+                lease_token=(None if args.get("lease_token") is None else str(args["lease_token"])),
+                force_all=bool(args.get("force_all", False)),
+            )
+            leases = store.list_active_leases(pid)
+            by_owner = Counter(str(lease["owner_agent"]) for lease in leases)
+            return {
+                "project_id": pid,
+                "action": "release",
+                "released_count": outcome["released_count"],
+                "active_count": outcome["remaining_active_count"],
+                "by_owner": dict(by_owner.most_common()),
+                "leases": leases,
+            }
+        raise ValueError(f"unsupported lease action: {action!r} (expected 'list' or 'release')")
 
     def handle_request(self, request: dict[str, Any]) -> dict[str, Any] | None:
         """Process one JSON-RPC 2.0 request and return a response dict (or None for notifications)."""

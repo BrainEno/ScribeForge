@@ -1,4 +1,4 @@
-"""SQLite schema creation and incremental migrations (v1 through v23)."""
+"""SQLite schema creation and incremental migrations (v1 through v24)."""
 
 from __future__ import annotations
 
@@ -103,6 +103,24 @@ class _SchemaMixin(_SQLiteStoreBase):
                 self._migrate_v22(connection)
             if version < 23:
                 self._migrate_v23(connection)
+            if version < 24:
+                self._migrate_v24(connection)
+
+    @staticmethod
+    def _migrate_v24(connection: sqlite3.Connection) -> None:
+        """Add append-only agent_escalations table for AI-to-human handoff."""
+
+        from .adjudication_escalations import migrate_adjudication_v24
+
+        connection.execute("SAVEPOINT autonomous_adjudication_v24")
+        try:
+            migrate_adjudication_v24(connection)
+            connection.execute("PRAGMA user_version = 24")
+        except Exception:
+            connection.execute("ROLLBACK TO autonomous_adjudication_v24")
+            connection.execute("RELEASE autonomous_adjudication_v24")
+            raise
+        connection.execute("RELEASE autonomous_adjudication_v24")
 
     @staticmethod
     def _migrate_v23(connection: sqlite3.Connection) -> None:

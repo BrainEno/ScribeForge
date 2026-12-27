@@ -39,16 +39,26 @@ class _AdjudicationAuditScreenState extends State<AdjudicationAuditScreen>
   late final TabController _tabs;
   AdjudicationScorecard? _scorecard;
   SpotCheckReport? _spotCheck;
+  EscalationQueueReport? _escalations;
+  LeaseManagementReport? _leases;
   SpotCheckStrategy _strategy = SpotCheckStrategy.stratifiedAll;
+  String? _routingFilter;
   int _sampleSize = 15;
   bool _loadingScorecard = false;
   bool _loadingSpotCheck = false;
+  bool _loadingEscalations = false;
+  bool _loadingLeases = false;
   bool _busyRollback = false;
+  bool _busyReleaseLeases = false;
   String? _error;
+  String? _escalationsError;
+  String? _leasesError;
 
   // Monotonic request tokens prevent out-of-order async responses overwriting newer state.
   int _scorecardReq = 0;
   int _spotCheckReq = 0;
+  int _escalationsReq = 0;
+  int _leasesReq = 0;
   final Map<int, int> _evidenceReq = <int, int>{};
 
   // Per-decision state: persisted feedback, visual evidence, view mode, and in-flight locks.
@@ -65,7 +75,7 @@ class _AdjudicationAuditScreenState extends State<AdjudicationAuditScreen>
   @override
   void initState() {
     super.initState();
-    _tabs = TabController(length: 3, vsync: this);
+    _tabs = TabController(length: 4, vsync: this);
     unawaited(_loadAll());
   }
 
@@ -76,7 +86,12 @@ class _AdjudicationAuditScreenState extends State<AdjudicationAuditScreen>
   }
 
   Future<void> _loadAll() async {
-    await Future.wait<void>(<Future<void>>[_loadScorecard(), _loadSpotCheck()]);
+    await Future.wait<void>(<Future<void>>[
+      _loadScorecard(),
+      _loadSpotCheck(),
+      _loadEscalations(),
+      _loadLeases(),
+    ]);
   }
 
   Future<void> _loadScorecard() async {
@@ -126,6 +141,116 @@ class _AdjudicationAuditScreenState extends State<AdjudicationAuditScreen>
       if (mounted && reqId == _spotCheckReq) {
         setState(() => _loadingSpotCheck = false);
       }
+    }
+  }
+
+  Future<void> _loadEscalations() async {
+    final reqId = ++_escalationsReq;
+    setState(() {
+      _loadingEscalations = true;
+      _escalationsError = null;
+    });
+    try {
+      final result = await widget.service.fetchEscalations(
+        routing: _routingFilter,
+      );
+      if (!mounted || reqId != _escalationsReq) return;
+      setState(() => _escalations = result);
+    } on Object catch (error) {
+      if (!mounted || reqId != _escalationsReq) return;
+      setState(() => _escalationsError = '$error');
+    } finally {
+      if (mounted && reqId == _escalationsReq) {
+        setState(() => _loadingEscalations = false);
+      }
+    }
+  }
+
+  Future<void> _loadLeases() async {
+    final reqId = ++_leasesReq;
+    setState(() {
+      _loadingLeases = true;
+      _leasesError = null;
+    });
+    try {
+      final result = await widget.service.fetchLeases();
+      if (!mounted || reqId != _leasesReq) return;
+      setState(() => _leases = result);
+    } on Object catch (error) {
+      if (!mounted || reqId != _leasesReq) return;
+      setState(() => _leasesError = '$error');
+    } finally {
+      if (mounted && reqId == _leasesReq) {
+        setState(() => _loadingLeases = false);
+      }
+    }
+  }
+
+  Future<void> _confirmAndReleaseLeases({
+    String? ownerAgent,
+    bool forceAll = false,
+  }) async {
+    if (_busyReleaseLeases) return;
+    final targetLabel = ownerAgent != null && ownerAgent.isNotEmpty
+        ? 'Agent「$ownerAgent」持有的活跃租约'
+        : '当前项目全部活跃 Agent 租约';
+    final activeCount = ownerAgent != null && ownerAgent.isNotEmpty
+        ? (_leases?.byOwner[ownerAgent] ?? 0)
+        : (_leases?.activeCount ?? 0);
+    final proceed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('确认释放 Agent 租约（防卡死恢复）'),
+        content: SizedBox(
+          width: 440,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text('目标：$targetLabel（共 $activeCount 条）'),
+              const SizedBox(height: ScribeSpacing.x2),
+              const Text(
+                '释放后，原本被挂起或崩溃的 Agent 占用的待审条目将立即恢复为可认领状态，'
+                '不会删除或回滚任何已提交的裁决记录。',
+              ),
+            ],
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            key: const ValueKey('audit-release-leases-confirm-button'),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确认释放租约'),
+          ),
+        ],
+      ),
+    );
+    if (proceed != true || !mounted) return;
+
+    setState(() => _busyReleaseLeases = true);
+    try {
+      final result = await widget.service.releaseLeases(
+        ownerAgent: ownerAgent,
+        forceAll: forceAll,
+      );
+      if (!mounted) return;
+      setState(() => _leases = result);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('已释放 ${result.releasedCount} 条活跃 Agent 租约，相关条目已恢复可认领。'),
+        ),
+      );
+      unawaited(_loadScorecard());
+    } on Object catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('释放租约失败：$error')));
+    } finally {
+      if (mounted) setState(() => _busyReleaseLeases = false);
     }
   }
 
@@ -381,7 +506,11 @@ class _AdjudicationAuditScreenState extends State<AdjudicationAuditScreen>
           IconButton(
             key: const ValueKey('audit-refresh-button'),
             tooltip: '刷新质检数据',
-            onPressed: (_loadingScorecard || _loadingSpotCheck)
+            onPressed:
+                (_loadingScorecard ||
+                    _loadingSpotCheck ||
+                    _loadingEscalations ||
+                    _loadingLeases)
                 ? null
                 : () => unawaited(_loadAll()),
             icon: const Icon(Icons.refresh),
@@ -405,6 +534,11 @@ class _AdjudicationAuditScreenState extends State<AdjudicationAuditScreen>
               icon: Icon(Icons.restore_outlined),
               text: '批次与规则回滚',
             ),
+            Tab(
+              key: ValueKey('audit-tab-escalations'),
+              icon: Icon(Icons.assignment_late_outlined),
+              text: 'AI 升级队列',
+            ),
           ],
         ),
       ),
@@ -427,6 +561,7 @@ class _AdjudicationAuditScreenState extends State<AdjudicationAuditScreen>
                 _buildScorecardTab(context),
                 _buildSpotCheckTab(context),
                 _buildRollbackTab(context),
+                _buildEscalationsTab(context),
               ],
             ),
           ),
@@ -528,8 +663,26 @@ class _AdjudicationAuditScreenState extends State<AdjudicationAuditScreen>
               subtitle:
                   '双模型 ${card.dualAgentVerifications} / 单模型降级 ${card.degradedSingleAgentVerifications}',
             ),
+            _metricTile(
+              context,
+              'AI 升级待人工',
+              '${card.activeEscalationsCount} 条',
+              subtitle: card.activeEscalationsCount > 0
+                  ? 'Agent 已暂停重复拉取，等待人工处理'
+                  : '当前无活跃升级项',
+            ),
+            _metricTile(
+              context,
+              '活跃 Agent 租约',
+              '${card.activeLeasesCount} 条',
+              subtitle: card.activeLeasesCount > 0 ? '可在下方强制释放卡死租约' : '当前无阻塞租约',
+            ),
           ],
         ),
+        if (_leases != null && _leases!.activeCount > 0) ...<Widget>[
+          const SizedBox(height: ScribeSpacing.x4),
+          _buildActiveLeasesCard(context, _leases!),
+        ],
         const SizedBox(height: ScribeSpacing.x4),
         Text('动态校准阈值策略', style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: ScribeSpacing.x2),
@@ -1110,6 +1263,250 @@ class _AdjudicationAuditScreenState extends State<AdjudicationAuditScreen>
             ),
           ),
       ],
+    );
+  }
+
+  Widget _buildActiveLeasesCard(
+    BuildContext context,
+    LeaseManagementReport report,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    return Card(
+      key: const ValueKey('audit-active-leases-card'),
+      color: scheme.secondaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.all(ScribeSpacing.x3),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Icon(
+                  Icons.lock_clock_outlined,
+                  color: scheme.onSecondaryContainer,
+                ),
+                const SizedBox(width: ScribeSpacing.x2),
+                Expanded(
+                  child: Text(
+                    '活跃 Agent 租约（防卡死恢复）· 共 ${report.activeCount} 条',
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: scheme.onSecondaryContainer,
+                    ),
+                  ),
+                ),
+                FilledButton.tonalIcon(
+                  key: const ValueKey('audit-release-all-leases-button'),
+                  onPressed: _busyReleaseLeases
+                      ? null
+                      : () =>
+                            unawaited(_confirmAndReleaseLeases(forceAll: true)),
+                  icon: const Icon(Icons.lock_open_outlined, size: 16),
+                  label: const Text('释放全部租约'),
+                ),
+              ],
+            ),
+            if (report.byOwner.isNotEmpty) ...<Widget>[
+              const SizedBox(height: ScribeSpacing.x2),
+              Wrap(
+                spacing: ScribeSpacing.x2,
+                runSpacing: ScribeSpacing.x15,
+                children: report.byOwner.entries
+                    .map(
+                      (entry) => ActionChip(
+                        key: ValueKey('audit-release-owner-${entry.key}'),
+                        avatar: const Icon(Icons.smart_toy_outlined, size: 16),
+                        label: Text('${entry.key}：${entry.value} 条（点击释放）'),
+                        onPressed: _busyReleaseLeases
+                            ? null
+                            : () => unawaited(
+                                _confirmAndReleaseLeases(ownerAgent: entry.key),
+                              ),
+                      ),
+                    )
+                    .toList(),
+              ),
+            ],
+            if (_leasesError != null) ...<Widget>[
+              const SizedBox(height: ScribeSpacing.x15),
+              Text(
+                _leasesError!,
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(color: scheme.error),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEscalationsTab(BuildContext context) {
+    final report = _escalations;
+    final scheme = Theme.of(context).colorScheme;
+    const routingOptions = <(String?, String)>[
+      (null, '全部'),
+      ('human_unresolvable', '无法辨认'),
+      ('human_low_confidence', '置信度过低'),
+      ('human_cross_verify_required', '需交叉复核'),
+      ('human_cross_verify_disagreement', '交叉复核分歧'),
+      ('human_policy_suspended', '策略已暂停'),
+    ];
+
+    return Column(
+      children: <Widget>[
+        Padding(
+          padding: const EdgeInsets.all(ScribeSpacing.x3),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Wrap(
+              spacing: ScribeSpacing.x2,
+              runSpacing: ScribeSpacing.x15,
+              children: routingOptions.map((opt) {
+                final code = opt.$1;
+                final label = opt.$2;
+                final count = code == null
+                    ? report?.totalActive
+                    : report?.byRouting[code];
+                final suffix = count != null ? ' ($count)' : '';
+                return ChoiceChip(
+                  key: ValueKey('audit-escalation-filter-${code ?? 'all'}'),
+                  label: Text('$label$suffix'),
+                  selected: _routingFilter == code,
+                  onSelected: (selected) {
+                    if (!selected) return;
+                    setState(() => _routingFilter = code);
+                    unawaited(_loadEscalations());
+                  },
+                );
+              }).toList(),
+            ),
+          ),
+        ),
+        const Divider(height: 1),
+        Expanded(
+          child: _loadingEscalations && report == null
+              ? const Center(child: CircularProgressIndicator())
+              : _escalationsError != null
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(ScribeSpacing.x4),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Text(_escalationsError!, textAlign: TextAlign.center),
+                        const SizedBox(height: ScribeSpacing.x2),
+                        OutlinedButton(
+                          onPressed: () => unawaited(_loadEscalations()),
+                          child: const Text('重试加载升级队列'),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : (report == null || report.items.isEmpty)
+              ? const Center(child: Text('当前没有活跃的 AI 升级待人工条目。'))
+              : ListView.builder(
+                  padding: const EdgeInsets.all(ScribeSpacing.x4),
+                  itemCount: report.items.length,
+                  itemBuilder: (ctx, index) =>
+                      _buildEscalationCard(ctx, report.items[index], scheme),
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildEscalationCard(
+    BuildContext context,
+    AgentEscalationItem item,
+    ColorScheme scheme,
+  ) {
+    final confText = item.reportedConfidence == null
+        ? '未报告'
+        : '${(item.reportedConfidence! * 100).toStringAsFixed(0)}%';
+    final agentLabel = item.modelName.isNotEmpty
+        ? '${item.agentName} / ${item.modelName}'
+        : item.agentName;
+    return Card(
+      key: ValueKey('audit-escalation-card-${item.escalationId}'),
+      margin: const EdgeInsets.only(bottom: ScribeSpacing.x3),
+      child: Padding(
+        padding: const EdgeInsets.all(ScribeSpacing.x3),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Wrap(
+              spacing: ScribeSpacing.x2,
+              runSpacing: ScribeSpacing.x15,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: <Widget>[
+                Text(
+                  '第 ${item.pageIndex + 1} 页 · 条目 #${item.pairIndex + 1}',
+                  style: Theme.of(context).textTheme.titleSmall
+                      ?.copyWith(fontWeight: FontWeight.w600),
+                ),
+                Chip(
+                  label: Text(item.routingLabel),
+                  backgroundColor: scheme.errorContainer,
+                  labelStyle: TextStyle(color: scheme.onErrorContainer),
+                ),
+                if (item.conflictKind.isNotEmpty)
+                  Chip(label: Text(item.conflictKind)),
+                Chip(label: Text('置信度：$confText')),
+              ],
+            ),
+            const SizedBox(height: ScribeSpacing.x2),
+            Text(
+              '升级来源：$agentLabel · 建议动作：${item.suggestedChoice.isEmpty ? '无' : item.suggestedChoice}',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            if ((item.primaryText != null && item.primaryText!.isNotEmpty) ||
+                (item.secondaryText != null &&
+                    item.secondaryText!.isNotEmpty)) ...<Widget>[
+              const SizedBox(height: ScribeSpacing.x2),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(ScribeSpacing.x2),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(ScribeRadii.control),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      'Primary OCR：${item.primaryText ?? '（空）'}',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    const SizedBox(height: ScribeSpacing.x1),
+                    Text(
+                      'Secondary OCR：${item.secondaryText ?? '（空）'}',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                    if (item.suggestedText != null &&
+                        item.suggestedText!.isNotEmpty) ...<Widget>[
+                      const SizedBox(height: ScribeSpacing.x1),
+                      Text(
+                        'AI 暂存建议：${item.suggestedText}',
+                        style: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(fontWeight: FontWeight.w600),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+            if (item.rationale.isNotEmpty) ...<Widget>[
+              const SizedBox(height: ScribeSpacing.x2),
+              Text(
+                '升级说明：${item.rationale}',
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 

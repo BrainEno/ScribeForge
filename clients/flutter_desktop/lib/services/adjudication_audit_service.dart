@@ -103,6 +103,49 @@ class AdjudicationAuditService {
     return RollbackActionResult.fromJsonString(raw);
   }
 
+  Future<EscalationQueueReport> fetchEscalations({
+    String? routing,
+    int limit = 100,
+  }) async {
+    final raw = await _runAudit(<String>[
+      '--action',
+      'escalations',
+      if (routing != null && routing.trim().isNotEmpty) ...<String>[
+        '--routing',
+        routing.trim(),
+      ],
+      '--limit',
+      '$limit',
+    ]);
+    return EscalationQueueReport.fromJsonString(raw);
+  }
+
+  Future<LeaseManagementReport> fetchLeases() async {
+    final raw = await _runAudit(<String>['--action', 'leases']);
+    return LeaseManagementReport.fromJsonString(raw);
+  }
+
+  Future<LeaseManagementReport> releaseLeases({
+    String? ownerAgent,
+    String? leaseToken,
+    bool forceAll = false,
+  }) async {
+    final raw = await _runAudit(<String>[
+      '--action',
+      'release-leases',
+      if (ownerAgent != null && ownerAgent.trim().isNotEmpty) ...<String>[
+        '--owner-agent',
+        ownerAgent.trim(),
+      ],
+      if (leaseToken != null && leaseToken.trim().isNotEmpty) ...<String>[
+        '--lease-token',
+        leaseToken.trim(),
+      ],
+      if (forceAll) '--force-all',
+    ]);
+    return LeaseManagementReport.fromJsonString(raw);
+  }
+
   Future<String> _runAudit(List<String> extraArgs) async {
     final stdout = StringBuffer();
     final stderr = StringBuffer();
