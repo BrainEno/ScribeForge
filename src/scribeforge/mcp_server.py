@@ -1548,24 +1548,10 @@ class ScribeForgeProofreadMCPServer:
         escalated_tokens = store.active_escalated_tokens(pid)
         if not escalated_tokens:
             return items, 0
-        kept: list[Any] = []
-        skipped = 0
-        for item in items:
-            coord = (item.page_index, item.pair_index)
-            esc_token = escalated_tokens.get(coord)
-            if esc_token is not None:
-                detail = review_detail(
-                    store,
-                    pid,
-                    item.page_index,
-                    item.pair_index,
-                    furniture_reason=item.furniture_reason,
-                )
-                if not esc_token or detail.review_token == esc_token:
-                    skipped += 1
-                    continue
-            kept.append(item)
-        return kept, skipped
+        kept = [
+            item for item in items if (item.page_index, item.pair_index) not in escalated_tokens
+        ]
+        return kept, len(items) - len(kept)
 
     def _tool_next_review_batch(self, args: dict[str, Any]) -> dict[str, Any]:
         limit = min(50, max(1, int(args.get("limit", 5))))
@@ -2417,14 +2403,15 @@ class ScribeForgeProofreadMCPServer:
             primary_text: str | None = None
             secondary_text: str | None = None
             score: float | None = None
+            is_stale_token = False
             try:
                 detail = review_detail(store, pid, int(row["page_index"]), int(row["pair_index"]))
-                if detail.verification_id == int(row["verification_id"]) and (
-                    not row["review_token"] or detail.review_token == str(row["review_token"])
-                ):
+                if detail.verification_id == int(row["verification_id"]):
                     primary_text = detail.primary_text
                     secondary_text = detail.secondary_text
                     score = detail.score
+                    if row["review_token"] and detail.review_token != str(row["review_token"]):
+                        is_stale_token = True
             except (ValueError, KeyError, IndexError):
                 pass
             enriched.append(
@@ -2433,6 +2420,7 @@ class ScribeForgeProofreadMCPServer:
                     "primary_text": primary_text,
                     "secondary_text": secondary_text,
                     "score": score,
+                    "is_stale_token": is_stale_token,
                 }
             )
         return {

@@ -2329,6 +2329,17 @@ def test_release_leases_conjunction_and_strict_bool_parsing(tmp_path: Path) -> N
         )
     assert len(store.list_active_leases(pid)) == 2
 
+    # CLI release-leases with no target flags MUST return clean JSON error + non-zero exit code.
+    out_err = io.StringIO()
+    exit_code = cli_run(
+        ["adjudication-audit", "--store", str(store_dir), "--action", "release-leases"],
+        stdout=out_err,
+    )
+    assert exit_code != 0
+    err_payload = json.loads(out_err.getvalue())
+    assert "error" in err_payload
+    assert len(store.list_active_leases(pid)) == 2
+
 
 def test_stale_escalations_excluded_after_newer_verification_run(tmp_path: Path) -> None:
     """Re-verifying a page supersedes prior escalations so stale counts never leak to scorecard."""

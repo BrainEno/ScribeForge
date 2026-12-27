@@ -146,22 +146,38 @@ class _AdjudicationEscalationMixin(_SQLiteStoreBase):
             return self._last_id(cursor)
 
     def active_escalated_tokens(self, project_id: int) -> dict[tuple[int, int], str]:
-        """Map ``(page_index, pair_index)`` to ``review_token`` for active escalations."""
+        """Map ``(page_index, pair_index)`` to current ``review_token`` for active, non-stale escalations.
+
+        Validates both latest ``verification_id`` and latest ``vlm_reviews.id`` in a single indexed
+        query so callers avoid N+1 ``review_detail()`` lookups when filtering the review queue.
+        """
 
         with self._connection() as connection:
             if int(connection.execute("PRAGMA user_version").fetchone()[0]) < 24:
                 return {}
             rows = connection.execute(
                 f"""
-                SELECT ae.page_index, ae.pair_index, ae.review_token
+                SELECT ae.page_index, ae.pair_index, ae.verification_id, ae.review_token,
+                       COALESCE((
+                           SELECT MAX(vrw.id)
+                           FROM vlm_reviews vrw
+                           JOIN review_candidates rc ON rc.id = vrw.review_candidate_id
+                           JOIN alignments a ON a.id = rc.alignment_id
+                           WHERE a.verification_run_id = ae.verification_id
+                             AND a.pair_index = ae.pair_index
+                       ), 0) AS latest_vlm_review_id
                 FROM agent_escalations ae
                 WHERE ae.project_id = ? AND ae.is_active = 1 AND {_LATEST_VERIFICATION_SQL}
                 """,
                 (project_id,),
             ).fetchall()
-            return {
-                (int(r["page_index"]), int(r["pair_index"])): str(r["review_token"]) for r in rows
-            }
+            active: dict[tuple[int, int], str] = {}
+            for r in rows:
+                esc_token = str(r["review_token"])
+                live_token = f"v{int(r['verification_id'])}:r{int(r['latest_vlm_review_id'])}"
+                if not esc_token or esc_token == live_token:
+                    active[(int(r["page_index"]), int(r["pair_index"]))] = esc_token or live_token
+            return active
 
     def list_active_escalations(
         self,

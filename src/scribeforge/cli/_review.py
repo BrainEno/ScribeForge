@@ -560,6 +560,22 @@ def run_adjudication_audit(args: argparse.Namespace, out: TextIO) -> int:
     elif args.action == "leases":
         res = server.call_tool("scribeforge_manage_leases", {"action": "list"})
     elif args.action == "release-leases":
+        has_owner = bool(args.owner_agent and args.owner_agent.strip())
+        has_token = bool(args.lease_token and args.lease_token.strip())
+        if not args.force_all and not has_owner and not has_token:
+            print(
+                json.dumps(
+                    {
+                        "error": (
+                            "specify --owner-agent, --lease-token, or --force-all "
+                            "for release-leases"
+                        )
+                    },
+                    ensure_ascii=False,
+                ),
+                file=out,
+            )
+            return EXIT_FATAL
         res = server.call_tool(
             "scribeforge_manage_leases",
             {

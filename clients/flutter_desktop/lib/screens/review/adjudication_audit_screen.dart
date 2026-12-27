@@ -693,9 +693,8 @@ class _AdjudicationAuditScreenState extends State<AdjudicationAuditScreen>
           Text(
             '读取活跃租约失败：$_leasesError',
             key: const ValueKey('audit-leases-error-banner'),
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: Theme.of(context).colorScheme.error,
-            ),
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: Theme.of(context).colorScheme.error),
           ),
         ],
         const SizedBox(height: ScribeSpacing.x4),

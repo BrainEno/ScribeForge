@@ -130,17 +130,16 @@ class AdjudicationAuditService {
     String? leaseToken,
     bool forceAll = false,
   }) async {
+    final cleanOwner = ownerAgent?.trim() ?? '';
+    final cleanToken = leaseToken?.trim() ?? '';
+    if (!forceAll && cleanOwner.isEmpty && cleanToken.isEmpty) {
+      throw ArgumentError('释放租约时必须指定 ownerAgent、leaseToken 或 forceAll=true。');
+    }
     final raw = await _runAudit(<String>[
       '--action',
       'release-leases',
-      if (ownerAgent != null && ownerAgent.trim().isNotEmpty) ...<String>[
-        '--owner-agent',
-        ownerAgent.trim(),
-      ],
-      if (leaseToken != null && leaseToken.trim().isNotEmpty) ...<String>[
-        '--lease-token',
-        leaseToken.trim(),
-      ],
+      if (cleanOwner.isNotEmpty) ...<String>['--owner-agent', cleanOwner],
+      if (cleanToken.isNotEmpty) ...<String>['--lease-token', cleanToken],
       if (forceAll) '--force-all',
     ]);
     return LeaseManagementReport.fromJsonString(raw);

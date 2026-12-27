@@ -758,6 +758,8 @@ void main() {
     expect(leases.activeCount, 2);
     expect(leases.byOwner['worker-stuck'], 2);
 
+    expect(() => service.releaseLeases(), throwsArgumentError);
+
     final released = await service.releaseLeases(forceAll: true);
     expect(released.releasedCount, 2);
     expect(released.activeCount, 0);
