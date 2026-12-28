@@ -65,6 +65,84 @@ _INLINE_PATTERNS: tuple[tuple[MarkerStyle, re.Pattern[str]], ...] = (
     (MarkerStyle.SYMBOL, re.compile(r"(?<=\S)([†‡§¶]|\*{1,2})(?=[\s,.;:，。；：]|$)")),
 )
 
+# Shared OCR footnote marker & headword helpers (single source of truth for
+# both domain/footnote_linker.py and adapters/epub_footnotes.py).
+HALF_PAREN_OCR_MARKER_RE = re.compile(r"^\s*([1-9]|[12]\d|3[0-5])\s*[)）]\s*(?=\S)")
+BARE_DIGIT_OCR_MARKER_RE = re.compile(
+    r"^\s*([1-9]|[12]\d|3[0-5])(?![\d年月日号页章节卷册版元%％万千百十亿分秒时米克斤])"
+    r"(?:[、.]\s*(?!\d)|\s+(?=\S)|(?=[\u4e00-\u9fff《「“]))"
+)
+
+_LEADING_OCR_NOISE_RE = re.compile(
+    r"^\s*(?:"
+    r"[①-⑳㉑-㉟]"
+    r"|(?:注|註)\s*(?:\d{1,3}|[①-⑳])[:：.\s]+"
+    r"|(?:\[|【|〔)\d{1,3}(?:\]|】|〕)"
+    r"|(?:\(|（)\d{1,3}(?:\)|）)"
+    r"|(?:[1-9]|[12]\d|3[0-5])\s*[)）]\s*(?:\d\s*)?"
+    r"|[)）?？]"
+    r"|[OD0](?=[\u4e00-\u9fff《「“])"
+    r"|(?:[1-9]|[12]\d|3[0-5])(?:[、.\s]+|[a-zA-Z](?=[\u4e00-\u9fff])|(?=[\u4e00-\u9fff《「“]))"
+    r"|[⁰¹²³⁴⁵⁶⁷⁸⁹]{1,3}"
+    r"|[*†‡§¶]{1,2}\s+"
+    r")\s*"
+)
+_HEADWORD_GLOSS_RE = re.compile(
+    r"^([《“「『\"']?[^：:\n]{1,24}[》”」』\"']?)\s*[：:]\s*(.+)$",
+    re.DOTALL,
+)
+_HEADWORD_TRAILING_PAREN_RE = re.compile(r"\s*[（(][^）)]{1,24}[）)]\s*$")
+_DIALOGUE_OPEN_QUOTES = frozenset("“「『\"'")
+_WRAPPER_QUOTE_CHARS = "《》“”「」『』\"'‘’()（）[]【】〔〕 \t\r\n"
+CONTEXT_TRAIL_STRIP = " \t\r\n”’」』》)）\"'，。、；;,.!！?？"
+_NEWLINE_RE = re.compile(r"[\r\n]+")
+
+
+def extract_gloss_headword(text: str) -> str | None:
+    """Extract the glossed headword from a ``<term>：explanation`` footnote candidate.
+
+    Strips leading OCR marker noise and trailing parenthetical qualifiers
+    (e.g. birth/death years), and rejects dialogue lines, overly short
+    fragments, and clause-like prefixes containing sentence punctuation.
+    """
+
+    stripped = text.strip()
+    if not stripped:
+        return None
+    cleaned = _LEADING_OCR_NOISE_RE.sub("", stripped, count=1).strip()
+    match = _HEADWORD_GLOSS_RE.match(cleaned)
+    if not match:
+        return None
+    raw_headword = match.group(1).strip()
+    explanation = match.group(2).strip()
+    if len(explanation) < 4 or explanation[0] in _DIALOGUE_OPEN_QUOTES:
+        return None
+    headword = _HEADWORD_TRAILING_PAREN_RE.sub("", raw_headword).strip(_WRAPPER_QUOTE_CHARS)
+    if len(headword) < 2:
+        return None
+    if any(ch in headword for ch in "，。！？；,;!?\n"):
+        return None
+    # Reject time-like prefixes such as "时间是12:30：..." where ASCII ":" is inside digits.
+    sep_pos = match.end(1)
+    if (
+        sep_pos + 1 < len(cleaned)
+        and cleaned[sep_pos] == ":"
+        and raw_headword[-1:].isdigit()
+        and cleaned[sep_pos + 1].isdigit()
+    ):
+        return None
+    return headword
+
+
+def context_ends_with_headword(prefix: str, headword: str) -> bool:
+    """Return True when ``prefix`` (text immediately before an inline marker) ends with ``headword``."""
+
+    normalized_prefix = _NEWLINE_RE.sub("", prefix).rstrip(CONTEXT_TRAIL_STRIP)
+    if not normalized_prefix:
+        return False
+    return normalized_prefix.casefold().endswith(headword.casefold())
+
+
 # Footnote definition line prefix patterns (only applied to footnote-zone lines)
 _DEF_PATTERNS: tuple[tuple[MarkerStyle, re.Pattern[str]], ...] = (
     (MarkerStyle.CIRCLED, re.compile(r"^\s*([①-⑳㉑-㉟])\s*(.+)$")),
@@ -87,29 +165,6 @@ _DEF_PATTERNS: tuple[tuple[MarkerStyle, re.Pattern[str]], ...] = (
         ),
     ),
 )
-
-_OCR_HEADWORD_NOISE_RE = re.compile(
-    r"^\s*(?:[)）]|(?:[1-9]|[12]\d|3[0-5])\s*[)）]\s*(?:\d\s*)?|[1-9][a-zA-Z](?=[\u4e00-\u9fff]))\s*"
-)
-_GLOSS_HEADWORD_RE = re.compile(r"^([《“「『\"']?[^：:\n]{1,24}[》”」』\"']?)\s*[：:]\s*(.+)$")
-_GLOSS_TRAILING_PAREN_RE = re.compile(r"\s*[（(][^）)]{1,24}[）)]\s*$")
-_GLOSS_DIALOGUE_QUOTES = frozenset("“「『\"'")
-_GLOSS_WRAP_CHARS = "《》“”「」『』\"'‘’()（）[]【】〔〕 \t\r\n"
-_GLOSS_CTX_STRIP = " \t\r\n”’」』》)）\"'，。、；;,.!！?？"
-
-
-def _extract_gloss_headword(text: str) -> str | None:
-    cleaned = _OCR_HEADWORD_NOISE_RE.sub("", text.strip(), count=1).strip()
-    m = _GLOSS_HEADWORD_RE.match(cleaned)
-    if not m:
-        return None
-    raw_hw, gloss = m.group(1).strip(), m.group(2).strip()
-    if len(gloss) < 4 or gloss[0] in _GLOSS_DIALOGUE_QUOTES:
-        return None
-    hw = _GLOSS_TRAILING_PAREN_RE.sub("", raw_hw).strip(_GLOSS_WRAP_CHARS)
-    if len(hw) < 2 or any(ch in hw for ch in "，。！？；,;!?"):
-        return None
-    return hw
 
 
 @dataclass(frozen=True)
@@ -345,7 +400,7 @@ def extract_and_stitch_definitions(
             prev = definitions[-1]
             is_new_unmarked_gloss = (
                 bool(_TERMINAL_PUNCT_RE.search(prev.body_text))
-                and _extract_gloss_headword(stripped) is not None
+                and extract_gloss_headword(stripped) is not None
             )
             same_page = prev.end_page_number == line.page_number and not is_new_unmarked_gloss
             next_page_spill = (
@@ -478,9 +533,7 @@ def link_book_footnotes(
         remaining_orphans: list[InlineFootnoteRef] = []
         for ref in orphans:
             ref_line_text = body_by_key.get((ref.page_number, ref.line_index), "")
-            prefix = ref_line_text[max(0, ref.char_start - 32) : ref.char_start].rstrip(
-                _GLOSS_CTX_STRIP
-            )
+            prefix = ref_line_text[max(0, ref.char_start - 32) : ref.char_start]
             if not prefix:
                 remaining_orphans.append(ref)
                 continue
@@ -490,8 +543,8 @@ def link_book_footnotes(
             for defn in definitions:
                 if defn.note_id in used_def_ids or defn.page_number != ref.page_number:
                     continue
-                hw = _extract_gloss_headword(defn.body_text)
-                if hw is not None and prefix.casefold().endswith(hw.casefold()):
+                hw = extract_gloss_headword(defn.body_text)
+                if hw is not None and context_ends_with_headword(prefix, hw):
                     def_matches.append(defn)
             if len(def_matches) == 1:
                 chosen = def_matches[0]
@@ -514,8 +567,8 @@ def link_book_footnotes(
                     continue
                 if (fline.page_number, fline.line_index) in consumed_line_keys:
                     continue
-                hw = _extract_gloss_headword(fline.text)
-                if hw is not None and prefix.casefold().endswith(hw.casefold()):
+                hw = extract_gloss_headword(fline.text)
+                if hw is not None and context_ends_with_headword(prefix, hw):
                     line_matches.append(fline)
             if len(line_matches) == 1:
                 chosen_line = line_matches[0]

@@ -23,6 +23,12 @@ from xml.sax.saxutils import quoteattr
 
 from scribeforge.adapters.export_common import render_inline_markup, strip_inline_emphasis
 from scribeforge.domain.flow import FlowDocument, FlowParagraph
+from scribeforge.domain.footnote_linker import (
+    BARE_DIGIT_OCR_MARKER_RE,
+    HALF_PAREN_OCR_MARKER_RE,
+    context_ends_with_headword,
+    extract_gloss_headword,
+)
 from scribeforge.domain.paragraphs import LineRole
 
 _CIRCLED_MAP: dict[str, str] = {chr(0x2460 + i): str(i + 1) for i in range(20)}
@@ -56,42 +62,11 @@ _DEF_MARKER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("bracketed", re.compile(r"^\s*(?:\[|【|〔)(\d{1,3})(?:\]|】|〕)\s*")),
     ("parenthesized", re.compile(r"^\s*(?:\(|（)(\d{1,3})(?:\)|）)\s*")),
     # OCR engines (notably PaddleOCR) frequently misread circled numerals (①-㉟)
-    # as half-parenthesized digits like "1）" or "1)". Restrict to 1..35.
-    ("half_paren", re.compile(r"^\s*([1-9]|[12]\d|3[0-5])\s*[)）]\s*(?=\S)")),
+    # as half-parenthesized digits like "1）" or "1)". Shared regex restricted to 1..35.
+    ("half_paren", HALF_PAREN_OCR_MARKER_RE),
     ("superscript", re.compile(r"^\s*([⁰¹²³⁴⁵⁶⁷⁸⁹]{1,3})\s*")),
     ("symbol", re.compile(r"^\s*([*†‡§¶]{1,2})\s+")),
 )
-
-# Bare-digit / punctuation-delimited OCR marker fallback used strictly inside
-# already-identified LineRole.FOOTNOTE blocks (e.g. "1圣牌：..." or "1. 释义").
-# Excludes multi-digit numbers > 35 and date/unit suffixes ("15页", "3月").
-_OCR_FOOTNOTE_BARE_DIGIT_RE = re.compile(
-    r"^\s*([1-9]|[12]\d|3[0-5])(?![\d年月日号页章节卷册版元%％万千百十亿分秒时米克斤])"
-    r"(?:[、.]\s*(?!\d)|\s+(?=\S)|(?=[\u4e00-\u9fff《「“]))"
-)
-
-# Leading OCR noise stripped only when extracting a "<headword>：explanation" gloss.
-_LEADING_OCR_NOISE_RE = re.compile(
-    r"^\s*(?:"
-    r"[①-⑳㉑-㉟]"
-    r"|(?:注|註)\s*(?:\d{1,3}|[①-⑳])[:：.\s]+"
-    r"|(?:\[|【|〔)\d{1,3}(?:\]|】|〕)"
-    r"|(?:\(|（)\d{1,3}(?:\)|）)"
-    r"|(?:[1-9]|[12]\d|3[0-5])\s*[)）]\s*(?:\d\s*)?"
-    r"|[)）?？]"
-    r"|[OD0](?=[\u4e00-\u9fff《「“])"
-    r"|(?:[1-9]|[12]\d|3[0-5])(?:[、.\s]+|[a-zA-Z](?=[\u4e00-\u9fff])|(?=[\u4e00-\u9fff《「“]))"
-    r"|[⁰¹²³⁴⁵⁶⁷⁸⁹]{1,3}"
-    r"|[*†‡§¶]{1,2}\s+"
-    r")\s*"
-)
-_HEADWORD_GLOSS_RE = re.compile(
-    r"^([《“「『\"']?[^：:\n]{1,24}[》”」』\"']?)\s*[：:]\s*(.+)$",
-    re.DOTALL,
-)
-_DIALOGUE_OPEN_QUOTES = frozenset("“「『\"'")
-_WRAPPER_QUOTE_CHARS = "《》“”「」『』\"'‘’()（）[]【】〔〕 \t\r\n"
-_CONTEXT_TRAIL_STRIP = " \t\r\n”’」』》)）\"'，。、；;,.!！?？"
 
 # Inline reference patterns inside body paragraphs.
 _INLINE_MARKER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -138,40 +113,16 @@ def extract_footnote_marker_key(
         if match:
             return _normalize_marker_key(style, match.group(1))
     if allow_ocr_bare_digit:
-        bare = _OCR_FOOTNOTE_BARE_DIGIT_RE.match(stripped)
+        bare = BARE_DIGIT_OCR_MARKER_RE.match(stripped)
         if bare:
             return _normalize_marker_key("bare_digit", bare.group(1))
     return None
 
 
-_HEADWORD_TRAILING_PAREN_RE = re.compile(r"\s*[（(][^）)]{1,24}[）)]\s*$")
-
-
 def _extract_footnote_headword(text: str) -> str | None:
-    """Extract the glossed headword from a ``<term>：explanation`` footnote candidate.
+    """Extract the glossed headword from a ``<term>：explanation`` footnote candidate."""
 
-    Returns ``None`` for dialogue lines (e.g. ``张三：“你好。”``), overly short
-    fragments, or non-gloss sentences so term-anchored matching stays fail-closed.
-    """
-
-    plain = strip_inline_emphasis(text).strip()
-    if not plain:
-        return None
-    cleaned = _LEADING_OCR_NOISE_RE.sub("", plain, count=1).strip()
-    match = _HEADWORD_GLOSS_RE.match(cleaned)
-    if not match:
-        return None
-    raw_headword = match.group(1).strip()
-    explanation = match.group(2).strip()
-    if len(explanation) < 4 or explanation[0] in _DIALOGUE_OPEN_QUOTES:
-        return None
-    headword = _HEADWORD_TRAILING_PAREN_RE.sub("", raw_headword).strip(_WRAPPER_QUOTE_CHARS)
-    if len(headword) < 2:
-        return None
-    # Reject headwords that look like full clauses containing sentence punctuation.
-    if any(ch in headword for ch in "，。！？；,;!?\n"):
-        return None
-    return headword
+    return extract_gloss_headword(strip_inline_emphasis(text))
 
 
 def _context_matches_headword(
@@ -198,10 +149,7 @@ def _context_matches_headword(
             prev_plain = strip_inline_emphasis(prev_para.text)
             prefix = prev_plain[-(len(headword) + 8) :] + prefix
 
-    normalized_prefix = re.sub(r"[\r\n]+", "", prefix).rstrip(_CONTEXT_TRAIL_STRIP)
-    if not normalized_prefix:
-        return False
-    return normalized_prefix.casefold().endswith(headword.casefold())
+    return context_ends_with_headword(prefix, headword)
 
 
 def _scan_inline_markers(text: str) -> list[tuple[int, int, str]]:
@@ -262,6 +210,11 @@ class DocumentFootnotePlan:
     linked_footnotes: tuple[LinkedDocumentFootnote, ...]
     moved_paragraph_indices: frozenset[int]
     unlinked_inline_ref_count: int = 0
+    # Diagnostic-only indices of trailing LineRole.BODY "<headword>：" paragraphs
+    # that match an unlinked inline reference on the same page. Because
+    # FlowParagraph carries no spatial/font-size geometry, these are NEVER moved
+    # automatically out of body prose.
+    unlinked_body_gloss_candidates: tuple[int, ...] = ()
 
 
 def _paragraph_covers_page(paragraph: FlowParagraph, page_index: int) -> bool:
@@ -269,7 +222,7 @@ def _paragraph_covers_page(paragraph: FlowParagraph, page_index: int) -> bool:
 
 
 def build_document_footnote_plan(document: FlowDocument) -> DocumentFootnotePlan:
-    """Match footnote blocks to inline reference occurrences in ``document``.
+    """Match ``LineRole.FOOTNOTE`` blocks to inline reference occurrences in ``document``.
 
     Disambiguation rules (strictly fail-closed, never guessing):
     * Every inline occurrence of a marker in a non-footnote paragraph is tracked
@@ -278,7 +231,9 @@ def build_document_footnote_plan(document: FlowDocument) -> DocumentFootnotePlan
       - Recognizes standard markers and OCR-mangled footnote markers (e.g. ``1）``,
         ``1)``, and bare-digit prefixes inside ``LineRole.FOOTNOTE`` blocks).
       - When a ``marker_key`` has exactly ONE footnote definition in the chapter,
-        all inline occurrences of that ``marker_key`` in the chapter bind to it.
+        all inline occurrences of that ``marker_key`` in the chapter bind to it
+        (unless a bare-digit OCR marker's headword matches a different inline ref
+        on the same page).
       - When a ``marker_key`` has MULTIPLE footnote definitions in the chapter:
         if two definitions share the same ``start_page``, they stay unlinked;
         otherwise each definition on page ``p`` binds to inline occurrences
@@ -287,20 +242,23 @@ def build_document_footnote_plan(document: FlowDocument) -> DocumentFootnotePlan
         text immediately preceding the inline marker disambiguates safely.
     * Pass 2 (missing/misread marker recovery on ``LineRole.FOOTNOTE``):
       - Any still-unlinked inline reference whose preceding term uniquely matches
-        a ``<headword>：`` gloss on an unlinked ``LineRole.FOOTNOTE`` paragraph on
-        the same page binds to it.
-    * Pass 3 (OCR-demoted ``LineRole.BODY`` footnote recovery):
-      - Any inline reference STILL unlinked after Passes 1–2 binds to a trailing
-        ``LineRole.BODY`` paragraph on the same page ONLY when that paragraph
-        follows the reference, contains no inline markers of its own, and is the
-        unique ``<headword>：`` gloss matching the term before the inline marker.
-    * A footnote definition with zero bound inline occurrences is NEVER moved.
+        a ``<headword>：`` gloss on a ``LineRole.FOOTNOTE`` paragraph on the same
+        covered page binds to it.
+    * Diagnostic Pass 3 (read-only on ``LineRole.BODY``):
+      - ``FlowParagraph`` does not retain spatial coordinates or font size, so
+        ``LineRole.BODY`` paragraphs are NEVER moved based on headword suffix
+        matching alone. Unlinked trailing ``LineRole.BODY`` candidates are
+        recorded in ``unlinked_body_gloss_candidates`` for diagnostics while
+        preserving body text verbatim.
+    * Each inline occurrence can bind to at most ONE footnote, and a footnote
+      definition with zero bound inline occurrences is NEVER moved.
     """
 
     # Discover every inline marker occurrence in non-footnote/heading/table paragraphs.
     # key -> list of (paragraph_index, occurrence_index, char_start, plain_text, paragraph)
     body_occurrences_by_key: dict[str, list[tuple[int, int, int, str, FlowParagraph]]] = {}
     all_inline_occurrences: list[tuple[int, int, int, str, str, FlowParagraph]] = []
+    inline_by_page: dict[int, list[tuple[int, int, str]]] = {}
     body_para_indices_with_inline: set[int] = set()
 
     for idx, paragraph in enumerate(document.paragraphs):
@@ -316,14 +274,16 @@ def build_document_footnote_plan(document: FlowDocument) -> DocumentFootnotePlan
                 (idx, occ_idx, start, plain, paragraph)
             )
             all_inline_occurrences.append((idx, occ_idx, start, key, plain, paragraph))
+            for page_num in range(paragraph.start_page, paragraph.end_page + 1):
+                inline_by_page.setdefault(page_num, []).append((idx, start, plain))
 
     if not all_inline_occurrences:
-        return DocumentFootnotePlan({}, (), frozenset(), 0)
+        return DocumentFootnotePlan({}, (), frozenset(), 0, ())
 
-    # Collect footnote definitions grouped by normalized marker_key.
+    # Collect footnote definitions grouped by normalized marker_key and by page.
     defs_by_key: dict[str, list[tuple[int, FlowParagraph]]] = {}
     bare_digit_def_indices: set[int] = set()
-    all_footnote_paragraphs: list[tuple[int, FlowParagraph]] = []
+    footnotes_by_page: dict[int, list[tuple[int, FlowParagraph]]] = {}
     headword_cache: dict[int, str | None] = {}
 
     def _headword_of(para_idx: int, para: FlowParagraph) -> str | None:
@@ -333,7 +293,7 @@ def build_document_footnote_plan(document: FlowDocument) -> DocumentFootnotePlan
 
     for idx, paragraph in enumerate(document.paragraphs):
         if paragraph.role is LineRole.FOOTNOTE:
-            all_footnote_paragraphs.append((idx, paragraph))
+            footnotes_by_page.setdefault(paragraph.start_page, []).append((idx, paragraph))
             strict_key = extract_footnote_marker_key(paragraph.text)
             if strict_key is not None:
                 defs_by_key.setdefault(strict_key, []).append((idx, paragraph))
@@ -360,24 +320,32 @@ def build_document_footnote_plan(document: FlowDocument) -> DocumentFootnotePlan
             return False
         # Only defer to Pass 2 if another inline ref on the same page actually matches hw.
         return any(
-            _paragraph_covers_page(other_para, fn_para.start_page)
-            and _context_matches_headword(
-                document.paragraphs, other_idx, other_plain, other_start, hw
-            )
-            for other_idx, _other_occ, other_start, _other_key, other_plain, other_para in all_inline_occurrences
+            _context_matches_headword(document.paragraphs, other_idx, other_plain, other_start, hw)
+            for other_idx, other_start, other_plain in inline_by_page.get(fn_para.start_page, ())
         )
 
-    # Map footnote paragraph_index -> list of matched (body_para_idx, occ_idx)
+    # Map footnote paragraph_index -> list of unique matched (body_para_idx, occ_idx)
     matched_by_def: dict[int, list[tuple[int, int]]] = {}
+    matched_ref_sets: dict[int, set[tuple[int, int]]] = {}
     def_key_by_index: dict[int, str] = {}
     def_para_by_index: dict[int, FlowParagraph] = {}
     bound_occurrences: set[tuple[int, str, int]] = set()
 
     def _bind(fn_idx: int, fn_para: FlowParagraph, key: str, b_idx: int, occ_idx: int) -> None:
+        # Strict invariants:
+        # 1. One inline occurrence can never bind to two different footnotes.
+        # 2. One footnote can never emit duplicate backlinks for the same occurrence.
+        occ_token = (b_idx, key, occ_idx)
+        if occ_token in bound_occurrences:
+            return
+        ref_set = matched_ref_sets.setdefault(fn_idx, set())
+        if (b_idx, occ_idx) in ref_set:
+            return
         def_key_by_index[fn_idx] = key
         def_para_by_index[fn_idx] = fn_para
+        ref_set.add((b_idx, occ_idx))
         matched_by_def.setdefault(fn_idx, []).append((b_idx, occ_idx))
-        bound_occurrences.add((b_idx, key, occ_idx))
+        bound_occurrences.add(occ_token)
 
     # Pass 1: Marker-key matching with page locality & cross-page headword disambiguation.
     for key, defs in defs_by_key.items():
@@ -445,55 +413,62 @@ def build_document_footnote_plan(document: FlowDocument) -> DocumentFootnotePlan
         if (b_idx, key, occ_idx) in bound_occurrences:
             continue
         fn_candidates: list[tuple[int, FlowParagraph]] = []
-        for fn_idx, fn_para in all_footnote_paragraphs:
-            if fn_idx in matched_by_def and def_key_by_index.get(fn_idx) != key:
-                continue
-            if not _paragraph_covers_page(b_para, fn_para.start_page):
-                continue
-            hw = _headword_of(fn_idx, fn_para)
-            if hw is not None and _context_matches_headword(
-                document.paragraphs, b_idx, b_plain, marker_start, hw
-            ):
-                fn_candidates.append((fn_idx, fn_para))
+        for page_num in range(b_para.start_page, b_para.end_page + 1):
+            for fn_idx, fn_para in footnotes_by_page.get(page_num, ()):
+                if fn_idx in matched_by_def and def_key_by_index.get(fn_idx) != key:
+                    continue
+                hw = _headword_of(fn_idx, fn_para)
+                if hw is not None and _context_matches_headword(
+                    document.paragraphs, b_idx, b_plain, marker_start, hw
+                ):
+                    fn_candidates.append((fn_idx, fn_para))
         if len(fn_candidates) == 1:
             fn_idx, fn_para = fn_candidates[0]
             _bind(fn_idx, fn_para, key, b_idx, occ_idx)
 
-    # Pass 3: Recover OCR-demoted LineRole.BODY footnote definitions on the same page
-    # strictly when the inline reference is STILL unlinked and a unique trailing
-    # "<headword>：explanation" paragraph matches the term before the inline marker.
+    # Diagnostic Pass 3 (read-only): record trailing LineRole.BODY "<headword>："
+    # candidates matching still-unlinked inline references on the same page.
+    # Never move LineRole.BODY paragraphs without spatial/font-size evidence.
+    body_candidate_indices: set[int] = set()
     if len(bound_occurrences) < len(all_inline_occurrences):
-        body_gloss_candidates: list[tuple[int, FlowParagraph, str]] = []
+        body_gloss_by_page: dict[int, list[tuple[int, str]]] = {}
+        unlinked_pages: set[int] = {
+            page_num
+            for b_idx, occ_idx, _start, key, _plain, b_para in all_inline_occurrences
+            if (b_idx, key, occ_idx) not in bound_occurrences
+            for page_num in range(b_para.start_page, b_para.end_page + 1)
+        }
         for q_idx, q_para in enumerate(document.paragraphs):
             if q_para.role is not LineRole.BODY:
+                continue
+            if q_para.start_page not in unlinked_pages:
                 continue
             if q_idx in body_para_indices_with_inline:
                 continue
             hw = _headword_of(q_idx, q_para)
             if hw is not None:
-                body_gloss_candidates.append((q_idx, q_para, hw))
+                body_gloss_by_page.setdefault(q_para.start_page, []).append((q_idx, hw))
 
         for b_idx, occ_idx, marker_start, key, b_plain, b_para in all_inline_occurrences:
             if (b_idx, key, occ_idx) in bound_occurrences:
                 continue
-            body_matches: list[tuple[int, FlowParagraph]] = []
-            for q_idx, q_para, hw in body_gloss_candidates:
-                if q_idx <= b_idx:
-                    continue
-                if q_idx in matched_by_def and def_key_by_index.get(q_idx) != key:
-                    continue
-                if not _paragraph_covers_page(b_para, q_para.start_page):
-                    continue
-                if _context_matches_headword(document.paragraphs, b_idx, b_plain, marker_start, hw):
-                    body_matches.append((q_idx, q_para))
+            body_matches: list[int] = []
+            for page_num in range(b_para.start_page, b_para.end_page + 1):
+                for q_idx, hw in body_gloss_by_page.get(page_num, ()):
+                    if q_idx <= b_idx:
+                        continue
+                    if _context_matches_headword(
+                        document.paragraphs, b_idx, b_plain, marker_start, hw
+                    ):
+                        body_matches.append(q_idx)
             if len(body_matches) == 1:
-                q_idx, q_para = body_matches[0]
-                _bind(q_idx, q_para, key, b_idx, occ_idx)
+                body_candidate_indices.add(body_matches[0])
 
     unlinked_inline_ref_count = len(all_inline_occurrences) - len(bound_occurrences)
+    body_candidates = tuple(sorted(body_candidate_indices))
 
     if not matched_by_def:
-        return DocumentFootnotePlan({}, (), frozenset(), unlinked_inline_ref_count)
+        return DocumentFootnotePlan({}, (), frozenset(), unlinked_inline_ref_count, body_candidates)
 
     # Emit linked footnotes in original document paragraph order so chapter-end
     # notes follow reading order and IDs are deterministic.
@@ -542,6 +517,7 @@ def build_document_footnote_plan(document: FlowDocument) -> DocumentFootnotePlan
         linked_footnotes=tuple(linked),
         moved_paragraph_indices=frozenset(moved_indices),
         unlinked_inline_ref_count=unlinked_inline_ref_count,
+        unlinked_body_gloss_candidates=body_candidates,
     )
 
 

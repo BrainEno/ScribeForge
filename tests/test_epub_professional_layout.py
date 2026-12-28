@@ -845,7 +845,7 @@ def test_ocr_mangled_half_paren_and_bare_digit_footnote_markers_link_in_epub() -
     assert "2圣牌：天主教教徒通常佩戴的铸有宗教人物像的金属牌。" in xhtml
 
 
-def test_missing_marker_footnote_recovered_via_headword_in_footnote_and_body_roles() -> None:
+def test_missing_marker_footnote_recovered_for_footnote_role_only_not_body() -> None:
     # Page 0: verse split ("远手" / "点①") + missing-marker FOOTNOTE "远手点：..."
     #         + misread-number FOOTNOTE "1昌族：..." for "昌族③"
     page0 = VerifiedPage(
@@ -868,7 +868,8 @@ def test_missing_marker_footnote_recovered_via_headword_in_footnote_and_body_rol
         ),
         printed_label="1",
     )
-    # Page 1: OCR-demoted BODY footnote "）斯特诺：..." and missing-marker BODY "瓦莱塔：..."
+    # Page 1: LineRole.BODY gloss candidates lack spatial/font metadata in FlowParagraph,
+    # so they MUST stay in body prose and only be surfaced as diagnostics.
     page1 = VerifiedPage(
         page_index=1,
         lines=(
@@ -882,8 +883,11 @@ def test_missing_marker_footnote_recovered_via_headword_in_footnote_and_body_rol
     book = VerifiedBook(title="词条锚定恢复测试", pages=(page0, page1))
     flow = build_flow(book, layout="chapter")
     plan = build_document_footnote_plan(flow.documents[0])
-    assert len(plan.linked_footnotes) == 4
-    assert plan.unlinked_inline_ref_count == 0
+    assert len(plan.linked_footnotes) == 2
+    assert plan.unlinked_inline_ref_count == 2
+    assert len(plan.unlinked_body_gloss_candidates) == 2
+    for idx in plan.unlinked_body_gloss_candidates:
+        assert idx not in plan.moved_paragraph_indices
 
     epub_bytes = build_epub(
         book,
@@ -895,13 +899,16 @@ def test_missing_marker_footnote_recovered_via_headword_in_footnote_and_body_rol
     check_epub(epub_bytes, book, layout="chapter")
     xhtml = _read_epub_xhtml(epub_bytes)
     section_pos = xhtml.index('<section epub:type="footnotes"')
-    for gloss in (
+    for fn_gloss in (
         "远手点：指溜溜球离开操纵它的手距离最远时的那一点。",
         "1昌族：印度与缅甸边界地区那加山南部那加族的一个分支。",
+    ):
+        assert xhtml.index(fn_gloss) > section_pos
+    for body_gloss in (
         "）斯特诺：一种硝化纤维甲醇方便燃料的商标名。",
         "瓦莱塔：马耳他首都，坐落于地中海中部。",
     ):
-        assert xhtml.index(gloss) > section_pos
+        assert xhtml.index(body_gloss) < section_pos
 
 
 def test_cross_page_body_paragraph_disambiguates_duplicate_marker_by_headword() -> None:
@@ -973,3 +980,168 @@ def test_term_recovery_is_fail_closed_for_dialogue_and_ambiguous_body_lines() ->
     assert plan.linked_footnotes == ()
     assert plan.moved_paragraph_indices == frozenset()
     assert plan.unlinked_inline_ref_count == 3
+
+
+def test_body_prose_with_gloss_or_dialogue_is_never_moved_to_footnotes() -> None:
+    page0 = VerifiedPage(
+        page_index=0,
+        lines=(
+            "第一章 正文防误判",
+            "他在笔记中写下远手点①，并继续思考。",
+            "远手点：指在日常叙述里偶尔出现的解释性正文，不应被视作脚注。",
+            "赫伯特：今天晚上我们要去码头见面。",
+            "O海风：看似像OCR噪点开头的正常句子说明。",
+        ),
+        line_roles=(
+            LineRole.HEADING,
+            LineRole.BODY,
+            LineRole.BODY,
+            LineRole.BODY,
+            LineRole.BODY,
+        ),
+        printed_label="1",
+    )
+    book = VerifiedBook(title="正文防误判测试", pages=(page0,))
+    flow = build_flow(book)
+    plan = build_document_footnote_plan(flow.documents[0])
+    assert plan.linked_footnotes == ()
+    assert plan.moved_paragraph_indices == frozenset()
+    assert plan.unlinked_inline_ref_count == 1
+    assert len(plan.unlinked_body_gloss_candidates) == 1
+
+
+def test_duplicate_and_adjacent_page_headwords_remain_fail_closed() -> None:
+    page0 = VerifiedPage(
+        page_index=0,
+        lines=(
+            "第一章 重复与邻页边界",
+            "正文提及瓦莱塔①。",
+            "瓦莱塔：第一条同页候选词条。",
+            "瓦莱塔：第二条同页候选词条。",
+        ),
+        line_roles=(
+            LineRole.HEADING,
+            LineRole.BODY,
+            LineRole.FOOTNOTE,
+            LineRole.FOOTNOTE,
+        ),
+        printed_label="1",
+    )
+    page1 = VerifiedPage(
+        page_index=1,
+        lines=("第二页正文提及斯特诺②。",),
+        line_roles=(LineRole.BODY,),
+        printed_label="2",
+    )
+    page2 = VerifiedPage(
+        page_index=2,
+        lines=("斯特诺：相邻页面的同名说明不应跨页强绑。",),
+        line_roles=(LineRole.FOOTNOTE,),
+        printed_label="3",
+    )
+    book = VerifiedBook(title="重复与邻页测试", pages=(page0, page1, page2))
+    flow = build_flow(book, layout="chapter")
+    plan = build_document_footnote_plan(flow.documents[0])
+    assert plan.linked_footnotes == ()
+    assert plan.moved_paragraph_indices == frozenset()
+    assert plan.unlinked_inline_ref_count == 2
+    assert plan.unlinked_body_gloss_candidates == ()
+
+
+def test_multiple_overlapping_headword_candidates_remain_unlinked() -> None:
+    page0 = VerifiedPage(
+        page_index=0,
+        lines=(
+            "第一章 多候选冲突",
+            "他走进旧城斯特诺广场①。",
+            "斯特诺广场：第一处广场说明。",
+            "广场：更短但同样匹配末尾的候选说明。",
+        ),
+        line_roles=(
+            LineRole.HEADING,
+            LineRole.BODY,
+            LineRole.FOOTNOTE,
+            LineRole.FOOTNOTE,
+        ),
+        printed_label="1",
+    )
+    book = VerifiedBook(title="多候选冲突测试", pages=(page0,))
+    flow = build_flow(book)
+    plan = build_document_footnote_plan(flow.documents[0])
+    assert plan.linked_footnotes == ()
+    assert plan.moved_paragraph_indices == frozenset()
+    assert plan.unlinked_inline_ref_count == 1
+
+
+def test_bare_digits_for_years_dates_pages_and_units_are_rejected() -> None:
+    page0 = VerifiedPage(
+        page_index=0,
+        lines=(
+            "第一章 裸数字边界",
+            "此事发生于1955年、12月24日，见第12页，距离3公里。",
+            "1955：误判的年份数字说明。",
+            "12：误判的日期或页码说明。",
+            "3：误判的距离单位说明。",
+        ),
+        line_roles=(
+            LineRole.HEADING,
+            LineRole.BODY,
+            LineRole.FOOTNOTE,
+            LineRole.FOOTNOTE,
+            LineRole.FOOTNOTE,
+        ),
+        printed_label="1",
+    )
+    book = VerifiedBook(title="裸数字边界测试", pages=(page0,))
+    flow = build_flow(book)
+    plan = build_document_footnote_plan(flow.documents[0])
+    assert plan.linked_footnotes == ()
+    assert plan.moved_paragraph_indices == frozenset()
+
+
+def test_invariants_unique_ref_ids_and_bidirectional_xhtml_anchors() -> None:
+    page0 = VerifiedPage(
+        page_index=0,
+        lines=(
+            "第一章 双向锚点不变量",
+            "他提到远手点①，随后又说到昌族②。",
+            "远手点：指溜溜球离开操纵它的手距离最远时的那一点。",
+            "1昌族：印度与缅甸边界地区那加山南部那加族的一个分支。",
+        ),
+        line_roles=(
+            LineRole.HEADING,
+            LineRole.BODY,
+            LineRole.FOOTNOTE,
+            LineRole.FOOTNOTE,
+        ),
+        printed_label="1",
+    )
+    book = VerifiedBook(title="锚点不变量测试", pages=(page0,))
+    flow = build_flow(book)
+    plan = build_document_footnote_plan(flow.documents[0])
+    assert len(plan.linked_footnotes) == 2
+    ref_ids = [rid for fn in plan.linked_footnotes for rid in fn.ref_ids]
+    note_ids = [fn.note_id for fn in plan.linked_footnotes]
+    assert len(set(ref_ids)) == len(ref_ids)
+    assert len(set(note_ids)) == len(note_ids)
+    seen_occurrences = [
+        (t.paragraph_index, t.marker_key, t.occurrence_index)
+        for targets in plan.inline_targets_by_paragraph.values()
+        for t in targets
+    ]
+    assert len(set(seen_occurrences)) == len(seen_occurrences)
+
+    epub_bytes = build_epub(
+        book,
+        identifier="urn:uuid:fn-invariants",
+        language="zh-CN",
+        modified=_MODIFIED,
+    )
+    check_epub(epub_bytes, book)
+    xhtml = _read_epub_xhtml(epub_bytes)
+    for fn in plan.linked_footnotes:
+        assert f'id="{fn.note_id}"' in xhtml
+        for rid in fn.ref_ids:
+            assert f'id="{rid}"' in xhtml
+            assert f'href="#{fn.note_id}"' in xhtml
+            assert f'href="#{rid}"' in xhtml
