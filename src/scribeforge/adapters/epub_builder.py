@@ -55,6 +55,7 @@ class EpubDocument:
     xhtml: str
     nav_label: str
     nav_level: int = 1
+    properties: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,9 +141,10 @@ def _package_xml(
         items.append(f'<item id="book-style" href="{STYLESHEET_HREF}" media-type="text/css"/>')
     spine: list[str] = []
     for document in documents:
+        doc_props = f' properties="{escape(document.properties)}"' if document.properties else ""
         items.append(
             f'<item id="{document.item_id}" href="{document.file_name}" '
-            'media-type="application/xhtml+xml"/>'
+            f'media-type="application/xhtml+xml"{doc_props}/>'
         )
         spine.append(f'<itemref idref="{document.item_id}"/>')
     cover = next((image for image in images if image.cover), None)

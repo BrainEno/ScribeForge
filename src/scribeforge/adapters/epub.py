@@ -48,6 +48,12 @@ from scribeforge.domain.flow import (
     build_flow,
 )
 from scribeforge.domain.paragraphs import LineRole
+from scribeforge.domain.personal_colophon import (
+    PERSONAL_COLOPHON_CSS,
+    PersonalColophonSpec,
+    colophon_nav_label,
+    render_personal_colophon_xhtml,
+)
 from scribeforge.domain.publishing_themes import (
     ThemeWritingMode,
     build_theme_stylesheet,
@@ -468,6 +474,7 @@ def build_epub(
     layout: str = AUTO_LAYOUT,
     normalization: str = "preserve",
     theme: str | None = None,
+    colophon: PersonalColophonSpec | None = None,
 ) -> bytes:
     """Render a verified book as a deterministic EPUB 3 archive.
 
@@ -476,6 +483,8 @@ def build_epub(
     own document (a facsimile layout for checking against the scans).
     ``theme`` selects either ``"default"`` or one of the commercial publishing
     themes from :mod:`scribeforge.domain.publishing_themes`.
+    ``colophon`` optionally embeds a personal restoration colophon & Ex-Libris
+    bookplate document (``colophon.xhtml``) at the end of the spine.
     """
 
     if not book.pages:
@@ -497,6 +506,23 @@ def build_epub(
         )
         for document in flow.documents
     ]
+    extra_spine_ids: tuple[str, ...] = ()
+    if colophon is not None:
+        stylesheet = f"{stylesheet.rstrip()}\n\n{PERSONAL_COLOPHON_CSS}"
+        documents.append(
+            EpubDocument(
+                item_id="colophon",
+                file_name="colophon.xhtml",
+                xhtml=render_personal_colophon_xhtml(
+                    colophon,
+                    stylesheet_href=STYLESHEET_HREF,
+                ),
+                nav_label=colophon_nav_label(colophon.language),
+                nav_level=1,
+                properties="svg",
+            )
+        )
+        extra_spine_ids = ("colophon",)
     images = [
         EpubImage(
             item_id=_image_item_id(image),
@@ -530,7 +556,7 @@ def build_epub(
         page_progression_direction=page_progression_direction,
         unverified=False,
     )
-    check_epub(data, book, layout=layout)
+    check_epub(data, book, layout=layout, extra_spine_ids=extra_spine_ids)
     return data
 
 
@@ -545,6 +571,7 @@ def write_epub(
     layout: str = AUTO_LAYOUT,
     normalization: str = "preserve",
     theme: str | None = None,
+    colophon: PersonalColophonSpec | None = None,
 ) -> Path:
     """Write an EPUB atomically so an interrupted export never leaves a torn file."""
 
@@ -559,5 +586,6 @@ def write_epub(
             layout=layout,
             normalization=normalization,
             theme=theme,
+            colophon=colophon,
         ),
     )

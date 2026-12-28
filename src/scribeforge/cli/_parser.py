@@ -754,29 +754,11 @@ def _register_export_parsers(
         ),
     )
     export.add_argument("--json", action="store_true", help="Emit a JSON export report.")
+    from scribeforge.cli._export import register_export_candidates_parser
+    from scribeforge.cli._share import add_colophon_export_arguments
 
-    candidates = subparsers.add_parser(
-        "export-candidates",
-        help="Export unverified raw OCR candidates for side-by-side EPUB comparison.",
-    )
-    candidates.add_argument("--store", type=Path, required=True, help="Project store directory.")
-    candidates.add_argument(
-        "--out-dir", type=Path, required=True, help="Directory for candidate EPUBs and manifest."
-    )
-    candidates.add_argument(
-        "--project-id",
-        type=int,
-        default=None,
-        help="Project ID (required when store has multiple projects).",
-    )
-    candidates.add_argument(
-        "--engine",
-        action="append",
-        default=[],
-        metavar="NAME",
-        help="OCR engine name, repeatable (default: mineru and paddleocr).",
-    )
-    candidates.add_argument("--language", default="und", help="BCP 47 language tag (default: und).")
+    add_colophon_export_arguments(export)
+    register_export_candidates_parser(subparsers)
 
 
 def _register_benchmark_parsers(
@@ -1042,7 +1024,9 @@ def build_parser() -> argparse.ArgumentParser:
     _register_benchmark_parsers(subparsers)
     from scribeforge.cli._analysis import register_analysis_parsers
     from scribeforge.cli._benchmark_v2 import register_benchmark_v2_parsers
+    from scribeforge.cli._share import register_share_parsers
 
     register_analysis_parsers(subparsers)
     register_benchmark_v2_parsers(subparsers)
+    register_share_parsers(subparsers)
     return parser

@@ -96,7 +96,13 @@ def _relationship_base(name: str) -> str:
     return posixpath.dirname(posixpath.dirname(name))
 
 
-def check_epub(data: bytes, book: VerifiedBook, *, layout: str = AUTO_LAYOUT) -> None:
+def check_epub(
+    data: bytes,
+    book: VerifiedBook,
+    *,
+    layout: str = AUTO_LAYOUT,
+    extra_spine_ids: tuple[str, ...] = (),
+) -> None:
     """Verify a rendered EPUB 3 archive against the verified book."""
 
     with _open(data) as archive:
@@ -137,7 +143,7 @@ def check_epub(data: bytes, book: VerifiedBook, *, layout: str = AUTO_LAYOUT) ->
             )
 
         flow = build_flow(book, layout=layout)
-        expected_spine = [document.item_id for document in flow.documents]
+        expected_spine = [document.item_id for document in flow.documents] + list(extra_spine_ids)
         spine = [item.get("idref") or "" for item in package.findall("o:spine/o:itemref", _OPF_NS)]
         _require(spine == expected_spine, "spine does not follow the verified page order")
         for idref in spine:

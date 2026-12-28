@@ -107,6 +107,7 @@ from ._runtime import (
     _setup,
     _vlm_check,
 )
+from ._share import _share
 
 __all__ = [
     "EXIT_CANCELLED",
@@ -322,6 +323,8 @@ def _dispatch(
         return _export_readiness(args, out)
     if args.command == "export":
         return _export(args, out)
+    if args.command == "share":
+        return _share(args, out)
     if args.command == "export-candidates":
         return _export_candidates(args, out)
     if args.command == "benchmark":

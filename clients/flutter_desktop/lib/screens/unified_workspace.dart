@@ -49,6 +49,7 @@ import '../services/workspace_file_system.dart';
 import '../theme/scribe_theme.dart';
 import '../widgets/beginner_onboarding_overlay.dart';
 import '../widgets/command_palette_dialog.dart';
+import '../widgets/personal_bookshelf_grid.dart';
 import '../widgets/shortcut_cheatsheet_overlay.dart';
 import '../widgets/workspace_components.dart';
 import '../widgets/workspace_help_dialog.dart';
@@ -167,6 +168,7 @@ class _UnifiedWorkspaceState extends State<UnifiedWorkspace> {
   // not leave a spinner animating forever, which would also make every
   // `pumpAndSettle` in the widget tests time out.
   bool _recentProjectsLoading = false;
+  bool _recentProjectsShelfMode = false;
   Object? _backendLaunchError;
   bool _runtimeSetupActionRequired = false;
   DesktopVlmSettings _vlmSettings = const DesktopVlmSettings();

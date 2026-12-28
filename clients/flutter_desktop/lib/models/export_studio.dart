@@ -332,6 +332,33 @@ class ExportTaskRecord {
   }
 }
 
+/// Curated vector Ex-Libris bookplate styles embedded in personal EPUB editions (#318).
+enum ExLibrisStyleId { classicSeal, minimalPress, editorialCrest }
+
+extension ExLibrisStyleIdMeta on ExLibrisStyleId {
+  String get cliValue {
+    switch (this) {
+      case ExLibrisStyleId.classicSeal:
+        return 'classic_seal';
+      case ExLibrisStyleId.minimalPress:
+        return 'minimal_press';
+      case ExLibrisStyleId.editorialCrest:
+        return 'editorial_crest';
+    }
+  }
+
+  String get label {
+    switch (this) {
+      case ExLibrisStyleId.classicSeal:
+        return '篆印藏书票';
+      case ExLibrisStyleId.minimalPress:
+        return '现代铅字牌记';
+      case ExLibrisStyleId.editorialCrest:
+        return '古典藏书徽记';
+    }
+  }
+}
+
 /// Configuration for a multi-format verified export batch.
 @immutable
 class ExportBatchRequest {
@@ -343,6 +370,10 @@ class ExportBatchRequest {
     this.includePageFurniture = false,
     this.normalization = 'preserve',
     this.literatureReflow = true,
+    this.includeColophon = false,
+    this.exLibrisOwner = '',
+    this.exLibrisMotto = '',
+    this.exLibrisStyle = ExLibrisStyleId.classicSeal,
   });
 
   final String storePath;
@@ -352,6 +383,10 @@ class ExportBatchRequest {
   final bool includePageFurniture;
   final String normalization;
   final bool literatureReflow;
+  final bool includeColophon;
+  final String exLibrisOwner;
+  final String exLibrisMotto;
+  final ExLibrisStyleId exLibrisStyle;
 
   /// Build exact CLI arguments for exporting one [format].
   List<String> buildCliArgsFor(
@@ -366,6 +401,10 @@ class ExportBatchRequest {
         ? outputDirectory.substring(0, outputDirectory.length - 1)
         : outputDirectory;
     final outPath = '$dir$separator${spec.defaultFilename(stem)}';
+    final owner = exLibrisOwner.trim();
+    final motto = exLibrisMotto.trim();
+    final emitColophon =
+        format == ExportFormatId.epub && (includeColophon || owner.isNotEmpty);
     return <String>[
       'export',
       '--store',
@@ -377,6 +416,19 @@ class ExportBatchRequest {
       '--layout',
       literatureReflow ? 'chapter' : 'page',
       if (includePageFurniture) '--include-page-furniture',
+      if (emitColophon) '--colophon',
+      if (emitColophon && owner.isNotEmpty) ...<String>[
+        '--ex-libris-owner',
+        owner,
+      ],
+      if (emitColophon && motto.isNotEmpty) ...<String>[
+        '--ex-libris-motto',
+        motto,
+      ],
+      if (emitColophon) ...<String>[
+        '--ex-libris-style',
+        exLibrisStyle.cliValue,
+      ],
     ];
   }
 }
