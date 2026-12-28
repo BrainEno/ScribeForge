@@ -519,6 +519,7 @@ def build_epub(
                 ),
                 nav_label=colophon_nav_label(colophon.language),
                 nav_level=1,
+                properties="svg",
             )
         )
         extra_spine_ids = ("colophon",)

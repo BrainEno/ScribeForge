@@ -59,8 +59,9 @@ class PersonalColophonSpec:
         if cleaned:
             return cleaned
         prefix = self.source_sha256[:8].upper() if self.source_sha256 else "00000000"
-        year = self.restored_at[:4] if len(self.restored_at) >= 4 else "2026"
-        return f"SF-{year}-{prefix}"
+        if len(self.restored_at) >= 4 and self.restored_at[:4].isdigit():
+            return f"SF-{self.restored_at[:4]}-{prefix}"
+        return f"SF-{prefix}"
 
     def resolved_motto(self) -> str:
         cleaned = self.motto.strip()
@@ -93,14 +94,32 @@ def _seal_glyphs(owner: str) -> tuple[str, str]:
     return (text[:3], text[3:6])
 
 
+_CJK_SERIF_FONT = (
+    "'Songti SC', 'Noto Serif CJK SC', 'Source Han Serif SC', 'STSong', 'SimSun', Georgia, serif"
+)
+
+
+def _clamp_svg_text(text: str, max_chars: int) -> str:
+    cleaned = " ".join(text.split())
+    if len(cleaned) <= max_chars:
+        return cleaned
+    return cleaned[: max_chars - 1].rstrip() + "…"
+
+
 def render_ex_libris_svg(spec: PersonalColophonSpec) -> str:
     """Render an EPUB 3 valid inline SVG Ex-Libris bookplate."""
-    owner = escape(spec.resolved_owner())
-    serial = escape(spec.resolved_serial())
-    motto = escape(spec.resolved_motto())
+    raw_owner = spec.resolved_owner()
+    raw_motto = spec.resolved_motto()
+    owner_text = _clamp_svg_text(raw_owner, 18)
+    motto_text = _clamp_svg_text(raw_motto, 26)
+    owner = escape(owner_text)
+    serial = escape(_clamp_svg_text(spec.resolved_serial(), 24))
+    motto = escape(motto_text)
+    owner_size = 13 if len(owner_text) > 10 else 16
+    motto_size = 9.5 if len(motto_text) > 16 else 11
 
     if spec.style is ExLibrisStyle.CLASSIC_SEAL:
-        line1, line2 = _seal_glyphs(spec.resolved_owner())
+        line1, line2 = _seal_glyphs(raw_owner)
         return (
             f'<svg xmlns="{_SVG_NS}" viewBox="0 0 280 132" width="280" height="132" '
             'role="img" aria-label="Ex Libris Seal">'
@@ -112,14 +131,15 @@ def render_ex_libris_svg(spec: PersonalColophonSpec) -> str:
             '<rect x="28" y="30" width="60" height="60" rx="2" fill="none" '
             'stroke="#fbf8f1" stroke-width="1.2"/>'
             f'<text x="58" y="55" text-anchor="middle" fill="#fbf8f1" '
-            f'font-size="18" font-family="serif">{escape(line1)}</text>'
+            f'font-size="18" font-family="{_CJK_SERIF_FONT}">{escape(line1)}</text>'
             f'<text x="58" y="79" text-anchor="middle" fill="#fbf8f1" '
-            f'font-size="18" font-family="serif">{escape(line2)}</text>'
-            '<text x="110" y="44" fill="#8b2e23" font-size="10" letter-spacing="2" '
-            'font-family="serif">EX LIBRIS</text>'
-            f'<text x="110" y="68" fill="#2c2520" font-size="16" font-weight="bold" '
-            f'font-family="serif">{owner}</text>'
-            f'<text x="110" y="90" fill="#6b5d52" font-size="11" font-family="serif">{motto}</text>'
+            f'font-size="18" font-family="{_CJK_SERIF_FONT}">{escape(line2)}</text>'
+            f'<text x="110" y="44" fill="#8b2e23" font-size="10" letter-spacing="2" '
+            f'font-family="{_CJK_SERIF_FONT}">EX LIBRIS</text>'
+            f'<text x="110" y="68" fill="#2c2520" font-size="{owner_size}" font-weight="bold" '
+            f'font-family="{_CJK_SERIF_FONT}">{owner}</text>'
+            f'<text x="110" y="90" fill="#6b5d52" font-size="{motto_size}" '
+            f'font-family="{_CJK_SERIF_FONT}">{motto}</text>'
             f'<text x="110" y="109" fill="#9c8d7e" font-size="9" font-family="monospace">{serial}</text>'
             "</svg>"
         )
@@ -133,10 +153,10 @@ def render_ex_libris_svg(spec: PersonalColophonSpec) -> str:
             '<line x1="20" y1="26" x2="260" y2="26" stroke="#222222" stroke-width="0.8"/>'
             '<text x="140" y="20" text-anchor="middle" fill="#555555" font-size="9" '
             'letter-spacing="3" font-family="sans-serif">SCRIBEFORGE EDITION</text>'
-            f'<text x="140" y="58" text-anchor="middle" fill="#111111" font-size="17" '
-            f'font-weight="bold" font-family="serif">{owner}</text>'
-            f'<text x="140" y="80" text-anchor="middle" fill="#555555" font-size="11" '
-            f'font-family="serif">{motto}</text>'
+            f'<text x="140" y="58" text-anchor="middle" fill="#111111" font-size="{owner_size}" '
+            f'font-weight="bold" font-family="{_CJK_SERIF_FONT}">{owner}</text>'
+            f'<text x="140" y="80" text-anchor="middle" fill="#555555" font-size="{motto_size}" '
+            f'font-family="{_CJK_SERIF_FONT}">{motto}</text>'
             '<line x1="20" y1="96" x2="260" y2="96" stroke="#cccccc" stroke-width="0.8"/>'
             f'<text x="140" y="111" text-anchor="middle" fill="#777777" font-size="9" '
             f'font-family="monospace">{serial}</text>'
@@ -150,12 +170,12 @@ def render_ex_libris_svg(spec: PersonalColophonSpec) -> str:
         '<rect x="6" y="6" width="268" height="120" rx="6" fill="#f7f4ec" '
         'stroke="#46584b" stroke-width="1.4"/>'
         '<circle cx="140" cy="30" r="14" fill="none" stroke="#46584b" stroke-width="1.2"/>'
-        '<text x="140" y="34" text-anchor="middle" fill="#46584b" font-size="12" '
-        'font-family="serif">SF</text>'
-        f'<text x="140" y="66" text-anchor="middle" fill="#1f2a22" font-size="16" '
-        f'font-weight="bold" font-family="serif">{owner}</text>'
-        f'<text x="140" y="88" text-anchor="middle" fill="#4c5c50" font-size="11" '
-        f'font-style="italic" font-family="serif">{motto}</text>'
+        f'<text x="140" y="34" text-anchor="middle" fill="#46584b" font-size="12" '
+        f'font-family="{_CJK_SERIF_FONT}">SF</text>'
+        f'<text x="140" y="66" text-anchor="middle" fill="#1f2a22" font-size="{owner_size}" '
+        f'font-weight="bold" font-family="{_CJK_SERIF_FONT}">{owner}</text>'
+        f'<text x="140" y="88" text-anchor="middle" fill="#4c5c50" font-size="{motto_size}" '
+        f'font-style="italic" font-family="{_CJK_SERIF_FONT}">{motto}</text>'
         f'<text x="140" y="111" text-anchor="middle" fill="#7c8a80" font-size="9" '
         f'font-family="monospace">ARCHIVE {serial}</text>'
         "</svg>"
@@ -216,39 +236,56 @@ def render_personal_colophon_xhtml(
     lang_attr = quoteattr(spec.language or "und")
     heading = colophon_nav_label(spec.language)
     svg = render_ex_libris_svg(spec)
-    fingerprint = spec.source_sha256[:16] if spec.source_sha256 else "N/A"
-    restored_date = spec.restored_at[:10] if spec.restored_at else "N/A"
+    fingerprint = spec.source_sha256[:16] if spec.source_sha256 else ""
+    restored_date = spec.restored_at[:10] if spec.restored_at else ""
 
+    rows: list[tuple[str, str]] = []
     if cjk:
-        rows = (
-            ("书名", spec.book_title),
-            ("藏书人", spec.resolved_owner()),
-            ("档案编号", spec.resolved_serial()),
-            ("修复日期", restored_date),
-            (
-                "数字化规模",
-                f"{spec.page_count} 页 · {spec.chapter_count} 章 · {spec.accepted_pairs} 条已确认核验",
-            ),
-            ("排版主题 / 规范化", f"{spec.theme_id} / {spec.normalization_policy}"),
-            ("底本指纹 (SHA-256)", fingerprint),
+        rows.extend(
+            [
+                ("书名", spec.book_title),
+                ("藏书人", spec.resolved_owner()),
+                ("档案编号", spec.resolved_serial()),
+            ]
         )
+        if restored_date:
+            rows.append(("修复日期", restored_date))
+        rows.extend(
+            [
+                (
+                    "数字化规模",
+                    f"{spec.page_count} 页 · {spec.chapter_count} 章 · {spec.accepted_pairs} 条已确认核验",
+                ),
+                ("排版主题 / 规范化", f"{spec.theme_id} / {spec.normalization_policy}"),
+            ]
+        )
+        if fingerprint:
+            rows.append(("底本指纹 (SHA-256)", fingerprint))
         footer = "本书由 ScribeForge 本地优先数字化修复工坊制作，忠实保留底本证据链。"
     else:
-        rows = (
-            ("Title", spec.book_title),
-            ("Ex Libris", spec.resolved_owner()),
-            ("Archive Serial", spec.resolved_serial()),
-            ("Restored On", restored_date),
-            (
-                "Restoration Scope",
-                (
-                    f"{spec.page_count} pages · {spec.chapter_count} chapters · "
-                    f"{spec.accepted_pairs} verified decisions"
-                ),
-            ),
-            ("Theme / Normalization", f"{spec.theme_id} / {spec.normalization_policy}"),
-            ("Source Fingerprint", fingerprint),
+        rows.extend(
+            [
+                ("Title", spec.book_title),
+                ("Ex Libris", spec.resolved_owner()),
+                ("Archive Serial", spec.resolved_serial()),
+            ]
         )
+        if restored_date:
+            rows.append(("Restored On", restored_date))
+        rows.extend(
+            [
+                (
+                    "Restoration Scope",
+                    (
+                        f"{spec.page_count} pages · {spec.chapter_count} chapters · "
+                        f"{spec.accepted_pairs} verified decisions"
+                    ),
+                ),
+                ("Theme / Normalization", f"{spec.theme_id} / {spec.normalization_policy}"),
+            ]
+        )
+        if fingerprint:
+            rows.append(("Source Fingerprint", fingerprint))
         footer = (
             "Digitized and restored locally with ScribeForge, preserving full source provenance."
         )

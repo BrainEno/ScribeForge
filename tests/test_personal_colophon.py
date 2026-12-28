@@ -114,8 +114,34 @@ def test_build_epub_with_colophon_passes_integrity_check() -> None:
         assert "星野藏书" in colophon_xml
         assert "纸墨常新" in colophon_xml
         assert 'epub:type="colophon"' in colophon_xml
+        opf_xml = zf.read("OEBPS/content.opf").decode("utf-8")
+        assert 'id="colophon"' in opf_xml
+        assert 'properties="svg"' in opf_xml
         css = zf.read("OEBPS/styles/book.css").decode("utf-8")
         assert "section.personal-colophon" in css
+
+
+def test_colophon_omits_missing_provenance_and_clamps_long_text() -> None:
+    spec = PersonalColophonSpec(
+        book_title="旧版诗集",
+        owner_name="非常非常长的一段藏书人签名超过十八个汉字用来测试边界截断",
+        motto="这是一句非常长的座右铭测试文本确保在藏书票矢量图内不会溢出边界框",
+        style=ExLibrisStyle.CLASSIC_SEAL,
+        restored_at="",
+        source_sha256="",
+        language="zh-CN",
+    )
+    assert spec.resolved_serial() == "SF-00000000"
+    svg = render_ex_libris_svg(spec)
+    ElementTree.fromstring(svg)
+    assert "…" in svg
+    assert "Songti SC" in svg
+
+    xhtml = render_personal_colophon_xhtml(spec)
+    ElementTree.fromstring(xhtml)
+    assert "N/A" not in xhtml
+    assert "修复日期" not in xhtml
+    assert "底本指纹" not in xhtml
 
 
 def test_build_epub_without_colophon_omits_colophon_document() -> None:
