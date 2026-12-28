@@ -103,6 +103,48 @@ class AdjudicationAuditService {
     return RollbackActionResult.fromJsonString(raw);
   }
 
+  Future<EscalationQueueReport> fetchEscalations({
+    String? routing,
+    int limit = 100,
+  }) async {
+    final raw = await _runAudit(<String>[
+      '--action',
+      'escalations',
+      if (routing != null && routing.trim().isNotEmpty) ...<String>[
+        '--routing',
+        routing.trim(),
+      ],
+      '--limit',
+      '$limit',
+    ]);
+    return EscalationQueueReport.fromJsonString(raw);
+  }
+
+  Future<LeaseManagementReport> fetchLeases() async {
+    final raw = await _runAudit(<String>['--action', 'leases']);
+    return LeaseManagementReport.fromJsonString(raw);
+  }
+
+  Future<LeaseManagementReport> releaseLeases({
+    String? ownerAgent,
+    String? leaseToken,
+    bool forceAll = false,
+  }) async {
+    final cleanOwner = ownerAgent?.trim() ?? '';
+    final cleanToken = leaseToken?.trim() ?? '';
+    if (!forceAll && cleanOwner.isEmpty && cleanToken.isEmpty) {
+      throw ArgumentError('释放租约时必须指定 ownerAgent、leaseToken 或 forceAll=true。');
+    }
+    final raw = await _runAudit(<String>[
+      '--action',
+      'release-leases',
+      if (cleanOwner.isNotEmpty) ...<String>['--owner-agent', cleanOwner],
+      if (cleanToken.isNotEmpty) ...<String>['--lease-token', cleanToken],
+      if (forceAll) '--force-all',
+    ]);
+    return LeaseManagementReport.fromJsonString(raw);
+  }
+
   Future<String> _runAudit(List<String> extraArgs) async {
     final stdout = StringBuffer();
     final stderr = StringBuffer();

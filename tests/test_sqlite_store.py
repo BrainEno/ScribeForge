@@ -46,7 +46,7 @@ def test_initialize_creates_versioned_core_schema(tmp_path: Path) -> None:
             row[0]
             for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
         }
-    assert version == 23
+    assert version == 24
     assert {
         "projects",
         "pages",
@@ -383,7 +383,7 @@ def test_sqlite_v20_to_v21_migration_adds_raw_evidence_and_parse_failures(
 
     with sqlite3.connect(path) as connection:
         version = connection.execute("PRAGMA user_version").fetchone()[0]
-        assert version == 23
+        assert version == 24
         columns = {str(row[1]) for row in connection.execute("PRAGMA table_info(engine_runs)")}
         assert "raw_evidence_json" in columns
         tables = {

@@ -382,6 +382,93 @@ class _AdjudicationEngineRepositoryMixin(_SQLiteStoreBase):
                 )
             return True, None
 
+    def list_active_leases(self, project_id: int) -> list[dict[str, Any]]:
+        """List non-expired multi-agent claim leases for a project."""
+
+        now = time.time()
+        with self._connection() as connection:
+            if int(connection.execute("PRAGMA user_version").fetchone()[0]) < 22:
+                return []
+            rows = connection.execute(
+                """
+                SELECT page_index, pair_index, owner_agent, lease_token, claimed_at, expires_at
+                FROM agent_leases
+                WHERE project_id = ? AND expires_at > ?
+                ORDER BY expires_at ASC, page_index ASC, pair_index ASC
+                """,
+                (project_id, now),
+            ).fetchall()
+            return [
+                {
+                    "page_index": int(r["page_index"]),
+                    "pair_index": int(r["pair_index"]),
+                    "owner_agent": str(r["owner_agent"]),
+                    "lease_token": str(r["lease_token"]),
+                    "claimed_at": float(r["claimed_at"]),
+                    "expires_at": float(r["expires_at"]),
+                    "remaining_seconds": max(0.0, round(float(r["expires_at"]) - now, 1)),
+                }
+                for r in rows
+            ]
+
+    def release_agent_leases(
+        self,
+        project_id: int,
+        *,
+        owner_agent: str | None = None,
+        lease_token: str | None = None,
+        force_all: bool = False,
+    ) -> dict[str, Any]:
+        """Release stuck or completed agent leases atomically."""
+
+        now = time.time()
+        clean_owner = None if owner_agent is None else ("_".join(owner_agent.split()) or None)
+        clean_token = None if lease_token is None else (lease_token.strip() or None)
+        if not force_all and clean_owner is None and clean_token is None:
+            raise ValueError(
+                "specify owner_agent, lease_token, or force_all=True to release leases"
+            )
+
+        with self._connection() as connection:
+            if int(connection.execute("PRAGMA user_version").fetchone()[0]) < 22:
+                return {"released_count": 0, "remaining_active_count": 0}
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                "DELETE FROM agent_leases WHERE project_id = ? AND expires_at <= ?",
+                (project_id, now),
+            )
+            if force_all:
+                cur = connection.execute(
+                    "DELETE FROM agent_leases WHERE project_id = ?",
+                    (project_id,),
+                )
+            elif clean_token is not None and clean_owner is not None:
+                cur = connection.execute(
+                    "DELETE FROM agent_leases WHERE project_id = ? AND owner_agent = ? AND lease_token = ?",
+                    (project_id, clean_owner, clean_token),
+                )
+            elif clean_token is not None:
+                cur = connection.execute(
+                    "DELETE FROM agent_leases WHERE project_id = ? AND lease_token = ?",
+                    (project_id, clean_token),
+                )
+            else:
+                cur = connection.execute(
+                    "DELETE FROM agent_leases WHERE project_id = ? AND owner_agent = ?",
+                    (project_id, clean_owner),
+                )
+            released = max(0, int(cur.rowcount))
+            remaining = int(
+                connection.execute(
+                    "SELECT COUNT(*) FROM agent_leases WHERE project_id = ? AND expires_at > ?",
+                    (project_id, now),
+                ).fetchone()[0]
+            )
+            return {
+                "released_count": released,
+                "remaining_active_count": remaining,
+            }
+
     # ------------------------------------------------------------------
     # Batches & decision links
     # ------------------------------------------------------------------

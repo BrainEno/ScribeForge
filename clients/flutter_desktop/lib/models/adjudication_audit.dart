@@ -254,6 +254,9 @@ class AdjudicationScorecard {
     required this.recentBatches,
     this.spotCheckCorrected = 0,
     this.spotCheckUnresolvable = 0,
+    this.activeEscalationsCount = 0,
+    this.escalationsByRouting = const <String, int>{},
+    this.activeLeasesCount = 0,
     int? spotCheckEffectiveCount,
     bool? spotCheckSufficientData,
   }) : spotCheckEffectiveCount =
@@ -312,6 +315,9 @@ class AdjudicationScorecard {
       projectId: _asInt(json['project_id']),
       autoAdjudicatedCount: _asInt(json['auto_adjudicated_count']),
       remainingHumanQueue: _asInt(json['remaining_human_queue']),
+      activeEscalationsCount: _asInt(json['active_escalations_count']),
+      escalationsByRouting: _asIntMap(json['escalations_by_routing']),
+      activeLeasesCount: _asInt(json['active_leases_count']),
       autoAdjudicationCoverage: _asDouble(json['auto_adjudication_coverage']),
       spotCheckCount: spotCount,
       spotCheckEffectiveCount: spotEffective,
@@ -344,6 +350,9 @@ class AdjudicationScorecard {
   final int projectId;
   final int autoAdjudicatedCount;
   final int remainingHumanQueue;
+  final int activeEscalationsCount;
+  final Map<String, int> escalationsByRouting;
+  final int activeLeasesCount;
   final double autoAdjudicationCoverage;
   final int spotCheckCount;
   final int spotCheckEffectiveCount;
@@ -725,6 +734,204 @@ class RollbackActionResult {
   final String? batchId;
   final String? ruleKey;
   final String reason;
+}
+
+/// One active AI-escalated item awaiting human review.
+class AgentEscalationItem {
+  const AgentEscalationItem({
+    required this.escalationId,
+    required this.pageIndex,
+    required this.pairIndex,
+    required this.verificationId,
+    required this.reviewToken,
+    required this.conflictKind,
+    required this.routing,
+    required this.tier,
+    required this.agentName,
+    required this.modelName,
+    required this.suggestedChoice,
+    required this.suggestedText,
+    required this.reportedConfidence,
+    required this.rationale,
+    required this.createdAt,
+    this.primaryText,
+    this.secondaryText,
+    this.score,
+    this.isStaleToken = false,
+  });
+
+  factory AgentEscalationItem.fromJson(Map<String, dynamic> json) {
+    return AgentEscalationItem(
+      escalationId: _asInt(json['escalation_id']),
+      pageIndex: _asInt(json['page_index']),
+      pairIndex: _asInt(json['pair_index']),
+      verificationId: _asInt(json['verification_id']),
+      reviewToken: (json['review_token'] as String?) ?? '',
+      conflictKind: (json['conflict_kind'] as String?) ?? '',
+      routing: (json['routing'] as String?) ?? 'human_review',
+      tier: (json['tier'] as String?) ?? '',
+      agentName: (json['agent_name'] as String?) ?? '',
+      modelName: (json['model_name'] as String?) ?? '',
+      suggestedChoice: (json['suggested_choice'] as String?) ?? '',
+      suggestedText: json['suggested_text'] as String?,
+      reportedConfidence: json['reported_confidence'] == null
+          ? null
+          : _asDouble(json['reported_confidence']),
+      rationale: (json['rationale'] as String?) ?? '',
+      createdAt: (json['created_at'] as String?) ?? '',
+      primaryText: json['primary_text'] as String?,
+      secondaryText: json['secondary_text'] as String?,
+      score: json['score'] == null ? null : _asDouble(json['score']),
+      isStaleToken: json['is_stale_token'] == true,
+    );
+  }
+
+  final int escalationId;
+  final int pageIndex;
+  final int pairIndex;
+  final int verificationId;
+  final String reviewToken;
+  final String conflictKind;
+  final String routing;
+  final String tier;
+  final String agentName;
+  final String modelName;
+  final String suggestedChoice;
+  final String? suggestedText;
+  final double? reportedConfidence;
+  final String rationale;
+  final String createdAt;
+  final String? primaryText;
+  final String? secondaryText;
+  final double? score;
+  final bool isStaleToken;
+
+  String get routingLabel => routingLabelFor(routing);
+
+  static String routingLabelFor(String code) => switch (code) {
+    'human_unresolvable' => '无法辨认',
+    'defer_to_human' => '低置信度 / 人工复核',
+    'cross_verify' => '待交叉复核',
+    'human_cross_verify_required' => '无副模型降级',
+    'human_cross_verify_disagreement' => '交叉复核分歧',
+    'human_low_confidence' => '置信度过低',
+    'human_policy_suspended' => '策略已暂停',
+    _ => code,
+  };
+}
+
+/// Active AI escalation queue returned by `adjudication-audit --action escalations`.
+class EscalationQueueReport {
+  const EscalationQueueReport({
+    required this.projectId,
+    required this.totalActive,
+    required this.byRouting,
+    required this.items,
+  });
+
+  factory EscalationQueueReport.fromJsonString(String raw) {
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('升级队列返回的不是有效 JSON 对象。');
+    }
+    final rawItems = decoded['items'];
+    final items = <AgentEscalationItem>[];
+    if (rawItems is List<dynamic>) {
+      for (final item in rawItems) {
+        if (item is Map<String, dynamic>) {
+          items.add(AgentEscalationItem.fromJson(item));
+        }
+      }
+    }
+    return EscalationQueueReport(
+      projectId: _asInt(decoded['project_id']),
+      totalActive: _asInt(decoded['total_active']),
+      byRouting: _asIntMap(decoded['by_routing']),
+      items: List<AgentEscalationItem>.unmodifiable(items),
+    );
+  }
+
+  final int projectId;
+  final int totalActive;
+  final Map<String, int> byRouting;
+  final List<AgentEscalationItem> items;
+}
+
+/// One active multi-agent claim lease.
+class ActiveAgentLease {
+  const ActiveAgentLease({
+    required this.pageIndex,
+    required this.pairIndex,
+    required this.ownerAgent,
+    required this.leaseToken,
+    required this.remainingSeconds,
+  });
+
+  factory ActiveAgentLease.fromJson(Map<String, dynamic> json) {
+    return ActiveAgentLease(
+      pageIndex: _asInt(json['page_index']),
+      pairIndex: _asInt(json['pair_index']),
+      ownerAgent: (json['owner_agent'] as String?) ?? '',
+      leaseToken: (json['lease_token'] as String?) ?? '',
+      remainingSeconds: _asDouble(json['remaining_seconds']),
+    );
+  }
+
+  final int pageIndex;
+  final int pairIndex;
+  final String ownerAgent;
+  final String leaseToken;
+  final double remainingSeconds;
+}
+
+/// Active lease telemetry & release result from `adjudication-audit --action leases/release-leases`.
+class LeaseManagementReport {
+  const LeaseManagementReport({
+    required this.projectId,
+    required this.action,
+    required this.activeCount,
+    required this.releasedCount,
+    required this.byOwner,
+    required this.leases,
+  });
+
+  factory LeaseManagementReport.fromJsonString(String raw) {
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException('租约信息返回的不是有效 JSON 对象。');
+    }
+    final rawLeases = decoded['leases'];
+    final leases = <ActiveAgentLease>[];
+    if (rawLeases is List<dynamic>) {
+      for (final item in rawLeases) {
+        if (item is Map<String, dynamic>) {
+          leases.add(ActiveAgentLease.fromJson(item));
+        }
+      }
+    }
+    return LeaseManagementReport(
+      projectId: _asInt(decoded['project_id']),
+      action: (decoded['action'] as String?) ?? 'list',
+      activeCount: _asInt(decoded['active_count']),
+      releasedCount: _asInt(decoded['released_count']),
+      byOwner: _asIntMap(decoded['by_owner']),
+      leases: List<ActiveAgentLease>.unmodifiable(leases),
+    );
+  }
+
+  final int projectId;
+  final String action;
+  final int activeCount;
+  final int releasedCount;
+  final Map<String, int> byOwner;
+  final List<ActiveAgentLease> leases;
+}
+
+Map<String, int> _asIntMap(Object? raw) {
+  if (raw is! Map<String, dynamic>) return const <String, int>{};
+  return Map<String, int>.unmodifiable(<String, int>{
+    for (final entry in raw.entries) entry.key: _asInt(entry.value),
+  });
 }
 
 List<AccuracyBucket> _parseBuckets(Object? raw) {

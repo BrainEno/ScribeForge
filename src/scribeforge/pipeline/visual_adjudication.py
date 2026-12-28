@@ -1382,11 +1382,17 @@ def compute_adjudication_scorecard(
 
     override_denom = auto_count + human_override_count
     human_override_rate = (human_override_count / override_denom) if override_denom > 0 else 0.0
+    escalations_by_routing = store.count_active_escalations_by_routing(project_id)
+    active_escalations_count = sum(escalations_by_routing.values())
+    active_leases_count = len(store.list_active_leases(project_id))
 
     return {
         "project_id": project_id,
         "auto_adjudicated_count": auto_count,
         "remaining_human_queue": len(remaining_queue),
+        "active_escalations_count": active_escalations_count,
+        "escalations_by_routing": escalations_by_routing,
+        "active_leases_count": active_leases_count,
         "auto_adjudication_coverage": round(coverage, 4),
         "spot_check_count": spot_total,
         "spot_check_effective_count": spot_effective,

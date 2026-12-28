@@ -464,7 +464,16 @@ def register_adjudication_audit_parser(
     adj_audit.add_argument("--project-id", type=int, default=None)
     adj_audit.add_argument(
         "--action",
-        choices=("scorecard", "rollback", "spot-check", "sample-evidence", "record-spot-check"),
+        choices=(
+            "scorecard",
+            "rollback",
+            "spot-check",
+            "sample-evidence",
+            "record-spot-check",
+            "escalations",
+            "leases",
+            "release-leases",
+        ),
         default="scorecard",
     )
     adj_audit.add_argument("--batch-id", type=str, default=None)
@@ -473,6 +482,11 @@ def register_adjudication_audit_parser(
     adj_audit.add_argument("--reason", type=str, default="")
     adj_audit.add_argument("--strategy", type=str, default="stratified_all")
     adj_audit.add_argument("--sample-size", type=int, default=15)
+    adj_audit.add_argument("--routing", type=str, default=None)
+    adj_audit.add_argument("--limit", type=int, default=100)
+    adj_audit.add_argument("--owner-agent", type=str, default=None)
+    adj_audit.add_argument("--lease-token", type=str, default=None)
+    adj_audit.add_argument("--force-all", action="store_true")
     adj_audit.add_argument("--decision-id", type=int, default=None)
     adj_audit.add_argument(
         "--view-mode",
@@ -533,6 +547,42 @@ def run_adjudication_audit(args: argparse.Namespace, out: TextIO) -> int:
                 "human_verdict": args.verdict,
                 "corrected_text": args.corrected_text,
                 "notes": args.notes,
+            },
+        )
+    elif args.action == "escalations":
+        res = server.call_tool(
+            "scribeforge_list_escalations",
+            {
+                "routing": args.routing,
+                "limit": args.limit,
+            },
+        )
+    elif args.action == "leases":
+        res = server.call_tool("scribeforge_manage_leases", {"action": "list"})
+    elif args.action == "release-leases":
+        has_owner = bool(args.owner_agent and args.owner_agent.strip())
+        has_token = bool(args.lease_token and args.lease_token.strip())
+        if not args.force_all and not has_owner and not has_token:
+            print(
+                json.dumps(
+                    {
+                        "error": (
+                            "specify --owner-agent, --lease-token, or --force-all "
+                            "for release-leases"
+                        )
+                    },
+                    ensure_ascii=False,
+                ),
+                file=out,
+            )
+            return EXIT_FATAL
+        res = server.call_tool(
+            "scribeforge_manage_leases",
+            {
+                "action": "release",
+                "owner_agent": args.owner_agent,
+                "lease_token": args.lease_token,
+                "force_all": bool(args.force_all),
             },
         )
     else:

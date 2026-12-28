@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from .adjudication_calibration import _AdjudicationCalibrationMixin
 from .adjudication_engine import _AdjudicationEngineRepositoryMixin
+from .adjudication_escalations import _AdjudicationEscalationMixin
 from .decisions import _DecisionRepositoryMixin
 from .jobs import _JobRepositoryMixin
 from .models import (
@@ -49,6 +50,7 @@ class SQLiteStore(
     _DecisionRepositoryMixin,
     _AdjudicationEngineRepositoryMixin,
     _AdjudicationCalibrationMixin,
+    _AdjudicationEscalationMixin,
 ):
     """Evidence-grade SQLite persistence store for ScribeForge projects."""
 

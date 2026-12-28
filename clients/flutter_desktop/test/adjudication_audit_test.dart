@@ -17,13 +17,16 @@ class _FakeAuditCliExecutor implements ScribeForgeCliExecutor {
     this.imageErrorCode,
     this.imageErrorMessage,
     this.spotCheckCompleters,
+    this.releaseLeasesGate,
   });
 
   final List<List<String>> calls = <List<String>>[];
   bool rolledBack = false;
+  bool leasesReleased = false;
   final String? imageErrorCode;
   final String? imageErrorMessage;
   final List<Completer<String>>? spotCheckCompleters;
+  final Completer<void>? releaseLeasesGate;
   int _spotCheckCallIndex = 0;
 
   @override
@@ -62,6 +65,12 @@ class _FakeAuditCliExecutor implements ScribeForgeCliExecutor {
           'inter_agent_disagreement_rate': 0.0,
           'human_override_count': 1,
           'human_override_rate': 0.0625,
+          'active_escalations_count': 2,
+          'escalations_by_routing': <String, int>{
+            'human_unresolvable': 1,
+            'defer_to_human': 1,
+          },
+          'active_leases_count': leasesReleased ? 0 : 2,
           'calibrated_thresholds': <String, Object?>{
             'punctuation': <String, Object?>{
               'conflict_kind': 'punctuation',
@@ -272,6 +281,123 @@ class _FakeAuditCliExecutor implements ScribeForgeCliExecutor {
       return 0;
     }
 
+    if (action == 'escalations') {
+      final routingIdx = arguments.indexOf('--routing');
+      final routingFilter = routingIdx >= 0 && routingIdx + 1 < arguments.length
+          ? arguments[routingIdx + 1]
+          : null;
+      final allItems = <Map<String, Object?>>[
+        <String, Object?>{
+          'escalation_id': 301,
+          'page_index': 3,
+          'pair_index': 1,
+          'verification_id': 12,
+          'review_token': 'tok-301',
+          'conflict_kind': 'character_substitution',
+          'routing': 'human_unresolvable',
+          'tier': 'UNRESOLVABLE',
+          'agent_name': 'opencode',
+          'model_name': 'qwen2.5-vl-7b',
+          'suggested_choice': 'unresolvable',
+          'suggested_text': null,
+          'reported_confidence': 0.22,
+          'rationale': '扫描墨迹遮挡，无法分辨「入」或「人」。',
+          'created_at': '2026-12-27T02:00:00Z',
+          'primary_text': '入夜后风势渐紧',
+          'secondary_text': '人夜后风势渐紧',
+          'score': 0.65,
+          'is_stale_token': false,
+        },
+        <String, Object?>{
+          'escalation_id': 302,
+          'page_index': 5,
+          'pair_index': 0,
+          'verification_id': 12,
+          'review_token': 'tok-302',
+          'conflict_kind': 'proper_noun',
+          'routing': 'defer_to_human',
+          'tier': 'LOW_CONFIDENCE',
+          'agent_name': 'opencode',
+          'model_name': 'qwen2.5-vl-7b',
+          'suggested_choice': 'primary',
+          'suggested_text': '顾维钧',
+          'reported_confidence': 0.58,
+          'rationale': '人名生僻字置信度不足，转人工确认。',
+          'created_at': '2026-12-27T02:05:00Z',
+          'primary_text': '顾维钧',
+          'secondary_text': '顾维均',
+          'score': 0.71,
+          'is_stale_token': true,
+        },
+      ];
+      final filtered = routingFilter == null
+          ? allItems
+          : allItems.where((e) => e['routing'] == routingFilter).toList();
+      onOutput(
+        jsonEncode(<String, Object?>{
+          'project_id': 7,
+          'total_active': allItems.length,
+          'by_routing': <String, int>{
+            'human_unresolvable': 1,
+            'defer_to_human': 1,
+          },
+          'items': filtered,
+        }),
+      );
+      return 0;
+    }
+
+    if (action == 'leases') {
+      onOutput(
+        jsonEncode(<String, Object?>{
+          'project_id': 7,
+          'action': 'list',
+          'active_count': leasesReleased ? 0 : 2,
+          'released_count': 0,
+          'by_owner': leasesReleased
+              ? <String, int>{}
+              : <String, int>{'worker-stuck': 2},
+          'leases': leasesReleased
+              ? <Object?>[]
+              : <Object?>[
+                  <String, Object?>{
+                    'page_index': 2,
+                    'pair_index': 0,
+                    'owner_agent': 'worker-stuck',
+                    'lease_token': 'lease-001',
+                    'remaining_seconds': 240.0,
+                  },
+                  <String, Object?>{
+                    'page_index': 2,
+                    'pair_index': 1,
+                    'owner_agent': 'worker-stuck',
+                    'lease_token': 'lease-002',
+                    'remaining_seconds': 240.0,
+                  },
+                ],
+        }),
+      );
+      return 0;
+    }
+
+    if (action == 'release-leases') {
+      if (releaseLeasesGate != null) {
+        await releaseLeasesGate!.future;
+      }
+      leasesReleased = true;
+      onOutput(
+        jsonEncode(<String, Object?>{
+          'project_id': 7,
+          'action': 'release',
+          'active_count': 0,
+          'released_count': 2,
+          'by_owner': <String, int>{},
+          'leases': <Object?>[],
+        }),
+      );
+      return 0;
+    }
+
     onError('unknown action: $action');
     return 1;
   }
@@ -355,6 +481,17 @@ void main() {
       expect(find.text('15 条'), findsOneWidget);
       expect(find.text('83.3%'), findsOneWidget);
       expect(find.textContaining('无法判读 2'), findsWidgets);
+      final scorecardScrollable = find
+          .descendant(
+            of: find.byType(ListView),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        find.textContaining('已暂停自动裁决'),
+        200,
+        scrollable: scorecardScrollable,
+      );
       expect(find.textContaining('已暂停自动裁决'), findsWidgets);
       final conflictSection = find.byKey(
         const ValueKey('audit-conflict-accuracy-section'),
@@ -362,12 +499,7 @@ void main() {
       await tester.scrollUntilVisible(
         conflictSection,
         200,
-        scrollable: find
-            .descendant(
-              of: find.byType(ListView),
-              matching: find.byType(Scrollable),
-            )
-            .first,
+        scrollable: scorecardScrollable,
       );
       expect(conflictSection, findsOneWidget);
 
@@ -603,6 +735,194 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.textContaining('最新请求返回的文字'), findsOneWidget);
       expect(find.textContaining('过期旧请求文字'), findsNothing);
+    },
+  );
+
+  test('AdjudicationAuditService fetches escalations, active leases, and releases stuck leases', () async {
+    final executor = _FakeAuditCliExecutor();
+    final service = AdjudicationAuditService(
+      executor: executor,
+      executable: 'scribeforge',
+      storePath: '/tmp/store',
+      projectId: 7,
+    );
+
+    final escAll = await service.fetchEscalations();
+    expect(escAll.totalActive, 2);
+    expect(escAll.byRouting['human_unresolvable'], 1);
+    expect(escAll.items, hasLength(2));
+    expect(escAll.items.first.routingLabel, '无法辨认');
+
+    final escFiltered = await service.fetchEscalations(
+      routing: 'defer_to_human',
+    );
+    expect(escFiltered.items, hasLength(1));
+    expect(escFiltered.items.single.escalationId, 302);
+    expect(escFiltered.items.single.routingLabel, '低置信度 / 人工复核');
+    expect(escFiltered.items.single.suggestedText, '顾维钧');
+    expect(escFiltered.items.single.isStaleToken, isTrue);
+    expect(escAll.items.first.isStaleToken, isFalse);
+
+    final leases = await service.fetchLeases();
+    expect(leases.activeCount, 2);
+    expect(leases.byOwner['worker-stuck'], 2);
+
+    expect(() => service.releaseLeases(), throwsArgumentError);
+
+    final released = await service.releaseLeases(forceAll: true);
+    expect(released.releasedCount, 2);
+    expect(released.activeCount, 0);
+    expect(
+      executor.calls.any(
+        (args) =>
+            args.contains('release-leases') && args.contains('--force-all'),
+      ),
+      isTrue,
+    );
+  });
+
+  testWidgets(
+    'AdjudicationAuditScreen renders AI escalation queue with routing filters and confirmation-guarded lease release',
+    (tester) async {
+      final executor = _FakeAuditCliExecutor();
+      final service = AdjudicationAuditService(
+        executor: executor,
+        executable: 'scribeforge',
+        storePath: '/tmp/store',
+        projectId: 7,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(home: AdjudicationAuditScreen(service: service)),
+      );
+      await tester.pumpAndSettle();
+
+      // Scorecard tab shows active escalations KPI, active leases KPI, and recovery card.
+      expect(find.text('AI 升级待人工'), findsOneWidget);
+      expect(find.text('活跃 Agent 租约'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('audit-active-leases-card')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('worker-stuck：2 条'), findsOneWidget);
+
+      // Confirmation-guarded release of all active leases.
+      final releaseAllBtn = find.byKey(
+        const ValueKey('audit-release-all-leases-button'),
+      );
+      await tester.ensureVisible(releaseAllBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(releaseAllBtn);
+      await tester.pumpAndSettle();
+      expect(find.text('确认释放 Agent 租约（防卡死恢复）'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const ValueKey('audit-release-leases-confirm-button')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('audit-active-leases-card')),
+        findsNothing,
+      );
+      expect(
+        executor.calls.any(
+          (args) =>
+              args.contains('release-leases') && args.contains('--force-all'),
+        ),
+        isTrue,
+      );
+
+      // Switch to 4th tab: AI Escalation Queue.
+      await tester.tap(find.byKey(const ValueKey('audit-tab-escalations')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('audit-escalation-card-301')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('audit-escalation-card-302')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('audit-escalation-stale-301')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('audit-escalation-stale-302')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('入夜后风势渐紧'), findsOneWidget);
+      expect(find.textContaining('顾维钧'), findsWidgets);
+
+      // Filter by routing = human_unresolvable.
+      await tester.tap(
+        find.byKey(
+          const ValueKey('audit-escalation-filter-human_unresolvable'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('audit-escalation-card-301')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('audit-escalation-card-302')),
+        findsNothing,
+      );
+      expect(
+        executor.calls.any(
+          (args) =>
+              args.contains('escalations') &&
+              args.contains('--routing') &&
+              args.contains('human_unresolvable'),
+        ),
+        isTrue,
+      );
+    },
+  );
+
+  testWidgets(
+    'AdjudicationAuditScreen resets _busyReleaseLeases even when a concurrent refresh supersedes _leasesReq',
+    (tester) async {
+      final gate = Completer<void>();
+      final executor = _FakeAuditCliExecutor(releaseLeasesGate: gate);
+      final service = AdjudicationAuditService(
+        executor: executor,
+        executable: 'scribeforge',
+        storePath: '/tmp/store',
+        projectId: 7,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(home: AdjudicationAuditScreen(service: service)),
+      );
+      await tester.pumpAndSettle();
+
+      // Start releasing leases (held open by gate).
+      final releaseAllBtn = find.byKey(
+        const ValueKey('audit-release-all-leases-button'),
+      );
+      await tester.ensureVisible(releaseAllBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(releaseAllBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('audit-release-leases-confirm-button')),
+      );
+      await tester.pump();
+
+      // While release-leases is still in-flight, trigger a full refresh so _leasesReq increments.
+      await tester.tap(find.byKey(const ValueKey('audit-refresh-button')));
+      await tester.pumpAndSettle();
+
+      // Now complete the in-flight release-leases call.
+      gate.complete();
+      await tester.pumpAndSettle();
+
+      // Because the concurrent refresh kept leases visible (before gate completed),
+      // verify the release button is re-enabled and NOT permanently locked.
+      final btnWidget = tester.widget<FilledButton>(releaseAllBtn);
+      expect(btnWidget.onPressed, isNotNull);
     },
   );
 }
