@@ -269,9 +269,10 @@ def _parse_linux_ip_addr(output: str) -> list[tuple[str, str]]:
     return pairs
 
 
-def _decode_os_output(raw_bytes: bytes) -> str:
-    """Decode subprocess stdout safely across UTF-8 Unix and GBK/CP936 Windows."""
-    encodings = ("utf-8", locale.getpreferredencoding(False) or "utf-8", "gbk")
+def _decode_os_output(raw_bytes: bytes, *, preferred_encoding: str | None = None) -> str:
+    """Decode subprocess stdout safely across UTF-8 Unix and localized Windows codepages."""
+    pref = preferred_encoding or locale.getpreferredencoding(False) or "utf-8"
+    encodings = ("utf-8", pref, "gbk")
     for enc in encodings:
         try:
             return raw_bytes.decode(enc)

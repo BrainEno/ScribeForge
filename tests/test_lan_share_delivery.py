@@ -637,8 +637,11 @@ def test_windows_gbk_ipconfig_decoding_and_chinese_adapters() -> None:
         "无线局域网适配器 WLAN：\r\n\r\n"
         "   IPv4 地址 . . . . . . . . . . . . ： 192.168.1.88\r\n"
     )
-    decoded = _decode_os_output(sample_cn.encode("gbk"))
-    parsed = _parse_windows_ipconfig(decoded)
-    addrs = {addr: name for name, addr in parsed}
-    assert "192.168.1.21" in addrs
-    assert "192.168.1.88" in addrs
+    for pref in ("cp936", "utf-8"):
+        decoded = _decode_os_output(sample_cn.encode("gbk"), preferred_encoding=pref)
+        parsed = _parse_windows_ipconfig(decoded)
+        addrs = {addr: name for name, addr in parsed}
+        assert "192.168.1.21" in addrs
+        assert "192.168.1.88" in addrs
+        assert "以太网" in addrs["192.168.1.21"]
+        assert "WLAN" in addrs["192.168.1.88"]
