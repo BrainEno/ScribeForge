@@ -801,3 +801,175 @@ def test_vertical_book_and_repeated_extended_margin_body_refrain_are_protected()
     refrain_detected = detect_page_furniture(refrain_pages)
     for p in range(4):
         assert 0 not in refrain_detected.get(p, {})
+
+
+# ---------------------------------------------------------------------------
+# 5. Issue #325: OCR-Mangled / Missing-Marker Footnote Recovery & Disambiguation
+# ---------------------------------------------------------------------------
+
+
+def test_ocr_mangled_half_paren_and_bare_digit_footnote_markers_link_in_epub() -> None:
+    from scribeforge.adapters.epub_footnotes import extract_footnote_marker_key
+
+    assert extract_footnote_marker_key("1）斯特诺：一种硝化纤维甲醇方便燃料。") == "1"
+    assert extract_footnote_marker_key("2) 海岸宪兵队：监管水兵的部队。") == "2"
+    assert (
+        extract_footnote_marker_key("1圣牌：天主教教徒佩戴的金属牌。", allow_ocr_bare_digit=True)
+        == "1"
+    )
+    # Years and date/unit expressions must never be misparsed as bare-digit footnote markers.
+    assert extract_footnote_marker_key("2005年版，第415页。", allow_ocr_bare_digit=True) is None
+    assert extract_footnote_marker_key("15页注释续行。", allow_ocr_bare_digit=True) is None
+    assert extract_footnote_marker_key("3月12日补记。", allow_ocr_bare_digit=True) is None
+
+    page0 = VerifiedPage(
+        page_index=0,
+        lines=(
+            "第一章 无线传书测试",
+            "身边放着一个接受赏钱用的斯特诺①空罐，胸前挂着一枚圣牌②。",
+            "1）斯特诺：一种硝化纤维甲醇方便燃料的商标名。",
+            "2圣牌：天主教教徒通常佩戴的铸有宗教人物像的金属牌。",
+        ),
+        line_roles=(LineRole.HEADING, LineRole.BODY, LineRole.FOOTNOTE, LineRole.FOOTNOTE),
+        printed_label="1",
+    )
+    book = VerifiedBook(title="OCR标号恢复测试", pages=(page0,))
+    epub_bytes = build_epub(
+        book, identifier="urn:uuid:fn-ocr-mangled", language="zh-CN", modified=_MODIFIED
+    )
+    check_epub(epub_bytes, book)
+    xhtml = _read_epub_xhtml(epub_bytes)
+    assert xhtml.count('epub:type="noteref"') == 2
+    assert xhtml.count('<aside epub:type="footnote"') == 2
+    assert "1）斯特诺：一种硝化纤维甲醇方便燃料的商标名。" in xhtml
+    assert "2圣牌：天主教教徒通常佩戴的铸有宗教人物像的金属牌。" in xhtml
+
+
+def test_missing_marker_footnote_recovered_via_headword_in_footnote_and_body_roles() -> None:
+    # Page 0: verse split ("远手" / "点①") + missing-marker FOOTNOTE "远手点：..."
+    #         + misread-number FOOTNOTE "1昌族：..." for "昌族③"
+    page0 = VerifiedPage(
+        page_index=0,
+        lines=(
+            "第一章 缺号恢复",
+            "远手",
+            "点①",
+            "他后来又提到了昌族③的传说。",
+            "远手点：指溜溜球离开操纵它的手距离最远时的那一点。",
+            "1昌族：印度与缅甸边界地区那加山南部那加族的一个分支。",
+        ),
+        line_roles=(
+            LineRole.HEADING,
+            LineRole.VERSE,
+            LineRole.VERSE,
+            LineRole.BODY,
+            LineRole.FOOTNOTE,
+            LineRole.FOOTNOTE,
+        ),
+        printed_label="1",
+    )
+    # Page 1: OCR-demoted BODY footnote "）斯特诺：..." and missing-marker BODY "瓦莱塔：..."
+    page1 = VerifiedPage(
+        page_index=1,
+        lines=(
+            "他带着斯特诺①空罐，准备前往瓦莱塔②。",
+            "）斯特诺：一种硝化纤维甲醇方便燃料的商标名。",
+            "瓦莱塔：马耳他首都，坐落于地中海中部。",
+        ),
+        line_roles=(LineRole.BODY, LineRole.BODY, LineRole.BODY),
+        printed_label="2",
+    )
+    book = VerifiedBook(title="词条锚定恢复测试", pages=(page0, page1))
+    flow = build_flow(book, layout="chapter")
+    plan = build_document_footnote_plan(flow.documents[0])
+    assert len(plan.linked_footnotes) == 4
+    assert plan.unlinked_inline_ref_count == 0
+
+    epub_bytes = build_epub(
+        book,
+        identifier="urn:uuid:fn-headword-recovery",
+        language="zh-CN",
+        modified=_MODIFIED,
+        layout="chapter",
+    )
+    check_epub(epub_bytes, book, layout="chapter")
+    xhtml = _read_epub_xhtml(epub_bytes)
+    section_pos = xhtml.index('<section epub:type="footnotes"')
+    for gloss in (
+        "远手点：指溜溜球离开操纵它的手距离最远时的那一点。",
+        "1昌族：印度与缅甸边界地区那加山南部那加族的一个分支。",
+        "）斯特诺：一种硝化纤维甲醇方便燃料的商标名。",
+        "瓦莱塔：马耳他首都，坐落于地中海中部。",
+    ):
+        assert xhtml.index(gloss) > section_pos
+
+
+def test_cross_page_body_paragraph_disambiguates_duplicate_marker_by_headword() -> None:
+    # Body paragraph spans pages 0..1 and contains "在实科中学①", while both page 0
+    # and page 1 have a ① footnote. Headword disambiguation binds strictly to page 1.
+    page0 = VerifiedPage(
+        page_index=0,
+        lines=(
+            "第一章 跨页消歧",
+            "他在弥撒中听见了《末日经》①，随后起身离开，",
+            "沿着白色的斜坡道走着，回忆起从前在实科中学",
+            "①《末日经》：做安魂弥撒时诵唱的经。",
+        ),
+        line_roles=(LineRole.HEADING, LineRole.BODY, LineRole.BODY, LineRole.FOOTNOTE),
+        printed_label="1",
+    )
+    page1 = VerifiedPage(
+        page_index=1,
+        lines=(
+            "①度过的漫长岁月。",
+            "①实科中学：德国侧重近代语言的九年制中学。",
+        ),
+        line_roles=(LineRole.BODY, LineRole.FOOTNOTE),
+        printed_label="2",
+    )
+    book = VerifiedBook(title="跨页词条消歧测试", pages=(page0, page1))
+    flow = build_flow(book, layout="chapter")
+    plan = build_document_footnote_plan(flow.documents[0])
+    assert len(plan.linked_footnotes) == 2
+    assert plan.unlinked_inline_ref_count == 0
+
+    epub_bytes = build_epub(
+        book,
+        identifier="urn:uuid:fn-crosspage-disambig",
+        language="zh-CN",
+        modified=_MODIFIED,
+        layout="chapter",
+    )
+    check_epub(epub_bytes, book, layout="chapter")
+    xhtml = _read_epub_xhtml(epub_bytes)
+    assert xhtml.count('epub:type="noteref"') == 2
+    assert xhtml.count('<aside epub:type="footnote"') == 2
+
+
+def test_term_recovery_is_fail_closed_for_dialogue_and_ambiguous_body_lines() -> None:
+    page0 = VerifiedPage(
+        page_index=0,
+        lines=(
+            "第一章 严格保守边界",
+            "前文出现的远手点：不应该被倒序捕获为后续标号的脚注。",
+            "正文提到远手点①和普鲁费恩②以及歧义词③。",
+            "普鲁费恩：“这是人物对话，绝对不能当作脚注移走。”",
+            "歧义词：第一条候选解释。",
+            "歧义词：第二条候选解释。",
+        ),
+        line_roles=(
+            LineRole.HEADING,
+            LineRole.BODY,
+            LineRole.BODY,
+            LineRole.BODY,
+            LineRole.BODY,
+            LineRole.BODY,
+        ),
+        printed_label="1",
+    )
+    book = VerifiedBook(title="保守边界测试", pages=(page0,))
+    flow = build_flow(book)
+    plan = build_document_footnote_plan(flow.documents[0])
+    assert plan.linked_footnotes == ()
+    assert plan.moved_paragraph_indices == frozenset()
+    assert plan.unlinked_inline_ref_count == 3

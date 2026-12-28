@@ -99,6 +99,40 @@ def test_normalize_marker_key_variants() -> None:
     assert normalize_marker_key("†", MarkerStyle.SYMBOL) == "sym_2"
 
 
+def test_footnote_linker_ocr_half_paren_bare_digit_and_missing_marker_recovery() -> None:
+    lines = [
+        PageTextLine(1, 0, "身边放着斯特诺①空罐，胸前挂着圣牌②。", y0=200, y1=230, font_size=12.0),
+        PageTextLine(1, 1, "他提到了远手点③和昌族④。", y0=260, y1=290, font_size=12.0),
+        PageTextLine(
+            1, 2, "1）斯特诺：一种硝化纤维甲醇方便燃料的商标名。", y0=1040, y1=1065, font_size=9.5
+        ),
+        PageTextLine(
+            1, 3, "2圣牌：天主教教徒佩戴的铸有宗教人物像的金属牌。", y0=1075, y1=1100, font_size=9.5
+        ),
+        PageTextLine(
+            1,
+            4,
+            "远手点：指溜溜球离开操纵它的手距离最远时的那一点。",
+            y0=1110,
+            y1=1135,
+            font_size=9.5,
+        ),
+        PageTextLine(
+            1, 5, "1昌族：印度与缅甸边界地区那加族的一个分支。", y0=1145, y1=1170, font_size=9.5
+        ),
+    ]
+    report = link_book_footnotes(lines)
+    assert len(report.references) == 4
+    assert len(report.links) == 4
+    assert len(report.orphan_references) == 0
+    assert report.link_rate == 1.0
+    scopes = {pair.reference.normalized_key: pair.match_scope for pair in report.links}
+    assert scopes["1"] == "same_page"
+    assert scopes["2"] == "same_page"
+    assert scopes["3"] == "same_page_term_recovery"
+    assert scopes["4"] == "same_page_term_recovery"
+
+
 # ---------------------------------------------------------------------------
 # Table Recovery Tests
 # ---------------------------------------------------------------------------
