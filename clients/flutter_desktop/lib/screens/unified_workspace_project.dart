@@ -670,6 +670,20 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
                   style: Theme.of(context).textTheme.titleSmall,
                 ),
                 const Spacer(),
+                TextButton.icon(
+                  key: const ValueKey('toggle-bookshelf-view'),
+                  icon: Icon(
+                    _recentProjectsShelfMode
+                        ? Icons.view_list_outlined
+                        : Icons.grid_view_outlined,
+                    size: 16,
+                  ),
+                  label: Text(_recentProjectsShelfMode ? '列表视图' : '书架视图'),
+                  onPressed: () => _updateWorkspace(
+                    () => _recentProjectsShelfMode = !_recentProjectsShelfMode,
+                  ),
+                ),
+                const SizedBox(width: ScribeSpacing.x1),
                 if (_recentProjectsLoading)
                   const SizedBox(
                     width: 14,
@@ -688,14 +702,23 @@ extension _WorkspaceProject on _UnifiedWorkspaceState {
                   ),
               ],
             ),
-            const SizedBox(height: ScribeSpacing.x1),
-            for (final status in statuses)
-              _buildRecentProjectRow(
-                status,
-                isCurrent:
-                    current != null &&
-                    RecentProject.samePath(status.project.storePath, current),
-              ),
+            const SizedBox(height: ScribeSpacing.x2),
+            if (_recentProjectsShelfMode)
+              PersonalBookshelfGrid(
+                statuses: statuses,
+                currentStorePath: current,
+                busy: _busy,
+                onOpen: _openRecentProject,
+                onForget: _forgetRecentProject,
+              )
+            else
+              for (final status in statuses)
+                _buildRecentProjectRow(
+                  status,
+                  isCurrent:
+                      current != null &&
+                      RecentProject.samePath(status.project.storePath, current),
+                ),
           ],
         ),
       ),

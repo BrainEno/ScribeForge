@@ -40,6 +40,22 @@ abstract final class ScribePalette {
 
   /// Text/labels rendered on top of [imageBackdrop].
   static const Color onImage = Color(0xFFF7F8F4);
+
+  /// Traditional vermilion seal ink for Ex-Libris & colophon accents (#318).
+  static const Color sealVermilion = Color(0xFFB43C2F);
+
+  /// Subtle warm gold highlight for active clothbound book markers (#318).
+  static const Color gildedAccent = Color(0xFFF5D78E);
+
+  /// Tasteful clothbound book cover palette for the personal bookshelf (#318).
+  static const List<Color> bookClothPalette = <Color>[
+    Color(0xFF2F4858),
+    Color(0xFF6B3E2E),
+    Color(0xFF3E5641),
+    Color(0xFF534059),
+    Color(0xFF7A5638),
+    Color(0xFF2D5150),
+  ];
 }
 
 /// Type sizes that recur outside `Theme.textTheme` (badges, dense captions).

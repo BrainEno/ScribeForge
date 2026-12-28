@@ -17,6 +17,7 @@ class ExportStudioPanel extends StatefulWidget {
     required this.initialOutputDir,
     required this.initialBaseName,
     required this.onExportFormat,
+    this.onWirelessShare,
     this.initialSelectedFormats = const <ExportFormatId>{ExportFormatId.epub},
   });
 
@@ -30,6 +31,10 @@ class ExportStudioPanel extends StatefulWidget {
   final Future<String> Function(ExportFormatId format, List<String> cliArgs)
   onExportFormat;
 
+  /// Optional callback invoked when the user triggers one-click LAN wireless
+  /// transfer on a freshly exported book file (#319).
+  final Future<void> Function(ExportTaskRecord record)? onWirelessShare;
+
   @override
   State<ExportStudioPanel> createState() => _ExportStudioPanelState();
 }
@@ -38,9 +43,13 @@ class _ExportStudioPanelState extends State<ExportStudioPanel> {
   late Set<ExportFormatId> _selected;
   late TextEditingController _dirController;
   late TextEditingController _stemController;
+  late TextEditingController _ownerController;
+  late TextEditingController _mottoController;
   String _normalization = 'conservative';
   bool _literatureReflow = true;
   bool _includeFurniture = false;
+  bool _includeColophon = false;
+  ExLibrisStyleId _exLibrisStyle = ExLibrisStyleId.classicSeal;
   bool _running = false;
   String? _autofixNotice;
   String? _verifiedConfigSignature;
@@ -69,12 +78,16 @@ class _ExportStudioPanelState extends State<ExportStudioPanel> {
     _selected = Set<ExportFormatId>.of(widget.initialSelectedFormats);
     _dirController = TextEditingController(text: widget.initialOutputDir);
     _stemController = TextEditingController(text: widget.initialBaseName);
+    _ownerController = TextEditingController();
+    _mottoController = TextEditingController();
   }
 
   @override
   void dispose() {
     _dirController.dispose();
     _stemController.dispose();
+    _ownerController.dispose();
+    _mottoController.dispose();
     super.dispose();
   }
 
@@ -133,6 +146,10 @@ class _ExportStudioPanelState extends State<ExportStudioPanel> {
       includePageFurniture: _includeFurniture,
       normalization: _normalization,
       literatureReflow: _literatureReflow,
+      includeColophon: _includeColophon,
+      exLibrisOwner: _ownerController.text.trim(),
+      exLibrisMotto: _mottoController.text.trim(),
+      exLibrisStyle: _exLibrisStyle,
     );
 
     setState(() {
@@ -335,6 +352,17 @@ class _ExportStudioPanelState extends State<ExportStudioPanel> {
                         _invalidateVerificationIfConfigChanged();
                       }),
               ),
+              FilterChip(
+                key: const ValueKey('export-studio-colophon-chip'),
+                avatar: const Icon(Icons.workspace_premium_outlined, size: 16),
+                label: const Text('嵌入藏书票与修复牌记'),
+                tooltip:
+                    '在 EPUB 3 书尾写入个人矢量藏书票、修复统计与底本指纹，并生成 .colophon.json 侧车档案',
+                selected: _includeColophon,
+                onSelected: _running
+                    ? null
+                    : (val) => setState(() => _includeColophon = val),
+              ),
               FilledButton.icon(
                 onPressed: _running || _selected.isEmpty
                     ? null
@@ -352,6 +380,10 @@ class _ExportStudioPanelState extends State<ExportStudioPanel> {
               ),
             ],
           ),
+          if (_includeColophon) ...<Widget>[
+            const SizedBox(height: ScribeSpacing.x3),
+            _buildColophonCustomizer(context),
+          ],
           const SizedBox(height: ScribeSpacing.x3),
           _buildLiteraryReadingHealthCard(context),
           if (_records.isNotEmpty) ...[
@@ -650,6 +682,123 @@ class _ExportStudioPanelState extends State<ExportStudioPanel> {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: ScribeType.caption, color: color),
             ),
+          ),
+          if (record.status == ExportTaskStatus.succeeded &&
+              widget.onWirelessShare != null)
+            TextButton.icon(
+              key: ValueKey('export-studio-share-${record.format.name}'),
+              onPressed: _running
+                  ? null
+                  : () => widget.onWirelessShare!(record),
+              icon: const Icon(Icons.qr_code_2, size: 16),
+              label: const Text('无线传书'),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildColophonCustomizer(BuildContext context) {
+    final ownerPreview = _ownerController.text.trim().isEmpty
+        ? '私人藏书'
+        : _ownerController.text.trim();
+    final mottoPreview = _mottoController.text.trim().isEmpty
+        ? '字句归真，纸墨长存'
+        : _mottoController.text.trim();
+    return Container(
+      key: const ValueKey('export-colophon-customizer'),
+      padding: const EdgeInsets.all(ScribeSpacing.x3),
+      decoration: BoxDecoration(
+        color: ScribePalette.canvas,
+        borderRadius: BorderRadius.circular(ScribeRadii.card),
+        border: Border.all(color: ScribePalette.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const Icon(
+                Icons.bookmark_added_outlined,
+                size: 16,
+                color: ScribePalette.forest,
+              ),
+              const SizedBox(width: ScribeSpacing.x2),
+              Text(
+                '个人藏书票与数字化修复牌记（EPUB 3 专属）',
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+            ],
+          ),
+          const SizedBox(height: ScribeSpacing.x2),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: TextField(
+                  key: const ValueKey('export-colophon-owner-field'),
+                  controller: _ownerController,
+                  enabled: !_running,
+                  onChanged: (_) => setState(() {}),
+                  decoration: const InputDecoration(
+                    labelText: '藏书人 / 书斋名',
+                    hintText: '例如：林氏藏书 / 山居书屋',
+                    isDense: true,
+                  ),
+                ),
+              ),
+              const SizedBox(width: ScribeSpacing.x3),
+              Expanded(
+                child: TextField(
+                  key: const ValueKey('export-colophon-motto-field'),
+                  controller: _mottoController,
+                  enabled: !_running,
+                  onChanged: (_) => setState(() {}),
+                  decoration: const InputDecoration(
+                    labelText: '题词 / 格言',
+                    hintText: '例如：字句归真，纸墨长存',
+                    isDense: true,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: ScribeSpacing.x2),
+          Wrap(
+            spacing: ScribeSpacing.x2,
+            runSpacing: ScribeSpacing.x1,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: <Widget>[
+              for (final style in ExLibrisStyleId.values)
+                ChoiceChip(
+                  key: ValueKey('export-colophon-style-${style.cliValue}'),
+                  label: Text(style.label),
+                  selected: _exLibrisStyle == style,
+                  onSelected: _running
+                      ? null
+                      : (_) => setState(() => _exLibrisStyle = style),
+                ),
+              Container(
+                key: const ValueKey('export-colophon-preview'),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: ScribeSpacing.x3,
+                  vertical: ScribeSpacing.x15,
+                ),
+                decoration: BoxDecoration(
+                  color: ScribePalette.paper,
+                  borderRadius: BorderRadius.circular(ScribeRadii.chip),
+                  border: Border.all(
+                    color: ScribePalette.sealVermilion.withValues(alpha: 0.45),
+                  ),
+                ),
+                child: Text(
+                  'EX LIBRIS · $ownerPreview · $mottoPreview (${_exLibrisStyle.label})',
+                  style: const TextStyle(
+                    fontSize: ScribeType.caption,
+                    color: ScribePalette.ink,
+                  ),
+                ),
+              ),
+            ],
           ),
         ],
       ),

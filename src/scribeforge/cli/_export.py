@@ -22,6 +22,7 @@ from scribeforge.adapters.fb2 import build_fb2
 from scribeforge.adapters.html_markdown_export import build_html5, build_markdown
 from scribeforge.adapters.mobi import build_mobi
 from scribeforge.adapters.opencc_text import opencc_simplifier
+from scribeforge.delivery.lan_server import LanBookShareServer, SharedBookItem
 from scribeforge.domain.candidate import OcrCandidateBook, OcrCandidatePage
 from scribeforge.domain.export_normalization import (
     NormalizationPolicy,
@@ -29,6 +30,11 @@ from scribeforge.domain.export_normalization import (
     normalization_report_json,
 )
 from scribeforge.domain.flow import build_flow
+from scribeforge.domain.personal_colophon import (
+    ExLibrisStyle,
+    PersonalColophonSpec,
+    colophon_sidecar_json,
+)
 from scribeforge.export_readiness import (
     ReadinessOptions,
     read_export_readiness,
@@ -323,6 +329,28 @@ def _export(args: argparse.Namespace, out: TextIO) -> int:
         derived = derive_normalized_book(book, normalization_policy)
     book = derived.book
     normalization_path = Path(f"{args.out}.normalization.json")
+    ex_libris_owner = str(getattr(args, "ex_libris_owner", "") or "").strip()
+    include_colophon = bool(getattr(args, "colophon", False)) or bool(ex_libris_owner)
+    colophon_spec: PersonalColophonSpec | None = None
+    colophon_path: Path | None = None
+    if include_colophon:
+        raw_style = str(getattr(args, "ex_libris_style", "classic_seal") or "classic_seal")
+        colophon_spec = PersonalColophonSpec(
+            book_title=book.title,
+            owner_name=ex_libris_owner,
+            motto=str(getattr(args, "ex_libris_motto", "") or "").strip(),
+            style=ExLibrisStyle(raw_style),
+            archive_serial=str(getattr(args, "archive_serial", "") or "").strip(),
+            restored_at=modified.isoformat(),
+            page_count=len(book.pages),
+            chapter_count=len(book.chapters),
+            accepted_pairs=summary.pairs,
+            theme_id=selected_theme,
+            normalization_policy=normalization_policy.value,
+            source_sha256=project.source_sha256,
+            language=args.language,
+        )
+        colophon_path = Path(f"{args.out}.colophon.json")
 
     try:
         if suffix == ".epub":
@@ -335,6 +363,7 @@ def _export(args: argparse.Namespace, out: TextIO) -> int:
                 layout=args.layout,
                 normalization=normalization_policy.value,
                 theme=selected_theme,
+                colophon=colophon_spec,
             )
         elif suffix == ".html":
             data = build_html5(
@@ -395,6 +424,13 @@ def _export(args: argparse.Namespace, out: TextIO) -> int:
             derived.report, output_file=args.out.name, output_sha256=output_sha256
         ).encode("utf-8")
         write_atomic(normalization_path, normalization_bytes)
+        if colophon_spec is not None and colophon_path is not None:
+            colophon_bytes = colophon_sidecar_json(
+                colophon_spec,
+                output_file=args.out.name,
+                output_sha256=output_sha256,
+            ).encode("utf-8")
+            write_atomic(colophon_path, colophon_bytes)
         receipt = receipt_path(args.out)
         write_atomic(
             receipt,
@@ -425,6 +461,7 @@ def _export(args: argparse.Namespace, out: TextIO) -> int:
             "output": str(args.out),
             "receipt": str(receipt),
             "theme": selected_theme,
+            "colophon": str(colophon_path) if colophon_path is not None else None,
             "pages": len(book.pages),
             "chapters": len(book.chapters),
             "images": len(book.images) if capabilities.embeds_page_images else 0,
@@ -767,4 +804,62 @@ def _export_candidates(args: argparse.Namespace, out: TextIO) -> int:
     for engine, _data, item in candidate_payloads:
         print(f"exported unverified {engine} candidate to {item['path']}", file=out)
     print(f"wrote candidate manifest to {args.out_dir / 'candidate-manifest.json'}", file=out)
+    return EXIT_OK
+
+
+def _share(args: argparse.Namespace, out: TextIO) -> int:
+    """Serve exported book files over LAN with QR code and OPDS 1.2 feed (#319)."""
+    import time
+
+    files: list[Path] = list(getattr(args, "file", []) or [])
+    if not files:
+        print("error: at least one --file is required", file=sys.stderr)
+        return EXIT_FATAL
+    try:
+        items = [
+            SharedBookItem.from_file(
+                path,
+                title=args.title if len(files) == 1 else None,
+                author=str(getattr(args, "author", "") or ""),
+                language=str(getattr(args, "language", "zh-CN") or "zh-CN"),
+            )
+            for path in files
+        ]
+    except (FileNotFoundError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_FATAL
+
+    ttl = int(getattr(args, "ttl", 900))
+    if ttl <= 0:
+        print("error: --ttl must be positive", file=sys.stderr)
+        return EXIT_FATAL
+
+    server = LanBookShareServer(
+        items,
+        advertised_host=getattr(args, "host", None),
+        port=int(getattr(args, "port", 0)),
+        ttl_seconds=ttl,
+    )
+    try:
+        session = server.start()
+        if getattr(args, "json", False):
+            print(json.dumps(session.to_json_dict(), ensure_ascii=False), file=out, flush=True)
+        else:
+            print(f"LAN wireless transfer ready: {session.url}", file=out, flush=True)
+            print(f"OPDS 1.2 catalog feed:      {session.opds_url}", file=out, flush=True)
+            print(f"Expires at:                 {session.expires_at}", file=out, flush=True)
+
+        if getattr(args, "once", False):
+            return EXIT_OK
+
+        deadline = time.monotonic() + ttl
+        while time.monotonic() < deadline and server.session is not None:
+            time.sleep(0.25)
+    except KeyboardInterrupt:
+        pass
+    except (OSError, ValueError) as exc:
+        print(f"error: failed to start LAN share server: {exc}", file=sys.stderr)
+        return EXIT_FATAL
+    finally:
+        server.stop()
     return EXIT_OK

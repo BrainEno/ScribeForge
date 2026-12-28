@@ -63,6 +63,7 @@ from ._export import (
     _export,
     _export_candidates,
     _export_readiness,
+    _share,
     _verify_export,
 )
 from ._format import _rounds_json
@@ -322,6 +323,8 @@ def _dispatch(
         return _export_readiness(args, out)
     if args.command == "export":
         return _export(args, out)
+    if args.command == "share":
+        return _share(args, out)
     if args.command == "export-candidates":
         return _export_candidates(args, out)
     if args.command == "benchmark":
