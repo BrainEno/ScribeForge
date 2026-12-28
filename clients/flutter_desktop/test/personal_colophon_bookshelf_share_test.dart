@@ -243,7 +243,7 @@ void main() {
         find.byKey(const ValueKey('wireless-transfer-qr-box')),
         findsOneWidget,
       );
-      expect(find.textContaining('古诗十九首'), findsOneWidget);
+      expect(find.textContaining('古诗十九首'), findsWidgets);
       expect(find.textContaining('opds?token=tok999'), findsOneWidget);
 
       await tester.tap(
@@ -251,6 +251,154 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(stopped, isTrue);
+    },
+  );
+
+  test('WirelessShareSession rejects malformed JSON and non-square QR', () {
+    expect(
+      () => WirelessShareSession.fromJsonText('not-json'),
+      throwsFormatException,
+    );
+    expect(
+      () => WirelessShareSession.fromJsonText(
+        jsonEncode(<String, Object?>{'host': '127.0.0.1'}),
+      ),
+      throwsFormatException,
+    );
+    expect(
+      () => WirelessShareSession.fromJsonText(
+        jsonEncode(<String, Object?>{
+          'host': '192.168.1.5',
+          'port': 8080,
+          'url': 'http://192.168.1.5:8080/?token=abc',
+          'qr_matrix': <List<bool>>[
+            <bool>[true, false],
+            <bool>[true],
+          ],
+        }),
+      ),
+      throwsFormatException,
+    );
+  });
+
+  testWidgets(
+    'WirelessTransferDialog renders loopback diagnostics, failures, and live token rotation',
+    (tester) async {
+      tester.view.physicalSize = const Size(1400, 1400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final initial = WirelessShareSession.fromJsonText(
+        jsonEncode(<String, Object?>{
+          'status': 'listening',
+          'mode': 'bookshelf',
+          'host': '127.0.0.1',
+          'interface_name': 'lo0',
+          'is_lan_reachable': false,
+          'is_loopback': true,
+          'port': 51234,
+          'token': 'tok_alpha_123456',
+          'url': 'http://127.0.0.1:51234/?token=tok_alpha_123456',
+          'opds_url': 'http://127.0.0.1:51234/opds?token=tok_alpha_123456',
+          'expires_at': '2026-12-28T12:00:00Z',
+          'ttl_seconds': 900,
+          'remaining_seconds': 850,
+          'download_count': 3,
+          'bytes_transferred': 2097152,
+          'active_connections': 1,
+          'qr_matrix': <List<bool>>[
+            <bool>[true, false, true],
+            <bool>[false, true, false],
+            <bool>[true, false, true],
+          ],
+          'books': <Map<String, Object?>>[
+            <String, Object?>{
+              'title': '围城',
+              'author': '钱钟书',
+              'size_bytes': 1048576,
+            },
+            <String, Object?>{
+              'title': '边城',
+              'author': '沈从文',
+              'size_bytes': 524288,
+            },
+          ],
+          'recent_failures': <Map<String, Object?>>[
+            <String, Object?>{
+              'timestamp': '2026-12-28T11:58:00Z',
+              'status_code': 403,
+              'reason': '鉴权令牌无效或已过期',
+            },
+          ],
+        }),
+      );
+
+      final rotated = WirelessShareSession(
+        host: '192.168.1.20',
+        port: 51234,
+        token: 'tok_beta_987654',
+        url: 'http://192.168.1.20:51234/?token=tok_beta_987654',
+        opdsUrl: 'http://192.168.1.20:51234/opds?token=tok_beta_987654',
+        expiresAt: '2026-12-28T12:30:00Z',
+        qrMatrix: initial.qrMatrix,
+        bookTitle: initial.bookTitle,
+        mode: 'bookshelf',
+        isLanReachable: true,
+        isLoopback: false,
+        books: initial.books,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => ElevatedButton(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => WirelessTransferDialog(
+                    session: initial,
+                    onExtendTtl: () async => rotated,
+                    onRotateToken: () async => rotated,
+                  ),
+                ),
+                child: const Text('open-center'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('open-center'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('wireless-loopback-warning')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('wireless-shared-books-list')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('wireless-failures-log')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('wireless-network-diagnostics')),
+        findsOneWidget,
+      );
+      expect(find.text('3 次'), findsOneWidget);
+      expect(find.text('2.00 MB'), findsOneWidget);
+
+      await tester.tap(
+        find.byKey(const ValueKey('wireless-rotate-token-button')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('wireless-loopback-warning')),
+        findsNothing,
+      );
+      expect(find.textContaining('tok_beta_987654'), findsWidgets);
     },
   );
 }
