@@ -18,6 +18,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from scribeforge.domain.scheduling import (
+    DEFAULT_CPU_PAGE_RAM_MIB,
+    detect_available_ram_mib,
+    resolve_blas_thread_limits,
+    resolve_cpu_safe_workers,
+)
 from scribeforge.utf8_stdio import utf8_subprocess_env
 
 _CUDA_VERSION_RE = re.compile(r"CUDA Version:\s*([0-9]+(?:\.[0-9]+)?)", re.IGNORECASE)
@@ -81,6 +87,7 @@ class HardwareSnapshot:
     ram_mb: int
     free_disk_mb: int
     gpus: tuple[GpuDeviceInfo, ...] = ()
+    available_ram_mb: int | None = None
 
     @property
     def is_apple_silicon(self) -> bool:
@@ -100,6 +107,7 @@ class HardwareSnapshot:
             "cpu_cores": self.cpu_cores,
             "ram_mb": self.ram_mb,
             "free_disk_mb": self.free_disk_mb,
+            "available_ram_mb": self.available_ram_mb,
             "gpus": [g.to_dict() for g in self.gpus],
         }
 
@@ -121,6 +129,9 @@ class AccelerationRecommendation:
     warnings_en: tuple[str, ...] = field(default_factory=tuple)
     install_hints_zh: tuple[str, ...] = field(default_factory=tuple)
     install_hints_en: tuple[str, ...] = field(default_factory=tuple)
+    estimated_worker_ram_mb: int = DEFAULT_CPU_PAGE_RAM_MIB
+    available_ram_mb: int | None = None
+    blas_threads_per_worker: int = 1
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -137,6 +148,9 @@ class AccelerationRecommendation:
             "warnings_en": list(self.warnings_en),
             "install_hints_zh": list(self.install_hints_zh),
             "install_hints_en": list(self.install_hints_en),
+            "estimated_worker_ram_mb": self.estimated_worker_ram_mb,
+            "available_ram_mb": self.available_ram_mb,
+            "blas_threads_per_worker": self.blas_threads_per_worker,
         }
 
 
@@ -309,10 +323,42 @@ def recommend_acceleration(snapshot: HardwareSnapshot) -> AccelerationRecommenda
             install_hints_en=tuple(hints_en),
         )
 
-    # 4. CPU-only fallback
-    concurrency = max(1, min(4, snapshot.cpu_cores // 2))
-    hints_zh.append("未检测到独立加速显卡，将启用多核 CPU 模式（适合日常校对与中小体量书籍）。")
-    hints_en.append("No dedicated GPU detected; using multi-core CPU mode.")
+    # 4. CPU-only fallback (memory- and OpenBLAS-thread-guarded, issue #326)
+    avail_ram_mb = (
+        snapshot.available_ram_mb if snapshot.available_ram_mb is not None else snapshot.ram_mb
+    )
+    base_concurrency = max(1, min(4, snapshot.cpu_cores // 2))
+    concurrency = resolve_cpu_safe_workers(
+        base_concurrency,
+        available_ram_mib=avail_ram_mb,
+        os_name=snapshot.os_name,
+        per_page_ram_mib=DEFAULT_CPU_PAGE_RAM_MIB,
+    )
+    blas_limits = resolve_blas_thread_limits(
+        cpu_cores=snapshot.cpu_cores,
+        workers=concurrency,
+        available_ram_mib=avail_ram_mb,
+        os_name=snapshot.os_name,
+    )
+    openblas_threads = int(blas_limits["OPENBLAS_NUM_THREADS"])
+    est_gb = DEFAULT_CPU_PAGE_RAM_MIB / 1024.0
+    if avail_ram_mb < 8192:
+        warnings_zh.append(
+            f"当前可用内存约 {avail_ram_mb / 1024:.1f} GB，单 worker 预计占用 {est_gb:.1f} GB，"
+            "建议保持单并发并关闭占用内存较高的程序以避免 OpenBLAS OOM。"
+        )
+        warnings_en.append(
+            f"Available RAM is {avail_ram_mb / 1024:.1f} GB (est. {est_gb:.1f} GB/worker); "
+            "keep concurrency at 1 to avoid OpenBLAS OOM."
+        )
+    hints_zh.append(
+        f"未检测到独立加速显卡，将启用内存受限 CPU 模式：单 worker 预计占用约 {est_gb:.1f} GB RAM，"
+        f"安全并发建议 {concurrency}（OPENBLAS_NUM_THREADS={openblas_threads}）。"
+    )
+    hints_en.append(
+        f"No dedicated GPU detected; using memory-guarded CPU mode (est. {est_gb:.1f} GB/worker, "
+        f"safe workers={concurrency}, OPENBLAS_NUM_THREADS={openblas_threads})."
+    )
     return AccelerationRecommendation(
         backend_mode="cpu",
         tier="cpu_fallback",
@@ -327,6 +373,9 @@ def recommend_acceleration(snapshot: HardwareSnapshot) -> AccelerationRecommenda
         warnings_en=tuple(warnings_en),
         install_hints_zh=tuple(hints_zh),
         install_hints_en=tuple(hints_en),
+        estimated_worker_ram_mb=DEFAULT_CPU_PAGE_RAM_MIB,
+        available_ram_mb=avail_ram_mb,
+        blas_threads_per_worker=openblas_threads,
     )
 
 
@@ -488,4 +537,5 @@ def probe_local_hardware(target_path: str | None = None) -> HardwareSnapshot:
         ram_mb=ram_mb,
         free_disk_mb=free_disk_mb,
         gpus=gpus,
+        available_ram_mb=detect_available_ram_mib(),
     )

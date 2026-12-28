@@ -454,6 +454,7 @@ class SubprocessOCREngine:
         self._persistent_unsupported = False
         self._sessions_lock = threading.Lock()
         self._thread_local = threading.local()
+        self._thread_limit_override: int | None = None
         self._all_sessions: list[_PersistentWorkerSession] = []
         if persistent:
             atexit.register(self.close)
@@ -476,6 +477,33 @@ class SubprocessOCREngine:
         """Configured per-page worker deadline."""
 
         return self._timeout_seconds
+
+    def set_thread_limit_override(self, threads: int | None) -> None:
+        """Temporarily override BLAS/OpenMP thread caps for newly spawned workers."""
+
+        if threads is not None and threads < 1:
+            raise ValueError(f"threads must be >= 1 when set, got {threads}")
+        self._thread_limit_override = threads
+
+    def _build_process_env(self) -> dict[str, str]:
+        from scribeforge.domain.scheduling import (
+            BLAS_THREAD_ENV_VARS,
+            detect_available_ram_mib,
+            resolve_blas_thread_limits,
+        )
+
+        process_env = os.environ.copy()
+        if self._environment:
+            process_env.update(self._environment)
+        if self._thread_limit_override is not None:
+            override_val = str(self._thread_limit_override)
+            for key in BLAS_THREAD_ENV_VARS:
+                process_env[key] = override_val
+        else:
+            limits = resolve_blas_thread_limits(available_ram_mib=detect_available_ram_mib())
+            for key, value in limits.items():
+                process_env.setdefault(key, value)
+        return process_env
 
     @property
     def persistent(self) -> bool:
@@ -546,10 +574,7 @@ class SubprocessOCREngine:
     def analyze_page(self, image_path: str, page_index: int) -> PageOCRResult:
         if self._preflight is not None:
             self._preflight()
-        process_env = None
-        if self._environment:
-            process_env = os.environ.copy()
-            process_env.update(self._environment)
+        process_env = self._build_process_env()
         if self._persistent and not self._persistent_unsupported:
             try:
                 session = self._get_or_start_session(process_env)

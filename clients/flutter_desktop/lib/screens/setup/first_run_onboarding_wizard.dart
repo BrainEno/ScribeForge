@@ -406,7 +406,9 @@ class _FirstRunOnboardingWizardState extends State<FirstRunOnboardingWizard> {
               ),
               const SizedBox(height: ScribeSpacing.x2),
               Text(
-                '推荐并发：${rec.workerConcurrency} 线程 · 批次大小：${rec.batchSize} 页 · 300 页老扫描书预计约 $est300 分钟',
+                rec.backendMode == 'cpu'
+                    ? '安全并发：${rec.workerConcurrency} worker · 单 worker 预计约 ${(rec.estimatedWorkerRamMb / 1024).toStringAsFixed(1)} GB RAM · OPENBLAS_NUM_THREADS=${rec.blasThreadsPerWorker} · 批次：${rec.batchSize} 页 · 300 页老扫描书预计约 $est300 分钟'
+                    : '推荐并发：${rec.workerConcurrency} 线程 · 批次大小：${rec.batchSize} 页 · 300 页老扫描书预计约 $est300 分钟',
                 style: Theme.of(context).textTheme.bodySmall,
               ),
             ],
