@@ -9,11 +9,20 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
+from scribeforge.domain.alignment_guard import (
+    DuplicateUnpairedFinding,
+    detect_duplicate_unpaired_pairs,
+)
 from scribeforge.domain.content import VerifiedBook
 from scribeforge.pipeline.assembly import (
     PageImageError,
     UnresolvedContentError,
     assemble_verified_content,
+)
+from scribeforge.pipeline.furniture import (
+    decision_preserves_furniture,
+    pair_furniture_reason,
+    project_furniture,
 )
 from scribeforge.pipeline.layout_evidence import collect_layout_observations
 from scribeforge.storage.sqlite import SQLiteStore
@@ -29,6 +38,7 @@ IssueKind = Literal[
     "evidence_error",
     "no_pages",
     "layout_region",
+    "duplicate_unpaired_pair",
 ]
 
 
@@ -206,6 +216,32 @@ def read_export_readiness(database: Path, options: ReadinessOptions) -> dict[str
                         detail=observation.warning(),
                     )
                 )
+        dropped_by_page: dict[int, set[int]] | None = None
+        if summary is not None:
+            dropped_by_page = {}
+            for item in book.dropped_furniture:
+                if item.pair_index is not None:
+                    dropped_by_page.setdefault(item.page_index, set()).add(item.pair_index)
+        try:
+            for dup in _collect_duplicate_unpaired_findings(
+                store,
+                project.id,
+                book_title=project.title,
+                include_page_furniture=options.include_page_furniture,
+                dropped_by_page=dropped_by_page,
+            ):
+                findings.add(
+                    ReadinessIssue(
+                        "duplicate_unpaired_pair",
+                        blocking=False,
+                        page=dup.page_index,
+                        pair=dup.pair_index,
+                        detail=dup.warning(),
+                        score=dup.similarity,
+                    )
+                )
+        except (ValueError, KeyError) as exc:
+            findings.add(ReadinessIssue("evidence_error", detail=str(exc)))
         after = observer.execute("PRAGMA data_version").fetchone()[0]
         if before != after:
             raise ValueError("project changed during export readiness check; run it again")
@@ -225,3 +261,65 @@ def read_export_readiness(database: Path, options: ReadinessOptions) -> dict[str
         "issues": [issue.as_json() for issue in findings.visible],
         "summary": summary,
     }
+
+
+def _collect_duplicate_unpaired_findings(
+    store: SQLiteStore,
+    project_id: int,
+    *,
+    book_title: str,
+    include_page_furniture: bool,
+    dropped_by_page: dict[int, set[int]] | None,
+) -> tuple[DuplicateUnpairedFinding, ...]:
+    """Scan pages with both-sided unpaired rows, skipping dropped or suppressed pairs."""
+    furniture = (
+        {}
+        if include_page_furniture or dropped_by_page is not None
+        else project_furniture(store, project_id, book_title=book_title)
+    )
+    all_findings: list[DuplicateUnpairedFinding] = []
+    for page in store.list_pages(project_id):
+        try:
+            verification_id = store.latest_verification_id(project_id, page.page_index)
+        except KeyError:
+            continue
+        record = store.load_verification(verification_id)
+        pairs = record.alignment.pairs
+        has_p_only = any(p.primary_line_indexes and not p.secondary_line_indexes for p in pairs)
+        has_s_only = any(p.secondary_line_indexes and not p.primary_line_indexes for p in pairs)
+        if not (has_p_only and has_s_only):
+            continue
+        primary_result = store.load_ocr_run(record.primary_run_id)
+        secondary_result = store.load_ocr_run(record.secondary_run_id)
+        ignored: set[int] = (
+            set(dropped_by_page.get(page.page_index, ())) if dropped_by_page else set()
+        )
+        page_furniture = furniture.get(page.page_index)
+        for pair_index, pair in enumerate(pairs):
+            if pair.primary_line_indexes and pair.secondary_line_indexes:
+                continue
+            decision = store.latest_decision_for_verification(
+                project_id, page.page_index, pair_index, verification_id=verification_id
+            )
+            if decision is not None and not decision.selected_text.strip():
+                ignored.add(pair_index)
+                continue
+            if dropped_by_page is None and not include_page_furniture:
+                reason = pair_furniture_reason(page_furniture, pair)
+                if reason is not None and (
+                    decision is None
+                    or decision_preserves_furniture(
+                        decision.selected_text, pair, primary_result, secondary_result
+                    )
+                ):
+                    ignored.add(pair_index)
+        all_findings.extend(
+            detect_duplicate_unpaired_pairs(
+                page.page_index,
+                record.alignment,
+                primary_result,
+                secondary_result,
+                ignored_pair_indexes=ignored,
+            )
+        )
+    return tuple(all_findings)

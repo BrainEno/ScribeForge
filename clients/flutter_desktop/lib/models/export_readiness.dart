@@ -10,6 +10,7 @@ enum ExportIssueKind {
   spotCheck('spot_check', '已接受内容待抽查'),
   pageImage('page_image', '必需页图异常'),
   layoutRegion('layout_region', '图表区域可能遗漏'),
+  duplicateUnpairedPair('duplicate_unpaired_pair', '未配对行疑似重复'),
   evidenceError('evidence_error', '证据链无法解析'),
   noPages('no_pages', '项目没有可导出的页');
 
@@ -30,6 +31,7 @@ enum ExportIssueKind {
     spotCheck => '检查所引用的 OCR 和决策历史。关闭严格模式不会让风险消失。',
     pageImage => '不要从导出中省略此页图。可从已验证备份恢复，或重新导入。',
     layoutRegion => '请对照原页检查。当前导出不保留混排正文中的图表，模型检测也可能漏报。',
+    duplicateUnpairedPair => '双路 OCR 未配对行内容高度重叠，导出前请重对齐或前往复核去重。',
     evidenceError => '不要靠旧草稿或历史文字绕过此问题。请先从项目安全页检查证据。',
     noPages => '先导入来源并完成处理。',
   };
@@ -67,12 +69,14 @@ class ExportReadinessIssue {
       ink = fields.optionalNumber('ink') {
     final needsPair =
         kind == ExportIssueKind.unresolvedPair ||
-        kind == ExportIssueKind.spotCheck;
+        kind == ExportIssueKind.spotCheck ||
+        kind == ExportIssueKind.duplicateUnpairedPair;
     if (needsPair != (pair != null) ||
         (pair != null && page == null) ||
         (!blocking &&
             kind != ExportIssueKind.spotCheck &&
-            kind != ExportIssueKind.layoutRegion) ||
+            kind != ExportIssueKind.layoutRegion &&
+            kind != ExportIssueKind.duplicateUnpairedPair) ||
         (score != null && (score! < 0 || score! > 1)) ||
         (ink != null && (ink! < 0 || ink! > 1))) {
       throw const FormatException('导出检查包含无效的问题记录。');
@@ -179,7 +183,8 @@ class ExportReadinessReport {
     }
     final advisoryCount =
         (options.strict ? 0 : (counts[ExportIssueKind.spotCheck] ?? 0)) +
-        (counts[ExportIssueKind.layoutRegion] ?? 0);
+        (counts[ExportIssueKind.layoutRegion] ?? 0) +
+        (counts[ExportIssueKind.duplicateUnpairedPair] ?? 0);
     if (ready != (blockingCount == 0) ||
         blockingCount != totalIssues - advisoryCount ||
         matchingCount < issues.length ||
