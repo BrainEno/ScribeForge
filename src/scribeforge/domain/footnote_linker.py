@@ -65,14 +65,105 @@ _INLINE_PATTERNS: tuple[tuple[MarkerStyle, re.Pattern[str]], ...] = (
     (MarkerStyle.SYMBOL, re.compile(r"(?<=\S)([†‡§¶]|\*{1,2})(?=[\s,.;:，。；：]|$)")),
 )
 
-# Footnote definition line prefix patterns
+# Shared OCR footnote marker & headword helpers (single source of truth for
+# both domain/footnote_linker.py and adapters/epub_footnotes.py).
+HALF_PAREN_OCR_MARKER_RE = re.compile(r"^\s*([1-9]|[12]\d|3[0-5])\s*[)）]\s*(?=\S)")
+BARE_DIGIT_OCR_MARKER_RE = re.compile(
+    r"^\s*([1-9]|[12]\d|3[0-5])(?![\d年月日号页章节卷册版元%％万千百十亿分秒时米克斤])"
+    r"(?:[、.]\s*(?!\d)|\s+(?=\S)|(?=[\u4e00-\u9fff《「“]))"
+)
+
+_LEADING_OCR_NOISE_RE = re.compile(
+    r"^\s*(?:"
+    r"[①-⑳㉑-㉟]"
+    r"|(?:注|註)\s*(?:\d{1,3}|[①-⑳])[:：.\s]+"
+    r"|(?:\[|【|〔)\d{1,3}(?:\]|】|〕)"
+    r"|(?:\(|（)\d{1,3}(?:\)|）)"
+    r"|(?:[1-9]|[12]\d|3[0-5])\s*[)）]\s*(?:\d\s*)?"
+    r"|[)）?？]"
+    r"|[OD0](?=[\u4e00-\u9fff《「“])"
+    r"|(?:[1-9]|[12]\d|3[0-5])(?:[、.\s]+|[a-zA-Z](?=[\u4e00-\u9fff])|(?=[\u4e00-\u9fff《「“]))"
+    r"|[⁰¹²³⁴⁵⁶⁷⁸⁹]{1,3}"
+    r"|[*†‡§¶]{1,2}\s+"
+    r")\s*"
+)
+_HEADWORD_GLOSS_RE = re.compile(
+    r"^([《“「『\"']?[^：:\n]{1,24}[》”」』\"']?)\s*[：:]\s*(.+)$",
+    re.DOTALL,
+)
+_HEADWORD_TRAILING_PAREN_RE = re.compile(r"\s*[（(][^）)]{1,24}[）)]\s*$")
+_DIALOGUE_OPEN_QUOTES = frozenset("“「『\"'")
+_WRAPPER_QUOTE_CHARS = "《》“”「」『』\"'‘’()（）[]【】〔〕 \t\r\n"
+CONTEXT_TRAIL_STRIP = " \t\r\n”’」』》)）\"'，。、；;,.!！?？"
+_NEWLINE_RE = re.compile(r"[\r\n]+")
+
+
+def extract_gloss_headword(text: str) -> str | None:
+    """Extract the glossed headword from a ``<term>：explanation`` footnote candidate.
+
+    Strips leading OCR marker noise and trailing parenthetical qualifiers
+    (e.g. birth/death years), and rejects dialogue lines, overly short
+    fragments, and clause-like prefixes containing sentence punctuation.
+    """
+
+    stripped = text.strip()
+    if not stripped:
+        return None
+    cleaned = _LEADING_OCR_NOISE_RE.sub("", stripped, count=1).strip()
+    match = _HEADWORD_GLOSS_RE.match(cleaned)
+    if not match:
+        return None
+    raw_headword = match.group(1).strip()
+    explanation = match.group(2).strip()
+    if len(explanation) < 4 or explanation[0] in _DIALOGUE_OPEN_QUOTES:
+        return None
+    headword = _HEADWORD_TRAILING_PAREN_RE.sub("", raw_headword).strip(_WRAPPER_QUOTE_CHARS)
+    if len(headword) < 2:
+        return None
+    if any(ch in headword for ch in "，。！？；,;!?\n"):
+        return None
+    # Reject time-like prefixes such as "时间是12:30：..." where ASCII ":" is inside digits.
+    sep_pos = match.end(1)
+    if (
+        sep_pos + 1 < len(cleaned)
+        and cleaned[sep_pos] == ":"
+        and raw_headword[-1:].isdigit()
+        and cleaned[sep_pos + 1].isdigit()
+    ):
+        return None
+    return headword
+
+
+def context_ends_with_headword(prefix: str, headword: str) -> bool:
+    """Return True when ``prefix`` (text immediately before an inline marker) ends with ``headword``."""
+
+    normalized_prefix = _NEWLINE_RE.sub("", prefix).rstrip(CONTEXT_TRAIL_STRIP)
+    if not normalized_prefix:
+        return False
+    return normalized_prefix.casefold().endswith(headword.casefold())
+
+
+# Footnote definition line prefix patterns (only applied to footnote-zone lines)
 _DEF_PATTERNS: tuple[tuple[MarkerStyle, re.Pattern[str]], ...] = (
     (MarkerStyle.CIRCLED, re.compile(r"^\s*([①-⑳㉑-㉟])\s*(.+)$")),
     (MarkerStyle.CJK_EXPLICIT, re.compile(r"^\s*(?:注|註)\s*(\d{1,3}|[①-⑳])[:：.\s]+(.+)$")),
     (MarkerStyle.BRACKETED, re.compile(r"^\s*(?:\[|【|〔)(\d{1,3})(?:\]|】|〕)\s*(.+)$")),
     (MarkerStyle.PARENTHESIZED, re.compile(r"^\s*(?:\(|（)(\d{1,3})(?:\)|）)\s*(.+)$")),
+    # OCR half-parenthesized numeral (e.g. "1）斯特诺：..." or "1) ...")
+    (
+        MarkerStyle.PARENTHESIZED,
+        re.compile(r"^\s*([1-9]|[12]\d|3[0-5])\s*[)）]\s*(.+)$"),
+    ),
     (MarkerStyle.SUPERSCRIPT, re.compile(r"^\s*([⁰¹²³⁴⁵⁶⁷⁸⁹]{1,3})\s*(.+)$")),
     (MarkerStyle.SYMBOL, re.compile(r"^\s*([*†‡§¶]{1,2})\s+(.+)$")),
+    # Bare-digit / dotted OCR misread of circled numerals strictly inside footnote zone
+    (
+        MarkerStyle.CIRCLED,
+        re.compile(
+            r"^\s*([1-9]|[12]\d|3[0-5])(?![\d年月日号页章节卷册版元%％万千百十亿分秒时米克斤])"
+            r"(?:[、.]\s*(?!\d)|\s+(?=\S)|(?=[\u4e00-\u9fff《「“]))(.+)$"
+        ),
+    ),
 )
 
 
@@ -302,10 +393,16 @@ def extract_and_stitch_definitions(
             )
             continue
 
-        # Continuation line: attach to previous open definition on same page or page - 1
+        # Continuation line: attach to previous open definition on same page or page - 1.
+        # Do NOT glue a new unmarked "<headword>：explanation" gloss onto a completed
+        # previous definition (e.g. when OCR dropped the leading circled numeral).
         if definitions:
             prev = definitions[-1]
-            same_page = prev.end_page_number == line.page_number
+            is_new_unmarked_gloss = (
+                bool(_TERMINAL_PUNCT_RE.search(prev.body_text))
+                and extract_gloss_headword(stripped) is not None
+            )
+            same_page = prev.end_page_number == line.page_number and not is_new_unmarked_gloss
             next_page_spill = (
                 line.page_number == prev.end_page_number + 1
                 and not _TERMINAL_PUNCT_RE.search(prev.body_text)
@@ -422,6 +519,85 @@ def link_book_footnotes(
             )
         else:
             orphans.append(ref)
+
+    # Priority 4 (fail-closed): recover same-page footnote-zone definitions whose
+    # leading marker was dropped or misread by OCR (e.g. "远手点：..." or "1昌族：...").
+    if orphans and footnote_lines:
+        body_by_key = {(ln.page_number, ln.line_index): ln.text for ln in body_lines}
+        consumed_line_keys: set[tuple[int, int]] = {
+            src
+            for defn in definitions
+            if defn.note_id in used_def_ids
+            for src in defn.source_line_indices
+        }
+        remaining_orphans: list[InlineFootnoteRef] = []
+        for ref in orphans:
+            ref_line_text = body_by_key.get((ref.page_number, ref.line_index), "")
+            prefix = ref_line_text[max(0, ref.char_start - 32) : ref.char_start]
+            if not prefix:
+                remaining_orphans.append(ref)
+                continue
+
+            # 4a: Unreferenced parsed definition on the same page with misread marker number.
+            def_matches: list[FootnoteDefinition] = []
+            for defn in definitions:
+                if defn.note_id in used_def_ids or defn.page_number != ref.page_number:
+                    continue
+                hw = extract_gloss_headword(defn.body_text)
+                if hw is not None and context_ends_with_headword(prefix, hw):
+                    def_matches.append(defn)
+            if len(def_matches) == 1:
+                chosen = def_matches[0]
+                used_def_ids.add(chosen.note_id)
+                consumed_line_keys.update(chosen.source_line_indices)
+                links.append(
+                    LinkedFootnotePair(
+                        link_id=f"link_{len(links) + 1}",
+                        reference=ref,
+                        definition=chosen,
+                        match_scope="same_page_term_recovery",
+                    )
+                )
+                continue
+
+            # 4b: Unmarked footnote-zone line on the same page (dropped ① marker).
+            line_matches: list[PageTextLine] = []
+            for fline in footnote_lines:
+                if fline.page_number != ref.page_number:
+                    continue
+                if (fline.page_number, fline.line_index) in consumed_line_keys:
+                    continue
+                hw = extract_gloss_headword(fline.text)
+                if hw is not None and context_ends_with_headword(prefix, hw):
+                    line_matches.append(fline)
+            if len(line_matches) == 1:
+                chosen_line = line_matches[0]
+                recovered_def = FootnoteDefinition(
+                    note_id=f"fn_p{chosen_line.page_number}_rec_{len(definitions) + 1}",
+                    page_number=chosen_line.page_number,
+                    end_page_number=chosen_line.page_number,
+                    raw_marker=ref.raw_marker,
+                    normalized_key=ref.normalized_key,
+                    style=ref.style,
+                    body_text=chosen_line.text.strip(),
+                    source_line_indices=((chosen_line.page_number, chosen_line.line_index),),
+                    stitched_across_pages=False,
+                )
+                definitions.append(recovered_def)
+                used_def_ids.add(recovered_def.note_id)
+                consumed_line_keys.add((chosen_line.page_number, chosen_line.line_index))
+                links.append(
+                    LinkedFootnotePair(
+                        link_id=f"link_{len(links) + 1}",
+                        reference=ref,
+                        definition=recovered_def,
+                        match_scope="same_page_term_recovery",
+                    )
+                )
+                continue
+
+            remaining_orphans.append(ref)
+        orphans = remaining_orphans
 
     unreferenced = [d for d in definitions if d.note_id not in used_def_ids]
     diagnostics: list[str] = []

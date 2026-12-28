@@ -16,6 +16,9 @@ from scribeforge.domain.book_structure_recovery import (
 from scribeforge.domain.footnote_linker import (
     MarkerStyle,
     PageTextLine,
+    context_ends_with_headword,
+    extract_and_stitch_definitions,
+    extract_gloss_headword,
     link_book_footnotes,
     normalize_marker_key,
     render_epub3_footnote_aside,
@@ -97,6 +100,40 @@ def test_normalize_marker_key_variants() -> None:
     assert normalize_marker_key("⑤", MarkerStyle.CIRCLED) == "5"
     assert normalize_marker_key("¹²", MarkerStyle.SUPERSCRIPT) == "12"
     assert normalize_marker_key("†", MarkerStyle.SYMBOL) == "sym_2"
+
+
+def test_footnote_linker_ocr_half_paren_bare_digit_and_missing_marker_recovery() -> None:
+    lines = [
+        PageTextLine(1, 0, "身边放着斯特诺①空罐，胸前挂着圣牌②。", y0=200, y1=230, font_size=12.0),
+        PageTextLine(1, 1, "他提到了远手点③和昌族④。", y0=260, y1=290, font_size=12.0),
+        PageTextLine(
+            1, 2, "1）斯特诺：一种硝化纤维甲醇方便燃料的商标名。", y0=1040, y1=1065, font_size=9.5
+        ),
+        PageTextLine(
+            1, 3, "2圣牌：天主教教徒佩戴的铸有宗教人物像的金属牌。", y0=1075, y1=1100, font_size=9.5
+        ),
+        PageTextLine(
+            1,
+            4,
+            "远手点：指溜溜球离开操纵它的手距离最远时的那一点。",
+            y0=1110,
+            y1=1135,
+            font_size=9.5,
+        ),
+        PageTextLine(
+            1, 5, "1昌族：印度与缅甸边界地区那加族的一个分支。", y0=1145, y1=1170, font_size=9.5
+        ),
+    ]
+    report = link_book_footnotes(lines)
+    assert len(report.references) == 4
+    assert len(report.links) == 4
+    assert len(report.orphan_references) == 0
+    assert report.link_rate == 1.0
+    scopes = {pair.reference.normalized_key: pair.match_scope for pair in report.links}
+    assert scopes["1"] == "same_page"
+    assert scopes["2"] == "same_page"
+    assert scopes["3"] == "same_page_term_recovery"
+    assert scopes["4"] == "same_page_term_recovery"
 
 
 # ---------------------------------------------------------------------------
@@ -280,3 +317,32 @@ def test_cross_page_boundary_repair_en_and_cjk() -> None:
         )
     )
     assert cjk_no_merge.should_merge is False
+
+
+def test_extract_and_stitch_definitions_does_not_merge_new_gloss_entry() -> None:
+    lines = [
+        PageTextLine(1, 0, "① 斯特诺：一种方便的燃料。", y0=1040, y1=1065, font_size=9.5),
+        PageTextLine(1, 1, "瓦莱塔：马耳他首都，位于地中海中部。", y0=1070, y1=1095, font_size=9.5),
+        PageTextLine(2, 0, "② 昌族：第一行未完结的说明，", y0=1040, y1=1065, font_size=9.5),
+        PageTextLine(3, 0, "接续第二行的完整内容。", y0=1040, y1=1065, font_size=9.5),
+    ]
+    defs, stitched_count = extract_and_stitch_definitions(lines)
+    assert len(defs) == 2
+    assert "瓦莱塔" not in defs[0].body_text
+    assert stitched_count == 1
+    assert defs[1].stitched_across_pages is True
+    assert "接续第二行的完整内容。" in defs[1].body_text
+
+
+def test_shared_headword_and_context_helpers_edge_cases() -> None:
+    assert extract_gloss_headword("远手点：指溜溜球离开操纵它的手距离最远时的那一点。") == "远手点"
+    assert extract_gloss_headword("）斯特诺：一种硝化纤维甲醇方便燃料。") == "斯特诺"
+    assert extract_gloss_headword("O昌族：印度与缅甸边界地区的分支。") == "昌族"
+    assert extract_gloss_headword("1昌族：误识别为数字1的词条。") == "昌族"
+    assert extract_gloss_headword("普鲁费恩：“人物对话不应识别为脚注词条。”") is None
+    assert extract_gloss_headword("她说，他回答：短语后冒号不应识别。") is None
+    assert extract_gloss_headword("时间是12:30：不是中文词条冒号。") is None
+
+    assert context_ends_with_headword("后来他提到了《末日经》", "末日经") is True
+    assert context_ends_with_headword("远手\n点", "远手点") is True
+    assert context_ends_with_headword("他提到了无关词", "远手点") is False
