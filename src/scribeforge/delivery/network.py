@@ -9,6 +9,7 @@ misreported as a phone-reachable LAN address.
 from __future__ import annotations
 
 import ipaddress
+import locale
 import platform
 import re
 import socket
@@ -65,7 +66,7 @@ _VPN_KEYWORDS = (
     "docker",
     "vethernet",
 )
-_WIFI_KEYWORDS = ("wi-fi", "wifi", "wlan", "wireless", "airport")
+_WIFI_KEYWORDS = ("wi-fi", "wifi", "wlan", "wireless", "airport", "无线")
 _ETH_KEYWORDS = ("ethernet", "以太网", "eth", "enp", "eno", "ens")
 
 
@@ -268,20 +269,32 @@ def _parse_linux_ip_addr(output: str) -> list[tuple[str, str]]:
     return pairs
 
 
+def _decode_os_output(raw_bytes: bytes) -> str:
+    """Decode subprocess stdout safely across UTF-8 Unix and GBK/CP936 Windows."""
+    encodings = ("utf-8", locale.getpreferredencoding(False) or "utf-8", "gbk")
+    for enc in encodings:
+        try:
+            return raw_bytes.decode(enc)
+        except (LookupError, UnicodeDecodeError):
+            continue
+    return raw_bytes.decode("utf-8", errors="replace")
+
+
 def _parse_windows_ipconfig(output: str) -> list[tuple[str, str]]:
     pairs: list[tuple[str, str]] = []
     current_iface = ""
     for line in output.splitlines():
-        if line and not line[0].isspace() and line.rstrip().endswith(":"):
-            current_iface = line.rstrip().rstrip(":")
+        stripped_right = line.rstrip()
+        if line and not line[0].isspace() and stripped_right.endswith((":", "：")):
+            current_iface = stripped_right.rstrip(":：")
             continue
         if not current_iface:
             continue
-        m4 = re.search(r"IPv4[^:]*:\s*([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)", line, re.IGNORECASE)
+        m4 = re.search(r"IPv4[^:：]*[:：]\s*([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+)", line, re.IGNORECASE)
         if m4:
             pairs.append((current_iface, m4.group(1)))
             continue
-        m6 = re.search(r"IPv6[^:]*:\s*([0-9a-fA-F:]+(?:%[^\s(]+)?)", line, re.IGNORECASE)
+        m6 = re.search(r"IPv6[^:：]*[:：]\s*([0-9a-fA-F:]+(?:%[^\s(]+)?)", line, re.IGNORECASE)
         if m6:
             pairs.append((current_iface, m6.group(1)))
     return pairs
@@ -304,7 +317,6 @@ def _collect_raw_os_interfaces(system_name: str | None = None) -> list[tuple[str
             proc = subprocess.run(
                 cmd,
                 capture_output=True,
-                text=True,
                 timeout=3.0,
                 check=False,
             )
@@ -312,12 +324,13 @@ def _collect_raw_os_interfaces(system_name: str | None = None) -> list[tuple[str
             continue
         if proc.returncode != 0 or not proc.stdout:
             continue
+        decoded = _decode_os_output(proc.stdout)
         if parser_kind == "ipconfig":
-            raw = _parse_windows_ipconfig(proc.stdout)
+            raw = _parse_windows_ipconfig(decoded)
         elif parser_kind == "ip":
-            raw = _parse_linux_ip_addr(proc.stdout)
+            raw = _parse_linux_ip_addr(decoded)
         else:
-            raw = _parse_unix_ifconfig(proc.stdout)
+            raw = _parse_unix_ifconfig(decoded)
         if raw:
             break
 

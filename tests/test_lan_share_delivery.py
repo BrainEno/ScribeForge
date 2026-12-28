@@ -19,11 +19,14 @@ import pytest
 
 from scribeforge.cli import main
 from scribeforge.delivery.lan_server import (
+    BindAddressUnavailableError,
     LanBookShareServer,
     PortInUseError,
+    PortPermissionError,
     ServerState,
     SharedBookItem,
     ShareMode,
+    _classify_bind_error,
     build_opds_catalog_xml,
     collect_bookshelf_items,
 )
@@ -247,6 +250,17 @@ def test_lan_server_lifecycle_restart_port_conflict_and_ttl_expiry(tmp_path: Pat
         with pytest.raises(PortInUseError):
             conflict_server.start()
         assert conflict_server.state is ServerState.STOPPED
+        assert conflict_server.session is None
+        assert conflict_server._httpd is None
+        assert conflict_server._server_thread is None
+        assert conflict_server._timer is None
+
+    # After the blocker releases the port, conflict_server can bind and start cleanly
+    recovered = conflict_server.start()
+    assert conflict_server.state is ServerState.RUNNING
+    assert recovered.port == busy_port
+    conflict_server.stop()
+    assert conflict_server.state is ServerState.STOPPED
 
     # Stop revokes server immediately and further downloads fail
     port1 = session1.port
@@ -557,3 +571,74 @@ def test_cli_share_bookshelf_mode(tmp_path: Path, capsys: pytest.CaptureFixture[
     data = json.loads(capsys.readouterr().out)
     assert data["mode"] == ShareMode.BOOKSHELF.value
     assert data["books"][0]["title"] == "红楼梦"
+
+
+def test_classify_bind_error_distinguishes_conflict_permission_and_address_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import errno
+
+    # POSIX EADDRINUSE -> PortInUseError
+    e_in_use = OSError(errno.EADDRINUSE, "Address already in use")
+    mapped = _classify_bind_error(e_in_use, "127.0.0.1", 8080)
+    assert isinstance(mapped, PortInUseError)
+
+    # Windows WSAEADDRINUSE (10048) -> PortInUseError
+    e_win_in_use = OSError(errno.EACCES, "Win in use")
+    e_win_in_use.winerror = 10048  # type: ignore[attr-defined]
+    assert isinstance(_classify_bind_error(e_win_in_use, "127.0.0.1", 8080), PortInUseError)
+
+    # Windows WSAEACCES (10013) WITH an active TCP listener -> PortInUseError
+    e_win_acc_busy = PermissionError(errno.EACCES, "Access denied")
+    e_win_acc_busy.winerror = 10013  # type: ignore[attr-defined]
+    monkeypatch.setattr(
+        "scribeforge.delivery.lan_server._is_tcp_port_actively_listening",
+        lambda host, port: True,
+    )
+    assert isinstance(_classify_bind_error(e_win_acc_busy, "127.0.0.1", 50000), PortInUseError)
+
+    # Windows WSAEACCES (10013) WITHOUT an active listener (OS reserved/Hyper-V port) -> PortPermissionError
+    monkeypatch.setattr(
+        "scribeforge.delivery.lan_server._is_tcp_port_actively_listening",
+        lambda host, port: False,
+    )
+    reserved = _classify_bind_error(e_win_acc_busy, "127.0.0.1", 50000)
+    assert isinstance(reserved, PortPermissionError)
+    assert not isinstance(reserved, PortInUseError)
+    assert reserved.is_reserved_or_privileged is True
+
+    # POSIX EACCES on privileged port -> PortPermissionError (not PortInUseError)
+    e_priv = PermissionError(errno.EACCES, "Permission denied")
+    priv = _classify_bind_error(e_priv, "0.0.0.0", 80)
+    assert isinstance(priv, PortPermissionError)
+    assert priv.is_reserved_or_privileged is True
+
+    # Address unavailable (POSIX EADDRNOTAVAIL & Windows 10049) -> BindAddressUnavailableError
+    e_unavail = OSError(errno.EADDRNOTAVAIL, "Cannot assign requested address")
+    assert isinstance(
+        _classify_bind_error(e_unavail, "192.0.2.99", 8080), BindAddressUnavailableError
+    )
+
+    e_win_unavail = OSError(0, "Cannot assign")
+    e_win_unavail.winerror = 10049  # type: ignore[attr-defined]
+    assert isinstance(
+        _classify_bind_error(e_win_unavail, "192.0.2.99", 8080),
+        BindAddressUnavailableError,
+    )
+
+
+def test_windows_gbk_ipconfig_decoding_and_chinese_adapters() -> None:
+    from scribeforge.delivery.network import _decode_os_output
+
+    sample_cn = (
+        "Windows IP 配置\r\n\r\n"
+        "以太网适配器 以太网 2:\r\n\r\n"
+        "   IPv4 地址 . . . . . . . . . . . . : 192.168.1.21\r\n\r\n"
+        "无线局域网适配器 WLAN：\r\n\r\n"
+        "   IPv4 地址 . . . . . . . . . . . . ： 192.168.1.88\r\n"
+    )
+    decoded = _decode_os_output(sample_cn.encode("gbk"))
+    parsed = _parse_windows_ipconfig(decoded)
+    addrs = {addr: name for name, addr in parsed}
+    assert "192.168.1.21" in addrs
+    assert "192.168.1.88" in addrs

@@ -2,9 +2,11 @@
 
 from scribeforge.delivery.lan_server import (
     SUPPORTED_BOOK_EXTENSIONS,
+    BindAddressUnavailableError,
     DownloadFailureRecord,
     LanBookShareServer,
     PortInUseError,
+    PortPermissionError,
     ServerState,
     SharedBookItem,
     ShareMode,
@@ -35,10 +37,12 @@ from scribeforge.delivery.web_ui import (
 
 __all__ = [
     "SUPPORTED_BOOK_EXTENSIONS",
+    "BindAddressUnavailableError",
     "DownloadFailureRecord",
     "LanBookShareServer",
     "NetworkInterfaceCandidate",
     "PortInUseError",
+    "PortPermissionError",
     "QrPayloadTooLongError",
     "ServerState",
     "ShareMode",

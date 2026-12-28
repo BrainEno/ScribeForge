@@ -12,8 +12,10 @@ from pathlib import Path
 from typing import TextIO
 
 from scribeforge.delivery.lan_server import (
+    BindAddressUnavailableError,
     LanBookShareServer,
     PortInUseError,
+    PortPermissionError,
     SharedBookItem,
     ShareMode,
     collect_bookshelf_items,
@@ -309,6 +311,32 @@ def _share(args: argparse.Namespace, out: TextIO) -> int:
             )
         else:
             print(f"error: port already in use: {exc}", file=sys.stderr)
+        return EXIT_FATAL
+    except PortPermissionError as exc:
+        if getattr(args, "json", False):
+            _emit_json_line(
+                {
+                    "status": "error",
+                    "error_code": "port_permission_denied",
+                    "message": str(exc),
+                },
+                out,
+            )
+        else:
+            print(f"error: port permission denied or reserved by OS: {exc}", file=sys.stderr)
+        return EXIT_FATAL
+    except BindAddressUnavailableError as exc:
+        if getattr(args, "json", False):
+            _emit_json_line(
+                {
+                    "status": "error",
+                    "error_code": "bind_address_unavailable",
+                    "message": str(exc),
+                },
+                out,
+            )
+        else:
+            print(f"error: bind address unavailable: {exc}", file=sys.stderr)
         return EXIT_FATAL
     except (OSError, ValueError) as exc:
         if getattr(args, "json", False):

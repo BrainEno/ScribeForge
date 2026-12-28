@@ -96,6 +96,108 @@ class PortInUseError(OSError):
         self.__cause__ = cause
 
 
+class PortPermissionError(PermissionError):
+    """Raised when binding the port is denied by OS permissions or a reserved port range."""
+
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        cause: OSError | None = None,
+        *,
+        is_reserved_or_privileged: bool = False,
+    ) -> None:
+        self.host = host
+        self.port = port
+        self.is_reserved_or_privileged = is_reserved_or_privileged
+        detail = (
+            f"Port {port} on {host} is reserved by the OS or requires elevated permissions"
+            if is_reserved_or_privileged
+            else f"Permission denied binding port {port} on {host}"
+        )
+        super().__init__(errno.EACCES, detail)
+        self.__cause__ = cause
+
+
+class BindAddressUnavailableError(OSError):
+    """Raised when the requested bind host address is not available on local interfaces."""
+
+    def __init__(self, host: str, port: int, cause: OSError | None = None) -> None:
+        self.host = host
+        self.port = port
+        super().__init__(
+            errno.EADDRNOTAVAIL,
+            f"Bind address {host}:{port} is not available on this machine",
+        )
+        self.__cause__ = cause
+
+
+_WSAEACCES = 10013
+_WSAEADDRINUSE = 10048
+_WSAEADDRNOTAVAIL = 10049
+_WSAENETUNREACH = 10051
+
+
+def _is_tcp_port_actively_listening(bind_host: str, port: int, timeout: float = 0.25) -> bool:
+    """Return True if a local TCP listener accepts a connection on ``(bind_host, port)``."""
+    if port <= 0:
+        return False
+    is_v6 = ":" in bind_host
+    family = socket.AF_INET6 if is_v6 else socket.AF_INET
+    if bind_host in ("0.0.0.0", ""):
+        probe_host = "127.0.0.1"
+    elif bind_host == "::":
+        probe_host = "::1"
+    else:
+        probe_host = bind_host
+    try:
+        with socket.socket(family, socket.SOCK_STREAM) as probe:
+            probe.settimeout(timeout)
+            return probe.connect_ex((probe_host, port)) == 0
+    except OSError:
+        return False
+
+
+def _classify_bind_error(exc: OSError, bind_host: str, port: int) -> OSError:
+    """Map platform-specific socket bind failures to precise, diagnosable exceptions."""
+    err_no = exc.errno
+    win_err = getattr(exc, "winerror", None)
+
+    if err_no == errno.EADDRINUSE or win_err == _WSAEADDRINUSE:
+        return PortInUseError(bind_host, port, exc)
+
+    if win_err == _WSAEACCES:
+        # On Windows, WSAEACCES (10013) occurs either when another socket holds
+        # the port exclusively (e.g. SO_EXCLUSIVEADDRUSE / bound listener) OR
+        # when the port lies inside an OS-excluded range (Hyper-V/WinNAT) or
+        # policy-blocked range. Probe the port so true permission/reserved-port
+        # failures are never misclassified as PortInUseError.
+        if port > 0 and _is_tcp_port_actively_listening(bind_host, port):
+            return PortInUseError(bind_host, port, exc)
+        return PortPermissionError(
+            bind_host,
+            port,
+            exc,
+            is_reserved_or_privileged=True,
+        )
+
+    if err_no in (errno.EADDRNOTAVAIL, errno.ENETUNREACH) or win_err in (
+        _WSAEADDRNOTAVAIL,
+        _WSAENETUNREACH,
+    ):
+        return BindAddressUnavailableError(bind_host, port, exc)
+
+    if isinstance(exc, PermissionError) or err_no in (errno.EACCES, errno.EPERM):
+        return PortPermissionError(
+            bind_host,
+            port,
+            exc,
+            is_reserved_or_privileged=(0 < port < 1024),
+        )
+
+    return exc
+
+
 def media_type_for_path(path: Path) -> str:
     return _MEDIA_TYPES.get(path.suffix.lower(), "application/octet-stream")
 
@@ -301,8 +403,17 @@ def redact_token(token: str) -> str:
 
 
 class _ReusableThreadingHTTPServer(ThreadingHTTPServer):
-    allow_reuse_address = True
+    # On POSIX, SO_REUSEADDR allows rapid rebind across TIME_WAIT while still
+    # failing with EADDRINUSE if another listener is active. On Windows,
+    # SO_REUSEADDR allows port hijacking or raises WSAEACCES (10013) against
+    # exclusive listeners, so disable it and request SO_EXCLUSIVEADDRUSE.
+    allow_reuse_address = os.name != "nt"
     daemon_threads = True
+
+    def server_bind(self) -> None:
+        if os.name == "nt" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
 
 class _ReusableThreadingHTTPServerV6(_ReusableThreadingHTTPServer):
@@ -976,14 +1087,19 @@ class LanBookShareServer:
                 self._state = ServerState.STOPPED
                 self._revoked = True
                 self._session = None
+                if self._timer is not None:
+                    self._timer.cancel()
+                    self._timer = None
                 if httpd is not None:
                     try:
                         httpd.server_close()
                     except OSError:
                         pass
                 self._httpd = None
-                if exc.errno in (errno.EADDRINUSE, 10048):
-                    raise PortInUseError(bind_host, self._requested_port, exc) from exc
+                self._server_thread = None
+                mapped = _classify_bind_error(exc, bind_host, self._requested_port)
+                if mapped is not exc:
+                    raise mapped from exc
                 raise
 
     def extend_ttl(self, extra_seconds: int = 900) -> ShareSessionInfo:
