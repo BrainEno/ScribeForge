@@ -325,6 +325,7 @@ class _IssueCard extends StatelessWidget {
   Iterable<Widget> _actions() sync* {
     switch (issue.kind) {
       case ExportIssueKind.unresolvedPair:
+      case ExportIssueKind.duplicateUnpairedPair:
         yield _button(
           '前往复核',
           Icons.fact_check_outlined,

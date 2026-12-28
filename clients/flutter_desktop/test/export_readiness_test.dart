@@ -116,6 +116,48 @@ void main() {
     expect(report.issues.single.page, 2);
     expect(report.describe(), contains('没有提醒不代表图文完整'));
   });
+
+  test('surfaces duplicate unpaired pair warnings without blocking export', () {
+    final report = ExportReadinessReport(
+      projectId: 1,
+      options: const ExportReadinessOptions(
+        strict: true,
+        includePageFurniture: false,
+      ),
+      fields: EvidenceFields.fromObject(<String, Object?>{
+        'schema_version': 1,
+        'project_id': 1,
+        'project_title': 'Book',
+        'ready': true,
+        'blocking_count': 0,
+        'matching_count': 1,
+        'issue_counts': {'duplicate_unpaired_pair': 1},
+        'options': {
+          'strict_acceptance': true,
+          'include_page_furniture': false,
+          'page_index': null,
+        },
+        'issues': [
+          {
+            'kind': 'duplicate_unpaired_pair',
+            'blocking': false,
+            'page_index': 18,
+            'pair_index': 1,
+            'detail': 'unpaired pair 1 overlaps pair 0',
+            'reasons': [],
+            'characters': [],
+            'score': 0.98,
+          },
+        ],
+        'summary': null,
+      }),
+    );
+    expect(report.ready, isTrue);
+    expect(report.blockingCount, 0);
+    expect(report.counts[ExportIssueKind.duplicateUnpairedPair], 1);
+    expect(report.issues.single.kind, ExportIssueKind.duplicateUnpairedPair);
+    expect(report.issues.single.pair, 1);
+  });
 }
 
 Map<String, Object?> _layoutPayload() => <String, Object?>{

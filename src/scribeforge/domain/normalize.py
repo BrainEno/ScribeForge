@@ -25,6 +25,7 @@ by rule.
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from collections.abc import Iterable, Mapping
 from types import MappingProxyType
@@ -692,21 +693,28 @@ def variant_groups_in(texts: Iterable[str]) -> Mapping[str, tuple[str, ...]]:
     )
 
 
+_ELLIPSIS_RUN_RE = re.compile(r"(?:[…⋯]+|[·・•‧∙.]{2,})")
+
+
 def fold_for_alignment(text: str) -> str:
     """Fold a string into the key used to *align* two engines' readings.
 
     Identical to :func:`fold_for_comparison` except that line-break characters
-    are dropped.  They record where each engine chose to split a paragraph, not
-    anything the page prints, so a paragraph MinerU emitted as one block and
-    PaddleOCR as five visual lines folds to the same key while ``New York`` and
-    ``NewYork`` stay different.  Callers that must detect a genuine spacing
+    are dropped and repeated ellipsis / middle-dot runs (e.g. ``……`` vs
+    ``·····`` from OCR) collapse to a single ``…``.  They record where each
+    engine chose to split a paragraph or spell an ellipsis, not a different
+    line, so a paragraph MinerU emitted as one block and PaddleOCR as five
+    visual lines folds to the same key while ``New York`` and ``NewYork`` stay
+    different.  Callers that must detect a genuine spacing or punctuation
     difference (adjudication, export) keep using ``fold_for_comparison``.
     """
 
     folded = fold_for_comparison(text)
-    if not any(character in _LINE_BREAK_CHARACTERS for character in folded):
-        return folded
-    return "".join(character for character in folded if character not in _LINE_BREAK_CHARACTERS)
+    if any(character in _LINE_BREAK_CHARACTERS for character in folded):
+        folded = "".join(
+            character for character in folded if character not in _LINE_BREAK_CHARACTERS
+        )
+    return _ELLIPSIS_RUN_RE.sub("…", folded)
 
 
 def similarity_for_comparison(left: str, right: str) -> float:
