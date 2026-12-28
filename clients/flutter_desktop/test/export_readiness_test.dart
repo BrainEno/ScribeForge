@@ -118,13 +118,8 @@ void main() {
   });
 
   test('surfaces duplicate unpaired pair warnings without blocking export', () {
-    final report = ExportReadinessReport(
-      projectId: 1,
-      options: const ExportReadinessOptions(
-        strict: true,
-        includePageFurniture: false,
-      ),
-      fields: EvidenceFields.fromObject(<String, Object?>{
+    final report = ExportReadinessReport.fromText(
+      jsonEncode(<String, Object?>{
         'schema_version': 1,
         'project_id': 1,
         'project_title': 'Book',
@@ -151,6 +146,11 @@ void main() {
         ],
         'summary': null,
       }),
+      projectId: 1,
+      expected: const ExportReadinessOptions(
+        strict: true,
+        includePageFurniture: false,
+      ),
     );
     expect(report.ready, isTrue);
     expect(report.blockingCount, 0);

@@ -387,7 +387,12 @@ class _IssueCard extends StatelessWidget {
           if (issue.characters.isNotEmpty)
             SelectableText('涉及字符：${issue.characters.join('、')}'),
           if (issue.actorLabel case final label?) Text('已记录来源：$label'),
-          if (issue.score case final score?) Text('配对风险：${_percentage(score)}'),
+          if (issue.score case final score?)
+            Text(
+              issue.kind == ExportIssueKind.duplicateUnpairedPair
+                  ? '文本相似度：${_percentage(score)}'
+                  : '配对风险：${_percentage(score)}',
+            ),
           if (issue.kind == ExportIssueKind.unconfirmedPage)
             Text(
               issue.ink == null
