@@ -22,7 +22,6 @@ from scribeforge.adapters.fb2 import build_fb2
 from scribeforge.adapters.html_markdown_export import build_html5, build_markdown
 from scribeforge.adapters.mobi import build_mobi
 from scribeforge.adapters.opencc_text import opencc_simplifier
-from scribeforge.delivery.lan_server import LanBookShareServer, SharedBookItem
 from scribeforge.domain.candidate import OcrCandidateBook, OcrCandidatePage
 from scribeforge.domain.export_normalization import (
     NormalizationPolicy,
@@ -807,59 +806,29 @@ def _export_candidates(args: argparse.Namespace, out: TextIO) -> int:
     return EXIT_OK
 
 
-def _share(args: argparse.Namespace, out: TextIO) -> int:
-    """Serve exported book files over LAN with QR code and OPDS 1.2 feed (#319)."""
-    import time
-
-    files: list[Path] = list(getattr(args, "file", []) or [])
-    if not files:
-        print("error: at least one --file is required", file=sys.stderr)
-        return EXIT_FATAL
-    try:
-        items = [
-            SharedBookItem.from_file(
-                path,
-                title=args.title if len(files) == 1 else None,
-                author=str(getattr(args, "author", "") or ""),
-                language=str(getattr(args, "language", "zh-CN") or "zh-CN"),
-            )
-            for path in files
-        ]
-    except (FileNotFoundError, OSError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return EXIT_FATAL
-
-    ttl = int(getattr(args, "ttl", 900))
-    if ttl <= 0:
-        print("error: --ttl must be positive", file=sys.stderr)
-        return EXIT_FATAL
-
-    server = LanBookShareServer(
-        items,
-        advertised_host=getattr(args, "host", None),
-        port=int(getattr(args, "port", 0)),
-        ttl_seconds=ttl,
+def register_export_candidates_parser(
+    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
+    """Register the ``export-candidates`` CLI subcommand."""
+    candidates = subparsers.add_parser(
+        "export-candidates",
+        help="Export unverified raw OCR candidates for side-by-side EPUB comparison.",
     )
-    try:
-        session = server.start()
-        if getattr(args, "json", False):
-            print(json.dumps(session.to_json_dict(), ensure_ascii=False), file=out, flush=True)
-        else:
-            print(f"LAN wireless transfer ready: {session.url}", file=out, flush=True)
-            print(f"OPDS 1.2 catalog feed:      {session.opds_url}", file=out, flush=True)
-            print(f"Expires at:                 {session.expires_at}", file=out, flush=True)
-
-        if getattr(args, "once", False):
-            return EXIT_OK
-
-        deadline = time.monotonic() + ttl
-        while time.monotonic() < deadline and server.session is not None:
-            time.sleep(0.25)
-    except KeyboardInterrupt:
-        pass
-    except (OSError, ValueError) as exc:
-        print(f"error: failed to start LAN share server: {exc}", file=sys.stderr)
-        return EXIT_FATAL
-    finally:
-        server.stop()
-    return EXIT_OK
+    candidates.add_argument("--store", type=Path, required=True, help="Project store directory.")
+    candidates.add_argument(
+        "--out-dir", type=Path, required=True, help="Directory for candidate EPUBs and manifest."
+    )
+    candidates.add_argument(
+        "--project-id",
+        type=int,
+        default=None,
+        help="Project ID (required when store has multiple projects).",
+    )
+    candidates.add_argument(
+        "--engine",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="OCR engine name, repeatable (default: mineru and paddleocr).",
+    )
+    candidates.add_argument("--language", default="und", help="BCP 47 language tag (default: und).")

@@ -754,93 +754,11 @@ def _register_export_parsers(
         ),
     )
     export.add_argument("--json", action="store_true", help="Emit a JSON export report.")
-    export.add_argument(
-        "--colophon",
-        action="store_true",
-        help="Embed a personal digital restoration colophon & Ex-Libris bookplate and write a .colophon.json sidecar.",
-    )
-    export.add_argument(
-        "--ex-libris-owner",
-        default="",
-        help="Owner name printed on the Ex-Libris bookplate (implies --colophon when non-empty).",
-    )
-    export.add_argument(
-        "--ex-libris-motto",
-        default="",
-        help="Optional personal motto printed on the Ex-Libris bookplate.",
-    )
-    export.add_argument(
-        "--ex-libris-style",
-        choices=("classic_seal", "minimal_press", "editorial_crest"),
-        default="classic_seal",
-        help="Vector Ex-Libris bookplate style (default: classic_seal).",
-    )
-    export.add_argument(
-        "--archive-serial",
-        default="",
-        help="Optional custom personal archive serial number for the colophon.",
-    )
+    from scribeforge.cli._export import register_export_candidates_parser
+    from scribeforge.cli._share import add_colophon_export_arguments
 
-    share = subparsers.add_parser(
-        "share",
-        help="Serve exported book file(s) over local Wi-Fi with QR code and OPDS 1.2 feed.",
-    )
-    share.add_argument(
-        "--file",
-        type=Path,
-        action="append",
-        required=True,
-        help="Exported book file to share (repeatable).",
-    )
-    share.add_argument("--title", default=None, help="Display title for the shared book.")
-    share.add_argument("--author", default="", help="Optional author metadata for OPDS feed.")
-    share.add_argument("--language", default="zh-CN", help="BCP 47 language tag (default: zh-CN).")
-    share.add_argument(
-        "--host",
-        default=None,
-        help="Advertised LAN host/IP (default: auto-detected local LAN IP).",
-    )
-    share.add_argument(
-        "--port",
-        type=int,
-        default=0,
-        help="TCP port to listen on (default: 0 for ephemeral free port).",
-    )
-    share.add_argument(
-        "--ttl",
-        type=int,
-        default=900,
-        help="Auto-shutdown timeout in seconds (default: 900).",
-    )
-    share.add_argument(
-        "--once",
-        action="store_true",
-        help="Print session info and exit immediately after verifying startup (useful for smoke tests).",
-    )
-    share.add_argument("--json", action="store_true", help="Emit machine-readable JSON handshake.")
-
-    candidates = subparsers.add_parser(
-        "export-candidates",
-        help="Export unverified raw OCR candidates for side-by-side EPUB comparison.",
-    )
-    candidates.add_argument("--store", type=Path, required=True, help="Project store directory.")
-    candidates.add_argument(
-        "--out-dir", type=Path, required=True, help="Directory for candidate EPUBs and manifest."
-    )
-    candidates.add_argument(
-        "--project-id",
-        type=int,
-        default=None,
-        help="Project ID (required when store has multiple projects).",
-    )
-    candidates.add_argument(
-        "--engine",
-        action="append",
-        default=[],
-        metavar="NAME",
-        help="OCR engine name, repeatable (default: mineru and paddleocr).",
-    )
-    candidates.add_argument("--language", default="und", help="BCP 47 language tag (default: und).")
+    add_colophon_export_arguments(export)
+    register_export_candidates_parser(subparsers)
 
 
 def _register_benchmark_parsers(
@@ -1106,7 +1024,9 @@ def build_parser() -> argparse.ArgumentParser:
     _register_benchmark_parsers(subparsers)
     from scribeforge.cli._analysis import register_analysis_parsers
     from scribeforge.cli._benchmark_v2 import register_benchmark_v2_parsers
+    from scribeforge.cli._share import register_share_parsers
 
     register_analysis_parsers(subparsers)
     register_benchmark_v2_parsers(subparsers)
+    register_share_parsers(subparsers)
     return parser

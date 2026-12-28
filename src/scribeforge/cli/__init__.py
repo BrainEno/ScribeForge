@@ -63,7 +63,6 @@ from ._export import (
     _export,
     _export_candidates,
     _export_readiness,
-    _share,
     _verify_export,
 )
 from ._format import _rounds_json
@@ -108,6 +107,7 @@ from ._runtime import (
     _setup,
     _vlm_check,
 )
+from ._share import _share
 
 __all__ = [
     "EXIT_CANCELLED",
