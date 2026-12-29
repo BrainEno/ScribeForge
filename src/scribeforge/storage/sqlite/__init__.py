@@ -17,6 +17,7 @@ from .adjudication_calibration import _AdjudicationCalibrationMixin
 from .adjudication_engine import _AdjudicationEngineRepositoryMixin
 from .adjudication_escalations import _AdjudicationEscalationMixin
 from .decisions import _DecisionRepositoryMixin
+from .ignore_regions import _IgnoreRegionRepositoryMixin
 from .jobs import _JobRepositoryMixin
 from .models import (
     CropInputEvidence,
@@ -51,6 +52,7 @@ class SQLiteStore(
     _AdjudicationEngineRepositoryMixin,
     _AdjudicationCalibrationMixin,
     _AdjudicationEscalationMixin,
+    _IgnoreRegionRepositoryMixin,
 ):
     """Evidence-grade SQLite persistence store for ScribeForge projects."""
 

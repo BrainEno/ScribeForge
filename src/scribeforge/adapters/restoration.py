@@ -301,7 +301,7 @@ def sauvola_binarize(
         raise ValueError("window_size must be an odd integer >= 5")
     mean, std = _integral_box_stats(gray, window_size)
     threshold = mean * (1.0 + k * ((std / max(r, 1e-6)) - 1.0))
-    binary = np.where(gray <= threshold, 0, 255).astype(np.uint8)
+    binary: np.ndarray = np.asarray(np.where(gray <= threshold, 0, 255), dtype=np.uint8)
     return binary
 
 
@@ -324,7 +324,7 @@ def wolf_jolion_binarize(
     min_gray = float(np.percentile(gray, 1))
     max_std = max(float(np.max(std)), 1.0)
     threshold = (1.0 - k) * mean + k * min_gray + k * (std / max_std) * (mean - min_gray)
-    binary = np.where(gray <= threshold, 0, 255).astype(np.uint8)
+    binary: np.ndarray = np.asarray(np.where(gray <= threshold, 0, 255), dtype=np.uint8)
     return binary
 
 

@@ -105,6 +105,10 @@ class _SchemaMixin(_SQLiteStoreBase):
                 self._migrate_v23(connection)
             if version < 24:
                 self._migrate_v24(connection)
+            if version < 25:
+                from .ignore_regions import migrate_ignore_regions_v25
+
+                migrate_ignore_regions_v25(connection)
 
     @staticmethod
     def _migrate_v24(connection: sqlite3.Connection) -> None:

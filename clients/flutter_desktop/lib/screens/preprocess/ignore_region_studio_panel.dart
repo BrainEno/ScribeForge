@@ -1,0 +1,526 @@
+import 'package:flutter/material.dart';
+
+import '../../models/ignore_region_models.dart';
+import '../../services/ignore_region_controller.dart';
+import '../../theme/scribe_theme.dart';
+import '../../widgets/ignore_region_canvas.dart';
+
+/// Full-featured Visual Ignore Regions Studio Panel (#321).
+///
+/// Combines:
+/// - Built-in CJK literature & scan border presets
+/// - Interactive page canvas with drag-to-draw and drag-to-move boxes
+/// - Odd/even/all/first/last page scope parity controls
+/// - Area safety ceiling monitor (35% warning, 60% hard guard)
+/// - Full undo/redo history and region inspector list
+class IgnoreRegionStudioPanel extends StatefulWidget {
+  const IgnoreRegionStudioPanel({
+    super.key,
+    this.controller,
+    this.pageImage,
+    this.impactSummary,
+    this.onRegionsChanged,
+    this.onApplyPressed,
+  });
+
+  final IgnoreRegionController? controller;
+  final ImageProvider? pageImage;
+  final IgnoreImpactPreviewSummary? impactSummary;
+  final ValueChanged<List<VisualIgnoreRegion>>? onRegionsChanged;
+  final ValueChanged<List<VisualIgnoreRegion>>? onApplyPressed;
+
+  @override
+  State<IgnoreRegionStudioPanel> createState() =>
+      _IgnoreRegionStudioPanelState();
+}
+
+class _IgnoreRegionStudioPanelState extends State<IgnoreRegionStudioPanel> {
+  late final IgnoreRegionController _internalController;
+  bool _ownsController = false;
+
+  IgnoreRegionController get _ctrl => widget.controller ?? _internalController;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.controller == null) {
+      _internalController = IgnoreRegionController();
+      _ownsController = true;
+    }
+    _ctrl.addListener(_onControllerChanged);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.removeListener(_onControllerChanged);
+    if (_ownsController) {
+      _internalController.dispose();
+    }
+    super.dispose();
+  }
+
+  void _onControllerChanged() {
+    if (mounted) {
+      setState(() {});
+    }
+    widget.onRegionsChanged?.call(_ctrl.regions.toList(growable: false));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final double areaPct = _ctrl.maskedAreaRatioOnCurrentPage * 100.0;
+    final bool overCeiling = _ctrl.isCurrentPageOverSafetyCeiling;
+    final bool isWarning = _ctrl.isCurrentPageAreaWarning;
+    final Color safetyBg = overCeiling
+        ? ScribePalette.sealVermilion.withValues(alpha: 0.14)
+        : isWarning
+        ? ScribePalette.amberSurface
+        : ScribePalette.successSurface;
+    final Color safetyFg = overCeiling
+        ? ScribePalette.sealVermilion
+        : isWarning
+        ? ScribePalette.amber
+        : ScribePalette.success;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: ScribePalette.paper,
+        borderRadius: BorderRadius.circular(ScribeRadii.panel),
+        border: Border.all(color: ScribePalette.border),
+      ),
+      padding: const EdgeInsets.all(ScribeSpacing.x5),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          _buildHeaderRow(areaPct, safetyBg, safetyFg, overCeiling),
+          const SizedBox(height: ScribeSpacing.x3),
+          _buildPresetStrip(),
+          const SizedBox(height: ScribeSpacing.x3),
+          _buildDrawingToolbar(),
+          const SizedBox(height: ScribeSpacing.x3),
+          LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints constraints) {
+              final bool compact = constraints.maxWidth < 720;
+              final Widget canvasPane = SizedBox(
+                height: 400,
+                child: IgnoreRegionCanvas(
+                  regions: _ctrl.activeRegionsOnCurrentPage,
+                  selectedRegionId: _ctrl.selectedRegionId,
+                  activeCategory: _ctrl.activeCategory,
+                  pageNumber: _ctrl.currentPageNumber,
+                  pageImage: widget.pageImage,
+                  onDrawRegion: _ctrl.addDrawnRect,
+                  onSelectRegion: _ctrl.selectRegion,
+                  onMoveRegion: _ctrl.updateRegionRect,
+                ),
+              );
+              final Widget inspectorPane = _buildInspectorPane(overCeiling);
+              if (compact) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    canvasPane,
+                    const SizedBox(height: ScribeSpacing.x3),
+                    inspectorPane,
+                  ],
+                );
+              }
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Expanded(flex: 5, child: canvasPane),
+                  const SizedBox(width: ScribeSpacing.x4),
+                  Expanded(flex: 4, child: inspectorPane),
+                ],
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHeaderRow(
+    double areaPct,
+    Color safetyBg,
+    Color safetyFg,
+    bool overCeiling,
+  ) {
+    final String parityLabel = _ctrl.currentPageNumber.isOdd ? '奇数页' : '偶数页';
+    return Wrap(
+      spacing: ScribeSpacing.x2,
+      runSpacing: ScribeSpacing.x2,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: <Widget>[
+        const Icon(Icons.layers_clear_outlined, color: ScribePalette.forest),
+        const Text(
+          '可视化忽略区域遮罩工作室',
+          style: TextStyle(
+            fontSize: ScribeType.headline,
+            fontWeight: FontWeight.w600,
+            color: ScribePalette.ink,
+          ),
+        ),
+        Container(
+          key: const Key('ignore_page_parity_badge'),
+          padding: const EdgeInsets.symmetric(
+            horizontal: ScribeSpacing.x25,
+            vertical: ScribeSpacing.x1,
+          ),
+          decoration: BoxDecoration(
+            color: ScribePalette.mist,
+            borderRadius: BorderRadius.circular(ScribeRadii.chip),
+          ),
+          child: Text(
+            '第 ${_ctrl.currentPageNumber}/${_ctrl.totalPages} 页 · $parityLabel',
+            style: const TextStyle(
+              fontSize: ScribeType.caption,
+              fontWeight: FontWeight.w600,
+              color: ScribePalette.forest,
+            ),
+          ),
+        ),
+        Container(
+          key: const Key('ignore_area_safety_badge'),
+          padding: const EdgeInsets.symmetric(
+            horizontal: ScribeSpacing.x25,
+            vertical: ScribeSpacing.x1,
+          ),
+          decoration: BoxDecoration(
+            color: safetyBg,
+            borderRadius: BorderRadius.circular(ScribeRadii.chip),
+          ),
+          child: Text(
+            overCeiling
+                ? '遮罩超限 ${areaPct.toStringAsFixed(1)}% (>60%)'
+                : '本页遮罩面积 ${areaPct.toStringAsFixed(1)}%',
+            style: TextStyle(
+              fontSize: ScribeType.caption,
+              fontWeight: FontWeight.w600,
+              color: safetyFg,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPresetStrip() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        const Text(
+          '一键预设模板',
+          style: TextStyle(
+            fontSize: ScribeType.label,
+            fontWeight: FontWeight.w600,
+            color: ScribePalette.mutedInk,
+          ),
+        ),
+        const SizedBox(height: ScribeSpacing.x15),
+        Wrap(
+          spacing: ScribeSpacing.x2,
+          runSpacing: ScribeSpacing.x15,
+          children: IgnoreRegionPreset.builtInPresets.map((
+            IgnoreRegionPreset preset,
+          ) {
+            return ActionChip(
+              key: Key('preset_chip_${preset.presetId}'),
+              avatar: const Icon(
+                Icons.auto_awesome_mosaic_outlined,
+                size: 16,
+                color: ScribePalette.forest,
+              ),
+              label: Text(preset.nameZh),
+              tooltip: preset.descriptionZh,
+              onPressed: () => _ctrl.applyPreset(preset),
+            );
+          }).toList(),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDrawingToolbar() {
+    const List<IgnoreRegionCategory> primaryCategories = <IgnoreRegionCategory>[
+      IgnoreRegionCategory.header,
+      IgnoreRegionCategory.footer,
+      IgnoreRegionCategory.pageNumber,
+      IgnoreRegionCategory.stamp,
+      IgnoreRegionCategory.gutterShadow,
+      IgnoreRegionCategory.scanBorder,
+    ];
+    const List<PageScopeKind> quickScopes = <PageScopeKind>[
+      PageScopeKind.all,
+      PageScopeKind.odd,
+      PageScopeKind.even,
+      PageScopeKind.first,
+      PageScopeKind.last,
+    ];
+
+    return Container(
+      padding: const EdgeInsets.all(ScribeSpacing.x3),
+      decoration: BoxDecoration(
+        color: ScribePalette.surfaceRaised,
+        borderRadius: BorderRadius.circular(ScribeRadii.card),
+        border: Border.all(color: ScribePalette.border),
+      ),
+      child: Wrap(
+        spacing: ScribeSpacing.x3,
+        runSpacing: ScribeSpacing.x2,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: <Widget>[
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              IconButton(
+                key: const Key('ignore_prev_page_btn'),
+                tooltip: '上一页',
+                onPressed: _ctrl.currentPageIndex > 0
+                    ? _ctrl.previousPage
+                    : null,
+                icon: const Icon(Icons.chevron_left),
+              ),
+              IconButton(
+                key: const Key('ignore_next_page_btn'),
+                tooltip: '下一页',
+                onPressed: _ctrl.currentPageIndex < _ctrl.totalPages - 1
+                    ? _ctrl.nextPage
+                    : null,
+                icon: const Icon(Icons.chevron_right),
+              ),
+              const SizedBox(width: ScribeSpacing.x1),
+              IconButton(
+                key: const Key('ignore_undo_btn'),
+                tooltip: '撤销',
+                onPressed: _ctrl.canUndo ? _ctrl.undo : null,
+                icon: const Icon(Icons.undo),
+              ),
+              IconButton(
+                key: const Key('ignore_redo_btn'),
+                tooltip: '重做',
+                onPressed: _ctrl.canRedo ? _ctrl.redo : null,
+                icon: const Icon(Icons.redo),
+              ),
+            ],
+          ),
+          Wrap(
+            spacing: ScribeSpacing.x1,
+            children: primaryCategories.map((IgnoreRegionCategory cat) {
+              final bool selected = _ctrl.activeCategory == cat;
+              return ChoiceChip(
+                key: Key('cat_chip_${cat.name}'),
+                label: Text(cat.labelZh),
+                selected: selected,
+                onSelected: (_) => _ctrl.setActiveCategory(cat),
+              );
+            }).toList(),
+          ),
+          DropdownButton<PageScopeKind>(
+            key: const Key('ignore_scope_dropdown'),
+            value: quickScopes.contains(_ctrl.activeScopeKind)
+                ? _ctrl.activeScopeKind
+                : PageScopeKind.all,
+            underline: const SizedBox.shrink(),
+            items: quickScopes
+                .map(
+                  (PageScopeKind kind) => DropdownMenuItem<PageScopeKind>(
+                    value: kind,
+                    child: Text('范围: ${kind.labelZh}'),
+                  ),
+                )
+                .toList(),
+            onChanged: (PageScopeKind? next) {
+              if (next != null) {
+                _ctrl.setActiveScopeKind(next);
+              }
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildInspectorPane(bool overCeiling) {
+    final List<VisualIgnoreRegion> allRegions = _ctrl.regions.toList();
+    return Container(
+      padding: const EdgeInsets.all(ScribeSpacing.x3),
+      decoration: BoxDecoration(
+        color: ScribePalette.surfaceMuted,
+        borderRadius: BorderRadius.circular(ScribeRadii.card),
+        border: Border.all(color: ScribePalette.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  '忽略区域列表 (${allRegions.length})',
+                  style: const TextStyle(
+                    fontSize: ScribeType.body,
+                    fontWeight: FontWeight.w600,
+                    color: ScribePalette.ink,
+                  ),
+                ),
+              ),
+              if (allRegions.isNotEmpty)
+                TextButton(
+                  key: const Key('ignore_clear_all_btn'),
+                  onPressed: _ctrl.clearAllRegions,
+                  child: const Text('清空'),
+                ),
+            ],
+          ),
+          if (widget.impactSummary != null) ...<Widget>[
+            const SizedBox(height: ScribeSpacing.x15),
+            _buildImpactBanner(widget.impactSummary!),
+          ],
+          const SizedBox(height: ScribeSpacing.x2),
+          if (allRegions.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: ScribeSpacing.x6),
+              child: Text(
+                '在左侧书页画布上拖拽即可框选忽略区域，或点击上方一键预设模板。',
+                style: TextStyle(
+                  fontSize: ScribeType.label,
+                  color: ScribePalette.mutedInk,
+                ),
+                textAlign: TextAlign.center,
+              ),
+            )
+          else
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 280),
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: allRegions.length,
+                separatorBuilder: (BuildContext context, int index) =>
+                    const SizedBox(height: ScribeSpacing.x15),
+                itemBuilder: (BuildContext context, int index) {
+                  return _buildRegionCard(allRegions[index]);
+                },
+              ),
+            ),
+          const SizedBox(height: ScribeSpacing.x3),
+          FilledButton.icon(
+            key: const Key('ignore_apply_btn'),
+            onPressed: overCeiling || widget.onApplyPressed == null
+                ? null
+                : () => widget.onApplyPressed?.call(allRegions),
+            icon: const Icon(Icons.check_circle_outline),
+            label: Text(overCeiling ? '遮罩面积超限（>60%），禁止应用' : '保存并应用忽略区域'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildImpactBanner(IgnoreImpactPreviewSummary summary) {
+    return Container(
+      padding: const EdgeInsets.all(ScribeSpacing.x25),
+      decoration: BoxDecoration(
+        color: ScribePalette.infoSurface,
+        borderRadius: BorderRadius.circular(ScribeRadii.control),
+      ),
+      child: Text(
+        '预演影响：共 ${summary.totalPages} 页，将排除 '
+        '${summary.totalExcludedLines} 行'
+        '（${summary.totalLinesBefore} → ${summary.totalLinesAfter}）',
+        style: const TextStyle(
+          fontSize: ScribeType.caption,
+          color: ScribePalette.info,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRegionCard(VisualIgnoreRegion region) {
+    final bool selected = region.regionId == _ctrl.selectedRegionId;
+    final bool appliesHere = region.scope.matchesPage(
+      _ctrl.currentPageIndex,
+      totalPages: _ctrl.totalPages,
+    );
+    return InkWell(
+      onTap: () => _ctrl.selectRegion(region.regionId),
+      borderRadius: BorderRadius.circular(ScribeRadii.control),
+      child: Container(
+        key: Key('region_card_${region.regionId}'),
+        padding: const EdgeInsets.symmetric(
+          horizontal: ScribeSpacing.x25,
+          vertical: ScribeSpacing.x2,
+        ),
+        decoration: BoxDecoration(
+          color: selected ? ScribePalette.mist : ScribePalette.paper,
+          borderRadius: BorderRadius.circular(ScribeRadii.control),
+          border: Border.all(
+            color: selected ? ScribePalette.forest : ScribePalette.border,
+          ),
+        ),
+        child: Row(
+          children: <Widget>[
+            Container(
+              width: 10,
+              height: 32,
+              decoration: BoxDecoration(
+                color: region.enabled
+                    ? region.category.accentColor
+                    : ScribePalette.border,
+                borderRadius: BorderRadius.circular(ScribeRadii.chip),
+              ),
+            ),
+            const SizedBox(width: ScribeSpacing.x2),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    region.name,
+                    style: TextStyle(
+                      fontSize: ScribeType.label,
+                      fontWeight: FontWeight.w600,
+                      color: region.enabled
+                          ? ScribePalette.ink
+                          : ScribePalette.mutedInk,
+                      decoration: region.enabled
+                          ? null
+                          : TextDecoration.lineThrough,
+                    ),
+                  ),
+                  Text(
+                    '${region.category.labelZh} · '
+                    '${region.scope.displayLabelZh}'
+                    '${appliesHere ? ' · 本页生效' : ' · 本页未命中'}',
+                    style: const TextStyle(
+                      fontSize: ScribeType.micro,
+                      color: ScribePalette.mutedInk,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              key: Key('toggle_region_${region.regionId}'),
+              tooltip: region.enabled ? '禁用' : '启用',
+              icon: Icon(
+                region.enabled
+                    ? Icons.visibility_outlined
+                    : Icons.visibility_off_outlined,
+                size: 18,
+              ),
+              onPressed: () => _ctrl.toggleRegionEnabled(region.regionId),
+            ),
+            IconButton(
+              key: Key('delete_region_${region.regionId}'),
+              tooltip: '删除',
+              icon: const Icon(Icons.delete_outline, size: 18),
+              onPressed: () => _ctrl.removeRegion(region.regionId),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
