@@ -309,7 +309,7 @@ class _IgnoreRegionStudioPanelState extends State<IgnoreRegionStudioPanel> {
             children: primaryCategories.map((IgnoreRegionCategory cat) {
               final bool selected = _ctrl.activeCategory == cat;
               return ChoiceChip(
-                key: Key('cat_chip_${cat.wireValue}'),
+                key: Key('cat_chip_${cat.name}'),
                 label: Text(cat.labelZh),
                 selected: selected,
                 onSelected: (_) => _ctrl.setActiveCategory(cat),
