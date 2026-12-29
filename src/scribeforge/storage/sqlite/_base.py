@@ -18,7 +18,7 @@ from .models import CropInputEvidence, JobAlreadyRunningError, PageRecord, _page
 
 
 class _SQLiteStoreBase:
-    SCHEMA_VERSION = 24
+    SCHEMA_VERSION = 25
 
     #: Seconds a connection waits for a competing writer before SQLite raises
     #: ``OperationalError: database is locked``.  CPython's default is 5s,

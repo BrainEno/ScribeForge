@@ -1025,12 +1025,14 @@ def build_parser() -> argparse.ArgumentParser:
     from scribeforge.cli._analysis import register_analysis_parsers
     from scribeforge.cli._archive import register_archive_parsers
     from scribeforge.cli._benchmark_v2 import register_benchmark_v2_parsers
+    from scribeforge.cli._ignore_regions import register_ignore_regions_parsers
     from scribeforge.cli._proofread import register_proofread_parsers
     from scribeforge.cli._share import register_share_parsers
 
     register_analysis_parsers(subparsers)
     register_archive_parsers(subparsers)
     register_benchmark_v2_parsers(subparsers)
+    register_ignore_regions_parsers(subparsers)
     register_proofread_parsers(subparsers)
     register_share_parsers(subparsers)
     return parser

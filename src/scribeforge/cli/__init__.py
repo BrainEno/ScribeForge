@@ -428,6 +428,7 @@ def _dispatch(
         "benchmark-v2-dataset",
         "proofread",
         "archive",
+        "ignore-regions",
     ):
         handler = getattr(args, "func", None)
         if not callable(handler):

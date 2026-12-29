@@ -105,6 +105,24 @@ class _SchemaMixin(_SQLiteStoreBase):
                 self._migrate_v23(connection)
             if version < 24:
                 self._migrate_v24(connection)
+            if version < 25:
+                self._migrate_v25(connection)
+
+    @staticmethod
+    def _migrate_v25(connection: sqlite3.Connection) -> None:
+        """Add project_ignore_regions and ignore_region_audit_log tables (#321)."""
+
+        from .ignore_regions import migrate_ignore_regions_v25
+
+        connection.execute("SAVEPOINT ignore_regions_v25")
+        try:
+            migrate_ignore_regions_v25(connection)
+            connection.execute("PRAGMA user_version = 25")
+        except Exception:
+            connection.execute("ROLLBACK TO ignore_regions_v25")
+            connection.execute("RELEASE ignore_regions_v25")
+            raise
+        connection.execute("RELEASE ignore_regions_v25")
 
     @staticmethod
     def _migrate_v24(connection: sqlite3.Connection) -> None:

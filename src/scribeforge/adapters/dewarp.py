@@ -76,7 +76,9 @@ class SpineCurveEstimate:
 
         if not self.poly_coeffs:
             return np.zeros_like(x_norm, dtype=np.float64)
-        return np.polyval(np.asarray(self.poly_coeffs, dtype=np.float64), x_norm)
+        return np.asarray(
+            np.polyval(np.asarray(self.poly_coeffs, dtype=np.float64), x_norm), dtype=np.float64
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {

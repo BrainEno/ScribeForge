@@ -53,7 +53,9 @@ def _smooth_1d(signal: np.ndarray, radius: int) -> np.ndarray:
     kernel_size = 2 * radius + 1
     padded = np.pad(signal.astype(np.float64), (radius, radius), mode="edge")
     cumsum = np.cumsum(np.insert(padded, 0, 0.0))
-    return (cumsum[kernel_size:] - cumsum[:-kernel_size]) / float(kernel_size)
+    return np.asarray(
+        (cumsum[kernel_size:] - cumsum[:-kernel_size]) / float(kernel_size), dtype=np.float64
+    )
 
 
 def _compute_text_energy_profile(gray: np.ndarray) -> np.ndarray:

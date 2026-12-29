@@ -89,6 +89,7 @@ EXPECTED_SUBCOMMANDS = {
     "share",
     "proofread",
     "archive",
+    "ignore-regions",
     "export-candidates",
     "benchmark",
     "alignment-eval",
