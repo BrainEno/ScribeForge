@@ -468,3 +468,33 @@ class TestProofreadWorkbenchAndCliEndToEnd:
         code2 = main(["proofread", "scan", "--bundle", str(tmp_path / "missing.sfbundle")])
         assert code2 != 0
         assert capsys.readouterr().err.strip() != ""
+
+    def test_cli_proofread_history_lists_applied_and_reverted_batches(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        bundle_path = tmp_path / "history_test.sfbundle"
+        export_sfbundle(_sample_book(), bundle_path)
+
+        # 1. Empty history before any replacements
+        assert main(["proofread", "history", "--bundle", str(bundle_path), "--json"]) == 0
+        empty_payload = json.loads(capsys.readouterr().out)
+        assert empty_payload["count"] == 0
+        assert empty_payload["entries"] == []
+
+        # 2. Apply a replacement batch and inspect history
+        batch = apply_replace_on_bundle(bundle_path, "普鲁费思", "普鲁费恩")
+        assert main(["proofread", "history", "--bundle", str(bundle_path), "--json"]) == 0
+        after_apply = json.loads(capsys.readouterr().out)
+        assert after_apply["count"] == 1
+        entry = after_apply["entries"][0]
+        assert entry["reverted"] is False
+        assert entry["record"]["batch_id"] == batch.rollback.batch_id
+        assert entry["record"]["applied_count"] == 4
+
+        # 3. Roll back the batch and verify history marks it reverted
+        rollback_bundle_batch(bundle_path, batch.rollback.batch_id)
+        assert main(["proofread", "history", "--bundle", str(bundle_path), "--json"]) == 0
+        after_rb = json.loads(capsys.readouterr().out)
+        assert after_rb["count"] == 1
+        assert after_rb["entries"][0]["reverted"] is True
+        assert after_rb["entries"][0]["reverted_at"] is not None

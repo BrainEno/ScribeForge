@@ -12,6 +12,7 @@ from typing import TextIO
 
 from scribeforge.pipeline.proofread_workbench import (
     apply_replace_on_bundle,
+    load_rollback_history,
     normalize_headings_on_bundle,
     preview_replace_on_bundle_or_store,
     rollback_bundle_batch,
@@ -152,6 +153,15 @@ def register_proofread_parsers(
     nh.add_argument("--out", type=Path, default=None, help="Optional output .sfbundle path.")
     nh.add_argument("--json", action="store_true", help="Emit JSON output.")
     nh.set_defaults(func=run_proofread_command)
+
+    # 6. proofread history
+    hist = pr_sub.add_parser(
+        "history",
+        help="List recorded atomic replacement/rollback batches for a .sfbundle.",
+    )
+    hist.add_argument("--bundle", type=Path, required=True, help="Target .sfbundle archive.")
+    hist.add_argument("--json", action="store_true", help="Emit JSON rollback history.")
+    hist.set_defaults(func=run_proofread_command)
 
 
 def _add_source_args(parser: argparse.ArgumentParser) -> None:
@@ -309,6 +319,29 @@ def run_proofread_command(args: argparse.Namespace, out: TextIO | None = None) -
                         f"  [{m.match_id}] p.{m.page_index + 1}: {m.matched_text!r} -> {m.replacement_text!r}",
                         file=stream,
                     )
+            return EXIT_OK
+
+        if action == "history":
+            entries = load_rollback_history(args.bundle)
+            if args.json:
+                payload = {
+                    "bundle": str(args.bundle),
+                    "count": len(entries),
+                    "entries": [entry.to_dict() for entry in entries],
+                }
+                print(json.dumps(payload, ensure_ascii=False, indent=2), file=stream)
+            else:
+                if not entries:
+                    print("No rollback batches recorded.", file=stream)
+                else:
+                    for entry in entries:
+                        state = "reverted" if entry.reverted else "active"
+                        rec = entry.record
+                        print(
+                            f"  [{rec.batch_id}] {state} | {entry.applied_at} | "
+                            f"{rec.applied_count} replacement(s) ({rec.pattern!r} -> {rec.replacement!r})",
+                            file=stream,
+                        )
             return EXIT_OK
 
         print(f"error: unknown proofread action {action!r}", file=sys.stderr)
