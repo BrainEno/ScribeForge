@@ -87,6 +87,8 @@ EXPECTED_SUBCOMMANDS = {
     "export-readiness",
     "export",
     "share",
+    "proofread",
+    "archive",
     "export-candidates",
     "benchmark",
     "alignment-eval",

@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, urlparse
 
+from scribeforge.delivery.epub_metadata import extract_epub_metadata
 from scribeforge.delivery.network import (
     NetworkInterfaceCandidate,
     discover_network_interfaces,
@@ -243,12 +244,28 @@ class SharedBookItem:
         if not resolved.is_file():
             raise FileNotFoundError(f"Shared book file not found: {resolved}")
         stat = resolved.stat()
-        cover_available = extract_epub_cover_bytes(resolved) is not None
+        opf_meta = extract_epub_metadata(resolved) if resolved.suffix.lower() == ".epub" else None
+        resolved_title = (
+            (title.strip() if title and title.strip() else "")
+            or (opf_meta.title if opf_meta and opf_meta.title else "")
+            or resolved.stem
+        )
+        resolved_author = author.strip() or (opf_meta.author_display if opf_meta else "")
+        resolved_language = (
+            opf_meta.language
+            if (language == "zh-CN" and opf_meta and opf_meta.language)
+            else (language.strip() or "und")
+        )
+        cover_available = (
+            opf_meta.has_cover
+            if opf_meta is not None
+            else (extract_epub_cover_bytes(resolved) is not None)
+        )
         return cls(
             path=resolved,
-            title=(title or resolved.stem).strip() or resolved.stem,
-            author=author.strip(),
-            language=language.strip() or "und",
+            title=resolved_title,
+            author=resolved_author,
+            language=resolved_language,
             media_type=media_type_for_path(resolved),
             size_bytes=stat.st_size,
             book_id=_stable_book_id(resolved),

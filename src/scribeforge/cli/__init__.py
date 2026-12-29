@@ -426,6 +426,8 @@ def _dispatch(
         "benchmark-v2-run",
         "benchmark-v2-compare",
         "benchmark-v2-dataset",
+        "proofread",
+        "archive",
     ):
         handler = getattr(args, "func", None)
         if not callable(handler):

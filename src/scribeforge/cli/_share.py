@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 from typing import TextIO
 
+from scribeforge.delivery.firewall_diagnostics import inspect_windows_firewall_for_port
 from scribeforge.delivery.lan_server import (
     BindAddressUnavailableError,
     LanBookShareServer,
@@ -269,8 +270,11 @@ def _share(args: argparse.Namespace, out: TextIO) -> int:
 
     try:
         session = server.start()
+        firewall_diag = inspect_windows_firewall_for_port(session.port)
         if getattr(args, "json", False):
-            _emit_json_line(session.to_json_dict(), out)
+            payload = dict(session.to_json_dict())
+            payload["firewall_diagnostics"] = firewall_diag.to_json_dict()
+            _emit_json_line(payload, out)
         else:
             print(f"LAN wireless transfer ready: {session.url}", file=out, flush=True)
             print(f"OPDS 1.2 catalog feed:      {session.opds_url}", file=out, flush=True)
@@ -285,6 +289,18 @@ def _share(args: argparse.Namespace, out: TextIO) -> int:
                     file=out,
                     flush=True,
                 )
+            if firewall_diag.likely_blocked:
+                print(
+                    f"Firewall notice:            {firewall_diag.summary_en}",
+                    file=out,
+                    flush=True,
+                )
+                if firewall_diag.allow_port_powershell_cmd:
+                    print(
+                        f"Allow TCP port (Admin PS):  {firewall_diag.allow_port_powershell_cmd}",
+                        file=out,
+                        flush=True,
+                    )
             print(f"Expires at:                 {session.expires_at}", file=out, flush=True)
 
         if getattr(args, "once", False):

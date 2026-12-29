@@ -9,16 +9,13 @@ from __future__ import annotations
 import hashlib
 import html
 import json
-import posixpath
-import zipfile
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Protocol
 from urllib.parse import quote
-from xml.etree import ElementTree
 from xml.sax.saxutils import escape as xml_escape
 
-_MAX_COVER_BYTES = 4 * 1024 * 1024  # 4 MiB cap for inline cover preview
+from scribeforge.delivery.epub_metadata import extract_epub_cover_bytes_safe
 
 
 class BookView(Protocol):
@@ -42,53 +39,7 @@ class BookView(Protocol):
 
 def extract_epub_cover_bytes(epub_path: Path) -> tuple[bytes, str] | None:
     """Safely extract the cover image bytes and media-type from an EPUB 3/2 archive."""
-    if epub_path.suffix.lower() != ".epub" or not epub_path.is_file():
-        return None
-    try:
-        with zipfile.ZipFile(epub_path, "r") as zf:
-            container_xml = zf.read("META-INF/container.xml")
-            c_root = ElementTree.fromstring(container_xml)
-            rootfile = c_root.find(".//{*}rootfile")
-            if rootfile is None:
-                return None
-            opf_path = (rootfile.attrib.get("full-path") or "").strip()
-            if not opf_path or ".." in opf_path.split("/"):
-                return None
-            opf_xml = zf.read(opf_path)
-            opf_root = ElementTree.fromstring(opf_xml)
-
-            cover_id: str | None = None
-            for meta in opf_root.findall(".//{*}meta"):
-                if meta.attrib.get("name") == "cover" and meta.attrib.get("content"):
-                    cover_id = meta.attrib["content"].strip()
-                    break
-
-            cover_href: str | None = None
-            cover_media = "image/jpeg"
-            for item in opf_root.findall(".//{*}manifest/{*}item"):
-                props = (item.attrib.get("properties") or "").split()
-                item_id = item.attrib.get("id") or ""
-                if "cover-image" in props or (cover_id and item_id == cover_id):
-                    href = (item.attrib.get("href") or "").strip()
-                    media = (item.attrib.get("media-type") or "image/jpeg").strip()
-                    if href and media.startswith("image/"):
-                        cover_href = href
-                        cover_media = media
-                        break
-
-            if not cover_href:
-                return None
-
-            opf_dir = posixpath.dirname(opf_path)
-            target = posixpath.normpath(posixpath.join(opf_dir, cover_href))
-            if target.startswith(("..", "/")):
-                return None
-            info = zf.getinfo(target)
-            if info.file_size <= 0 or info.file_size > _MAX_COVER_BYTES:
-                return None
-            return zf.read(target), cover_media
-    except (OSError, KeyError, zipfile.BadZipFile, ElementTree.ParseError):
-        return None
+    return extract_epub_cover_bytes_safe(epub_path)
 
 
 def format_size_human(size_bytes: int) -> str:
