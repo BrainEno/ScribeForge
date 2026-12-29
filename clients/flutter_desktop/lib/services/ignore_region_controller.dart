@@ -315,7 +315,9 @@ class IgnoreRegionController extends ChangeNotifier {
     _redoStack.add(List<VisualIgnoreRegion>.from(_regions));
     _regions = _undoStack.removeLast();
     if (_selectedRegionId != null &&
-        !_regions.any((VisualIgnoreRegion r) => r.regionId == _selectedRegionId)) {
+        !_regions.any(
+          (VisualIgnoreRegion r) => r.regionId == _selectedRegionId,
+        )) {
       _selectedRegionId = _regions.isEmpty ? null : _regions.last.regionId;
     }
     notifyListeners();

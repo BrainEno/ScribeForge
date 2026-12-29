@@ -254,7 +254,8 @@ class IgnorePageRange {
   bool containsOneBasedPage(int pageNumber) =>
       pageNumber >= startPage && pageNumber <= endPage;
 
-  String toSpec() => startPage == endPage ? '$startPage' : '$startPage-$endPage';
+  String toSpec() =>
+      startPage == endPage ? '$startPage' : '$startPage-$endPage';
 
   Map<String, dynamic> toJson() => <String, dynamic>{
     'start_page': startPage,
@@ -472,7 +473,8 @@ class VisualIgnoreRegion {
       ),
       enabled: (json['enabled'] as bool?) ?? true,
       strategy: IgnoreMatchStrategy.fromWire(
-        (json['match_strategy'] ?? json['strategy'] ?? 'line_coverage') as String,
+        (json['match_strategy'] ?? json['strategy'] ?? 'line_coverage')
+            as String,
       ),
       minCoverage: ((json['min_coverage'] as num?) ?? 0.50).toDouble(),
       marginTolerance: ((json['margin_tolerance'] as num?) ?? 0.005).toDouble(),
@@ -670,10 +672,13 @@ class IgnoreImpactPreviewSummary {
     }).length;
     return IgnoreImpactPreviewSummary(
       totalPages: ((json['total_pages'] as num?) ?? 0).toInt(),
-      totalLinesBefore: ((json['total_original_lines'] ?? json['total_lines_before'] ?? 0) as num)
-          .toInt(),
-      totalLinesAfter: ((json['total_kept_lines'] ?? json['total_lines_after'] ?? 0) as num)
-          .toInt(),
+      totalLinesBefore:
+          ((json['total_original_lines'] ?? json['total_lines_before'] ?? 0)
+                  as num)
+              .toInt(),
+      totalLinesAfter:
+          ((json['total_kept_lines'] ?? json['total_lines_after'] ?? 0) as num)
+              .toInt(),
       totalExcludedLines: ((json['total_excluded_lines'] as num?) ?? 0).toInt(),
       warningCount: warnings.length,
       highSeverityWarningCount: highCount,

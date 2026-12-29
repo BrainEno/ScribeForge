@@ -8,8 +8,9 @@ import 'package:scribeforge_desktop/services/ignore_region_controller.dart';
 void main() {
   group('NormalizedIgnoreRect & IgnorePageScope', () {
     test('parses CLI rect and computes coverage accurately', () {
-      final NormalizedIgnoreRect? header =
-          NormalizedIgnoreRect.tryParseCliRect('0.0, 0.0, 1.0, 0.1');
+      final NormalizedIgnoreRect? header = NormalizedIgnoreRect.tryParseCliRect(
+        '0.0, 0.0, 1.0, 0.1',
+      );
       expect(header, isNotNull);
       expect(header!.area, closeTo(0.1, 1e-6));
 
@@ -124,7 +125,10 @@ void main() {
       expect(ctrl.regions.length, 2);
       // Page 1 (odd) should have 1 active region
       expect(ctrl.activeRegionsOnCurrentPage.length, 1);
-      expect(ctrl.activeRegionsOnCurrentPage.first.scope.kind, PageScopeKind.odd);
+      expect(
+        ctrl.activeRegionsOnCurrentPage.first.scope.kind,
+        PageScopeKind.odd,
+      );
       expect(find.textContaining('第 1/4 页 · 奇数页'), findsOneWidget);
 
       // Advance to Page 2 (even)
@@ -168,7 +172,8 @@ void main() {
 
       final Offset topLeft = tester.getTopLeft(canvasFinder);
       final Size size = tester.getSize(canvasFinder);
-      final Offset dragStart = topLeft + Offset(size.width * 0.1, size.height * 0.1);
+      final Offset dragStart =
+          topLeft + Offset(size.width * 0.1, size.height * 0.1);
       final Offset dragDelta = Offset(size.width * 0.5, size.height * 0.15);
 
       await tester.dragFrom(dragStart, dragDelta);
