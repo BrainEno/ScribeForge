@@ -7,21 +7,28 @@ Inspired by PDF-Craft ``.pcex`` archives and Koodo Reader library snapshots, a
 - ``book/pages.json``: verified accepted pages (text, printed labels, reading
   direction, line roles, and optional normalized line bounding boxes).
 - ``book/chapters.json``: verified chapter headings & page anchors.
+- ``book/images.json``: verified cover and plate image metadata.
 - ``book/colophon.json``: optional personal colophon / Ex-Libris configuration.
 - ``assets/<file_name>``: verified cover and plate images with SHA-256 hashes.
 
 Security guarantees:
-- Strictly rejects Zip-Slip traversal (``..`` or absolute member paths).
-- Enforces per-entry and total uncompressed size ceilings against Zip Bombs.
-- Detects missing files, unexpected tampered entries, and SHA-256 mismatches
-  before restoring or re-exporting.
+- Strictly rejects Zip-Slip traversal (``..``, backslashes, or absolute paths).
+- Strictly rejects duplicate ZIP member names (prevents entry smuggling).
+- Enforces per-entry and total uncompressed size ceilings BOTH before opening
+  and during streaming chunked reads (defeats forged-header Zip Bombs).
+- Detects missing files, unexpected tampered entries, malformed JSON schemas,
+  and SHA-256 mismatches before restoring or re-exporting.
+- Uses unique temporary files with ``fsync`` and atomic ``os.replace`` so a
+  failed write never corrupts an existing archive.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import posixpath
+import tempfile
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -43,6 +50,7 @@ _MAX_MANIFEST_BYTES = 2 * 1024 * 1024  # 2 MiB
 _MAX_JSON_ENTRY_BYTES = 64 * 1024 * 1024  # 64 MiB
 _MAX_ASSET_ENTRY_BYTES = 32 * 1024 * 1024  # 32 MiB
 _MAX_TOTAL_UNCOMPRESSED_BYTES = 256 * 1024 * 1024  # 256 MiB
+_STREAM_CHUNK_BYTES = 64 * 1024  # 64 KiB streaming read chunk
 
 
 class BundleIntegrityError(ValueError):
@@ -157,7 +165,7 @@ def _sha256_bytes(data: bytes) -> str:
 
 
 def _validate_archive_member_path(name: str) -> str:
-    if not name or "\\" in name or name.startswith("/"):
+    if not name or "\\" in name or name.startswith("/") or "\x00" in name:
         raise BundleIntegrityError(f"unsafe archive member path: {name!r}")
     normalized = posixpath.normpath(name)
     if normalized in (".", "..") or normalized.startswith(("../", "/")):
@@ -165,6 +173,73 @@ def _validate_archive_member_path(name: str) -> str:
     if normalized != name:
         raise BundleIntegrityError(f"non-canonical archive member path: {name!r}")
     return normalized
+
+
+def _validate_zip_structure(
+    zf: zipfile.ZipFile,
+    *,
+    max_total_bytes: int = _MAX_TOTAL_UNCOMPRESSED_BYTES,
+) -> list[str]:
+    """Validate all member paths, reject duplicate entries, and enforce header size ceiling."""
+    seen: set[str] = set()
+    names: list[str] = []
+    total_uncompressed = 0
+    for info in zf.infolist():
+        member = _validate_archive_member_path(info.filename)
+        if member in seen:
+            raise BundleIntegrityError(f"duplicate archive entry detected: {member!r}")
+        seen.add(member)
+        names.append(member)
+        if info.file_size < 0:
+            raise BundleIntegrityError(f"invalid negative size for entry {member!r}")
+        total_uncompressed += info.file_size
+        if total_uncompressed > max_total_bytes:
+            raise BundleIntegrityError(
+                f"total uncompressed archive size exceeds {max_total_bytes} bytes"
+            )
+    return names
+
+
+def _read_bounded_zip_entry(
+    zf: zipfile.ZipFile,
+    name: str,
+    max_bytes: int,
+    *,
+    budget_remaining: list[int] | None = None,
+) -> bytes:
+    """Stream-read a ZIP entry with strict pre-read AND live decompression size enforcement.
+
+    Checks ``info.file_size`` before opening, then reads in 64 KiB chunks so a
+    malicious archive with a forged small central-directory header cannot force
+    unbounded memory allocation.
+    """
+    info = zf.getinfo(name)
+    effective_limit = max_bytes
+    if budget_remaining is not None:
+        effective_limit = min(effective_limit, budget_remaining[0])
+    if info.file_size > effective_limit:
+        raise BundleIntegrityError(
+            f"archive member {name!r} exceeds size limit ({info.file_size} > {effective_limit} bytes)"
+        )
+
+    chunks: list[bytes] = []
+    total_read = 0
+    with zf.open(info, "r") as stream:
+        while True:
+            remaining = effective_limit - total_read
+            chunk = stream.read(min(_STREAM_CHUNK_BYTES, remaining + 1))
+            if not chunk:
+                break
+            total_read += len(chunk)
+            if total_read > effective_limit:
+                raise BundleIntegrityError(
+                    f"decompressed member {name!r} exceeds size limit (> {effective_limit} bytes)"
+                )
+            chunks.append(chunk)
+
+    if budget_remaining is not None:
+        budget_remaining[0] -= total_read
+    return b"".join(chunks)
 
 
 def _serialize_page(page: VerifiedPage) -> dict[str, Any]:
@@ -193,6 +268,8 @@ def _serialize_page(page: VerifiedPage) -> dict[str, Any]:
 
 
 def _deserialize_page(raw: dict[str, Any]) -> VerifiedPage:
+    if not isinstance(raw, dict):
+        raise BundleIntegrityError("page entry must be a JSON object")
     lines = tuple(str(line) for line in raw.get("lines", ()))
     raw_roles = raw.get("line_roles") or []
     roles = tuple(LineRole(str(r)) for r in raw_roles) if raw_roles else ()
@@ -234,6 +311,8 @@ def _serialize_chapter(chapter: VerifiedChapter) -> dict[str, Any]:
 
 
 def _deserialize_chapter(raw: dict[str, Any]) -> VerifiedChapter:
+    if not isinstance(raw, dict):
+        raise BundleIntegrityError("chapter entry must be a JSON object")
     return VerifiedChapter(
         title=str(raw["title"]),
         level=int(raw.get("level", 1)),
@@ -314,16 +393,23 @@ def export_sfbundle(
 
     target = output_path.resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = target.with_suffix(target.suffix + ".tmp")
+    tmp_fd, tmp_name = tempfile.mkstemp(
+        dir=str(target.parent),
+        prefix=f".{target.name}.",
+        suffix=".tmp",
+    )
+    tmp_path = Path(tmp_name)
     try:
-        with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-            zf.writestr("manifest.json", manifest_bytes)
-            for name, data in sorted(entries.items()):
-                zf.writestr(name, data)
-        tmp_path.replace(target)
+        with os.fdopen(tmp_fd, "wb") as raw_fh:
+            with zipfile.ZipFile(raw_fh, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("manifest.json", manifest_bytes)
+                for name, data in sorted(entries.items()):
+                    zf.writestr(name, data)
+            raw_fh.flush()
+            os.fsync(raw_fh.fileno())
+        os.replace(tmp_path, target)
     except BaseException:
-        if tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
+        tmp_path.unlink(missing_ok=True)
         raise
 
     archive_bytes = target.read_bytes()
@@ -340,22 +426,13 @@ def export_sfbundle(
     )
 
 
-def _read_bounded_zip_entry(zf: zipfile.ZipFile, name: str, max_bytes: int) -> bytes:
-    info = zf.getinfo(name)
-    if info.file_size > max_bytes:
-        raise BundleIntegrityError(
-            f"archive member {name!r} exceeds size limit ({info.file_size} > {max_bytes} bytes)"
-        )
-    data = zf.read(info)
-    if len(data) > max_bytes:
-        raise BundleIntegrityError(
-            f"decompressed member {name!r} exceeds size limit ({len(data)} > {max_bytes} bytes)"
-        )
-    return data
-
-
-def verify_sfbundle(bundle_path: Path) -> BundleVerificationReport:
-    """Verify structural safety, manifest schema, and SHA-256 checksums of a ``.sfbundle``."""
+def verify_sfbundle(
+    bundle_path: Path,
+    *,
+    max_total_bytes: int = _MAX_TOTAL_UNCOMPRESSED_BYTES,
+    max_entry_bytes: int | None = None,
+) -> BundleVerificationReport:
+    """Verify structural safety, manifest schema, JSON validity, and SHA-256 checksums."""
     resolved = bundle_path.resolve()
     errors: list[str] = []
     if not resolved.is_file():
@@ -380,20 +457,20 @@ def verify_sfbundle(bundle_path: Path) -> BundleVerificationReport:
 
     try:
         with zipfile.ZipFile(resolved, "r") as zf:
-            names = zf.namelist()
-            total_uncompressed = 0
-            for info in zf.infolist():
-                _validate_archive_member_path(info.filename)
-                total_uncompressed += info.file_size
-                if total_uncompressed > _MAX_TOTAL_UNCOMPRESSED_BYTES:
-                    raise BundleIntegrityError(
-                        f"total uncompressed archive size exceeds {_MAX_TOTAL_UNCOMPRESSED_BYTES} bytes"
-                    )
+            names = _validate_zip_structure(zf, max_total_bytes=max_total_bytes)
+            budget = [max_total_bytes]
 
             if "manifest.json" not in names:
                 raise BundleIntegrityError("missing required manifest.json")
+            manifest_limit = (
+                min(_MAX_MANIFEST_BYTES, max_entry_bytes)
+                if max_entry_bytes is not None
+                else _MAX_MANIFEST_BYTES
+            )
             manifest_raw = json.loads(
-                _read_bounded_zip_entry(zf, "manifest.json", _MAX_MANIFEST_BYTES).decode("utf-8")
+                _read_bounded_zip_entry(
+                    zf, "manifest.json", manifest_limit, budget_remaining=budget
+                ).decode("utf-8")
             )
             if not isinstance(manifest_raw, dict):
                 raise BundleIntegrityError("manifest.json must be a JSON object")
@@ -408,15 +485,28 @@ def verify_sfbundle(bundle_path: Path) -> BundleVerificationReport:
             else:
                 errors.append("manifest.json missing metadata object")
 
-            counts = manifest_raw.get("counts") or {}
-            page_count = int(counts.get("pages", 0))
-            chapter_count = int(counts.get("chapters", 0))
-            image_count = int(counts.get("images", 0))
+            counts = manifest_raw.get("counts")
+            if not isinstance(counts, dict):
+                errors.append("manifest.json missing counts object")
+            else:
+                try:
+                    page_count = int(counts.get("pages", 0))
+                    chapter_count = int(counts.get("chapters", 0))
+                    image_count = int(counts.get("images", 0))
+                    if page_count < 0 or chapter_count < 0 or image_count < 0:
+                        errors.append("manifest.json counts must be non-negative")
+                except (TypeError, ValueError):
+                    errors.append("manifest.json counts must contain valid integers")
 
             checksums = manifest_raw.get("checksums")
             if not isinstance(checksums, dict) or not checksums:
                 errors.append("manifest.json missing checksums map")
             else:
+                required_json = ("book/pages.json", "book/chapters.json", "book/images.json")
+                for req in required_json:
+                    if req not in checksums:
+                        errors.append(f"manifest.json checksums missing required entry: {req}")
+
                 expected_members = set(checksums.keys()) | {"manifest.json"}
                 actual_members = set(names)
                 missing = sorted(expected_members - actual_members)
@@ -429,20 +519,35 @@ def verify_sfbundle(bundle_path: Path) -> BundleVerificationReport:
                 for member, expected_hash in sorted(checksums.items()):
                     if member not in actual_members:
                         continue
-                    limit = (
+                    base_limit = (
                         _MAX_ASSET_ENTRY_BYTES
                         if member.startswith("assets/")
                         else _MAX_JSON_ENTRY_BYTES
                     )
-                    data = _read_bounded_zip_entry(zf, member, limit)
+                    limit = (
+                        min(base_limit, max_entry_bytes)
+                        if max_entry_bytes is not None
+                        else base_limit
+                    )
+                    data = _read_bounded_zip_entry(zf, member, limit, budget_remaining=budget)
                     actual_hash = _sha256_bytes(data)
                     if actual_hash != str(expected_hash):
                         errors.append(
                             f"SHA-256 mismatch for {member}: expected {str(expected_hash)[:12]}, "
                             f"got {actual_hash[:12]}"
                         )
-                    else:
-                        verified_entries += 1
+                        continue
+                    # Validate JSON payload syntax for core JSON members
+                    if member.endswith(".json"):
+                        try:
+                            parsed_member = json.loads(data.decode("utf-8"))
+                        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                            errors.append(f"corrupted JSON in {member}: {exc}")
+                            continue
+                        if not isinstance(parsed_member, dict):
+                            errors.append(f"{member} must contain a JSON object")
+                            continue
+                    verified_entries += 1
     except (zipfile.BadZipFile, OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
         errors.append(f"archive read error: {exc}")
     except BundleIntegrityError as exc:
@@ -472,57 +577,92 @@ def restore_sfbundle(bundle_path: Path, *, verify_checksums: bool = True) -> Res
                 + "; ".join(report.errors[:5])
             )
 
-    with zipfile.ZipFile(resolved, "r") as zf:
-        for info in zf.infolist():
-            _validate_archive_member_path(info.filename)
-        manifest = json.loads(
-            _read_bounded_zip_entry(zf, "manifest.json", _MAX_MANIFEST_BYTES).decode("utf-8")
-        )
-        metadata = BundleMetadata.from_dict(manifest["metadata"])
-        pages_doc = json.loads(
-            _read_bounded_zip_entry(zf, "book/pages.json", _MAX_JSON_ENTRY_BYTES).decode("utf-8")
-        )
-        chapters_doc = json.loads(
-            _read_bounded_zip_entry(zf, "book/chapters.json", _MAX_JSON_ENTRY_BYTES).decode("utf-8")
-        )
-        images_doc = json.loads(
-            _read_bounded_zip_entry(zf, "book/images.json", _MAX_JSON_ENTRY_BYTES).decode("utf-8")
-        )
+    try:
+        with zipfile.ZipFile(resolved, "r") as zf:
+            names = _validate_zip_structure(zf)
+            budget = [_MAX_TOTAL_UNCOMPRESSED_BYTES]
 
-        pages = tuple(_deserialize_page(p) for p in pages_doc.get("pages", ()))
-        chapters = tuple(_deserialize_chapter(c) for c in chapters_doc.get("chapters", ()))
+            manifest = json.loads(
+                _read_bounded_zip_entry(
+                    zf, "manifest.json", _MAX_MANIFEST_BYTES, budget_remaining=budget
+                ).decode("utf-8")
+            )
+            if not isinstance(manifest, dict) or not isinstance(manifest.get("metadata"), dict):
+                raise BundleIntegrityError("manifest.json missing valid metadata object")
+            metadata = BundleMetadata.from_dict(manifest["metadata"])
 
-        restored_images: list[VerifiedImage] = []
-        for item in images_doc.get("images", ()):
-            member_path = _validate_archive_member_path(str(item["member_path"]))
-            data = _read_bounded_zip_entry(zf, member_path, _MAX_ASSET_ENTRY_BYTES)
-            restored_images.append(
-                VerifiedImage(
-                    page_index=int(item["page_index"]),
-                    file_name=str(item["file_name"]),
-                    media_type=str(item["media_type"]),
-                    role=PageImageRole(str(item["role"])),
-                    sha256=str(item["sha256"]),
-                    data=data,
-                    alt=str(item.get("alt") or ""),
-                    caption=str(item.get("caption") or ""),
-                )
+            pages_doc = json.loads(
+                _read_bounded_zip_entry(
+                    zf, "book/pages.json", _MAX_JSON_ENTRY_BYTES, budget_remaining=budget
+                ).decode("utf-8")
+            )
+            chapters_doc = json.loads(
+                _read_bounded_zip_entry(
+                    zf, "book/chapters.json", _MAX_JSON_ENTRY_BYTES, budget_remaining=budget
+                ).decode("utf-8")
+            )
+            images_doc = json.loads(
+                _read_bounded_zip_entry(
+                    zf, "book/images.json", _MAX_JSON_ENTRY_BYTES, budget_remaining=budget
+                ).decode("utf-8")
             )
 
-        colophon: dict[str, Any] | None = None
-        if "book/colophon.json" in zf.namelist():
-            colophon = json.loads(
-                _read_bounded_zip_entry(zf, "book/colophon.json", _MAX_MANIFEST_BYTES).decode(
-                    "utf-8"
-                )
-            )
+            pages = tuple(_deserialize_page(p) for p in pages_doc.get("pages", ()))
+            chapters = tuple(_deserialize_chapter(c) for c in chapters_doc.get("chapters", ()))
 
-    book = VerifiedBook(
-        title=metadata.title,
-        pages=pages,
-        chapters=chapters,
-        images=tuple(restored_images),
-    )
+            restored_images: list[VerifiedImage] = []
+            for item in images_doc.get("images", ()):
+                member_path = _validate_archive_member_path(str(item["member_path"]))
+                data = _read_bounded_zip_entry(
+                    zf, member_path, _MAX_ASSET_ENTRY_BYTES, budget_remaining=budget
+                )
+                expected_img_sha = str(item["sha256"])
+                if verify_checksums and _sha256_bytes(data) != expected_img_sha:
+                    raise BundleIntegrityError(
+                        f"image SHA-256 mismatch for {member_path!r}: expected {expected_img_sha[:12]}"
+                    )
+                restored_images.append(
+                    VerifiedImage(
+                        page_index=int(item["page_index"]),
+                        file_name=str(item["file_name"]),
+                        media_type=str(item["media_type"]),
+                        role=PageImageRole(str(item["role"])),
+                        sha256=expected_img_sha,
+                        data=data,
+                        alt=str(item.get("alt") or ""),
+                        caption=str(item.get("caption") or ""),
+                    )
+                )
+
+            colophon: dict[str, Any] | None = None
+            if "book/colophon.json" in names:
+                colophon_raw = json.loads(
+                    _read_bounded_zip_entry(
+                        zf, "book/colophon.json", _MAX_MANIFEST_BYTES, budget_remaining=budget
+                    ).decode("utf-8")
+                )
+                if not isinstance(colophon_raw, dict):
+                    raise BundleIntegrityError("book/colophon.json must be a JSON object")
+                colophon = colophon_raw
+
+        book = VerifiedBook(
+            title=metadata.title,
+            pages=pages,
+            chapters=chapters,
+            images=tuple(restored_images),
+        )
+    except BundleIntegrityError:
+        raise
+    except (
+        zipfile.BadZipFile,
+        KeyError,
+        ValueError,
+        TypeError,
+        json.JSONDecodeError,
+        UnicodeDecodeError,
+    ) as exc:
+        raise BundleIntegrityError(f"failed to restore sfbundle: {exc}") from exc
+
     return RestoredBundle(
         metadata=metadata,
         book=book,

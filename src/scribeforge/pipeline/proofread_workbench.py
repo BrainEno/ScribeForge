@@ -5,14 +5,19 @@ ScribeForge project stores or portable ``.sfbundle`` archives:
 - Loads a ``VerifiedBook`` from either a SQLite project store or a ``.sfbundle``.
 - Runs full-book character/scanno + CJK typography audits.
 - Previews Dry-Run ReplaceAll plans and chapter heading normalizations.
-- Applies selective replacements atomically and persists ``RollbackRecord``
-  entries into a dedicated sidecar history file so any batch can be reverted
-  losslessly with optimistic-lock digest checks.
+- Applies selective replacements atomically (with optional optimistic-lock
+  ``expected_digest`` guard) and persists ``RollbackRecord`` entries into a
+  dedicated per-target sidecar history file using unique temp files + ``fsync``
+  + ``os.replace``.
+- Protects the original bundle if the rollback history file is corrupted or if
+  persisting history fails mid-write.
 """
 
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -35,12 +40,17 @@ from scribeforge.domain.proofread_batch import (
     build_book_character_report,
     build_dry_run_replace_plan,
     build_heading_normalization_plan,
+    compute_book_text_digest,
     rollback_replace_batch,
 )
 from scribeforge.pipeline.assembly import assemble_verified_content
 from scribeforge.storage.sqlite import SQLiteStore
 
 HISTORY_FILENAME = "proofread_rollback_history.json"
+
+
+class HistoryCorruptionError(ValueError):
+    """Raised when a persisted rollback history sidecar is corrupted or unreadable."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,11 +72,17 @@ class ProofreadHistoryEntry:
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> ProofreadHistoryEntry:
+        if not isinstance(raw, dict) or not isinstance(raw.get("record"), dict):
+            raise HistoryCorruptionError("invalid rollback history entry structure")
+        try:
+            record = RollbackRecord.from_dict(raw["record"])
+        except (KeyError, ValueError, TypeError) as exc:
+            raise HistoryCorruptionError(f"invalid rollback record in history: {exc}") from exc
         return cls(
             applied_at=str(raw.get("applied_at") or ""),
             reverted=bool(raw.get("reverted", False)),
             reverted_at=str(raw["reverted_at"]) if raw.get("reverted_at") else None,
-            record=RollbackRecord.from_dict(raw["record"]),
+            record=record,
         )
 
 
@@ -90,29 +106,101 @@ def _history_path_for(target_path: Path) -> Path:
     resolved = target_path.resolve()
     if resolved.is_dir():
         return resolved / HISTORY_FILENAME
-    return resolved.with_name(f"{resolved.stem}.{HISTORY_FILENAME}")
+    return resolved.with_name(f"{resolved.name}.{HISTORY_FILENAME}")
 
 
 def load_rollback_history(target_path: Path) -> list[ProofreadHistoryEntry]:
-    """Load persisted proofreading rollback entries for a bundle or store directory."""
+    """Load persisted proofreading rollback entries for a bundle or store directory.
+
+    Raises ``HistoryCorruptionError`` if the history file exists but contains
+    malformed JSON or invalid records, without modifying the book archive.
+    """
     hist_path = _history_path_for(target_path)
     if not hist_path.is_file():
         return []
-    raw = json.loads(hist_path.read_text(encoding="utf-8"))
+    try:
+        raw = json.loads(hist_path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise HistoryCorruptionError(
+            f"corrupted rollback history file {hist_path.name}: {exc}"
+        ) from exc
     if not isinstance(raw, list):
-        return []
-    return [ProofreadHistoryEntry.from_dict(item) for item in raw if isinstance(item, dict)]
+        raise HistoryCorruptionError(
+            f"corrupted rollback history file {hist_path.name}: expected JSON list"
+        )
+    return [ProofreadHistoryEntry.from_dict(item) for item in raw]
 
 
 def save_rollback_history(target_path: Path, entries: list[ProofreadHistoryEntry]) -> Path:
-    """Atomically persist proofreading rollback history."""
+    """Atomically persist proofreading rollback history using a unique temp file + fsync."""
     hist_path = _history_path_for(target_path)
     hist_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = hist_path.with_suffix(hist_path.suffix + ".tmp")
-    payload = json.dumps([e.to_dict() for e in entries], ensure_ascii=False, indent=2) + "\n"
-    tmp_path.write_text(payload, encoding="utf-8")
-    tmp_path.replace(hist_path)
+    payload = (
+        json.dumps([e.to_dict() for e in entries], ensure_ascii=False, indent=2) + "\n"
+    ).encode("utf-8")
+    tmp_fd, tmp_name = tempfile.mkstemp(
+        dir=str(hist_path.parent),
+        prefix=f".{hist_path.name}.",
+        suffix=".tmp",
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(tmp_fd, "wb") as fh:
+            fh.write(payload)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, hist_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
     return hist_path
+
+
+def _atomic_restore_bytes(target: Path, original_bytes: bytes) -> None:
+    tmp_fd, tmp_name = tempfile.mkstemp(
+        dir=str(target.parent),
+        prefix=f".{target.name}.recover.",
+        suffix=".tmp",
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(tmp_fd, "wb") as fh:
+            fh.write(original_bytes)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, target)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _commit_bundle_and_history(
+    *,
+    target: Path,
+    updated_book: VerifiedBook,
+    metadata: BundleMetadata,
+    colophon: dict[str, Any] | None,
+    updated_history: list[ProofreadHistoryEntry],
+) -> None:
+    """Write updated bundle and rollback history atomically; restore bundle if history save fails."""
+    resolved_target = target.resolve()
+    original_bytes: bytes | None = (
+        resolved_target.read_bytes() if resolved_target.is_file() else None
+    )
+    export_sfbundle(
+        updated_book,
+        resolved_target,
+        metadata=metadata,
+        colophon=colophon,
+    )
+    try:
+        save_rollback_history(resolved_target, updated_history)
+    except BaseException:
+        if original_bytes is not None:
+            _atomic_restore_bytes(resolved_target, original_bytes)
+        else:
+            resolved_target.unlink(missing_ok=True)
+        raise
 
 
 def scan_bundle_or_store(
@@ -179,9 +267,22 @@ def apply_replace_on_bundle(
     selected_match_ids: Collection[str] | None = None,
     excluded_match_ids: Collection[str] | None = None,
     output_bundle_path: Path | None = None,
+    expected_digest: str | None = None,
 ) -> AppliedReplacementBatch:
     """Selectively apply a Dry-Run ReplaceAll plan to a ``.sfbundle`` and persist rollback history."""
+    target = (output_bundle_path or bundle_path).resolve()
+    # Validate existing history BEFORE mutating the bundle so corrupted history never damages the book.
+    history = load_rollback_history(target)
+
     restored = restore_sfbundle(bundle_path)
+    if expected_digest is not None:
+        actual_digest = compute_book_text_digest(restored.book)
+        if actual_digest != expected_digest:
+            raise ValueError(
+                f"book content digest mismatch: expected {expected_digest[:12]}, "
+                f"got {actual_digest[:12]} (book was modified after preview)"
+            )
+
     plan = build_dry_run_replace_plan(
         restored.book,
         pattern,
@@ -196,15 +297,8 @@ def apply_replace_on_bundle(
         selected_match_ids=selected_match_ids,
         excluded_match_ids=excluded_match_ids,
     )
-    target = output_bundle_path or bundle_path
-    export_sfbundle(
-        batch.updated_book,
-        target,
-        metadata=restored.metadata,
-        colophon=restored.colophon,
-    )
-    history = load_rollback_history(target)
-    history.append(
+    updated_history = list(history)
+    updated_history.append(
         ProofreadHistoryEntry(
             applied_at=datetime.now(timezone.utc).isoformat(),
             reverted=False,
@@ -212,7 +306,13 @@ def apply_replace_on_bundle(
             record=batch.rollback,
         )
     )
-    save_rollback_history(target, history)
+    _commit_bundle_and_history(
+        target=target,
+        updated_book=batch.updated_book,
+        metadata=restored.metadata,
+        colophon=restored.colophon,
+        updated_history=updated_history,
+    )
     return batch
 
 
@@ -229,21 +329,17 @@ def normalize_headings_on_bundle(
     plan = build_heading_normalization_plan(restored.book)
     if not apply_changes or plan.match_count == 0:
         return plan, None
+
+    target = (output_bundle_path or bundle_path).resolve()
+    history = load_rollback_history(target)
     batch = apply_replace_plan(
         restored.book,
         plan,
         selected_match_ids=selected_match_ids,
         excluded_match_ids=excluded_match_ids,
     )
-    target = output_bundle_path or bundle_path
-    export_sfbundle(
-        batch.updated_book,
-        target,
-        metadata=restored.metadata,
-        colophon=restored.colophon,
-    )
-    history = load_rollback_history(target)
-    history.append(
+    updated_history = list(history)
+    updated_history.append(
         ProofreadHistoryEntry(
             applied_at=datetime.now(timezone.utc).isoformat(),
             reverted=False,
@@ -251,14 +347,20 @@ def normalize_headings_on_bundle(
             record=batch.rollback,
         )
     )
-    save_rollback_history(target, history)
+    _commit_bundle_and_history(
+        target=target,
+        updated_book=batch.updated_book,
+        metadata=restored.metadata,
+        colophon=restored.colophon,
+        updated_history=updated_history,
+    )
     return plan, batch
 
 
 def rollback_bundle_batch(bundle_path: Path, batch_id: str) -> RollbackRecord:
     """Atomically revert a recorded replacement batch on a ``.sfbundle``."""
-    restored = restore_sfbundle(bundle_path)
     history = load_rollback_history(bundle_path)
+    restored = restore_sfbundle(bundle_path)
     target_idx: int | None = None
     for idx in range(len(history) - 1, -1, -1):
         if history[idx].record.batch_id == batch_id:
@@ -271,19 +373,20 @@ def rollback_bundle_batch(bundle_path: Path, batch_id: str) -> RollbackRecord:
         raise ValueError(f"batch {batch_id} has already been reverted")
 
     reverted_book = rollback_replace_batch(restored.book, entry.record)
-    export_sfbundle(
-        reverted_book,
-        bundle_path,
-        metadata=restored.metadata,
-        colophon=restored.colophon,
-    )
-    history[target_idx] = ProofreadHistoryEntry(
+    updated_history = list(history)
+    updated_history[target_idx] = ProofreadHistoryEntry(
         applied_at=entry.applied_at,
         reverted=True,
         reverted_at=datetime.now(timezone.utc).isoformat(),
         record=entry.record,
     )
-    save_rollback_history(bundle_path, history)
+    _commit_bundle_and_history(
+        target=bundle_path,
+        updated_book=reverted_book,
+        metadata=restored.metadata,
+        colophon=restored.colophon,
+        updated_history=updated_history,
+    )
     return entry.record
 
 

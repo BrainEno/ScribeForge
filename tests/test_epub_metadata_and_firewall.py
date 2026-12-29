@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import urllib.request
 import zipfile
 from pathlib import Path
 
@@ -15,9 +17,17 @@ from scribeforge.delivery.epub_metadata import (
 )
 from scribeforge.delivery.firewall_diagnostics import (
     build_allow_port_powershell_command,
+    evaluate_firewall_rules_for_port,
     inspect_windows_firewall_for_port,
+    port_spec_matches,
+    profile_spec_matches,
 )
-from scribeforge.delivery.lan_server import SharedBookItem, collect_bookshelf_items
+from scribeforge.delivery.lan_server import (
+    LanBookShareServer,
+    SharedBookItem,
+    ShareMode,
+    collect_bookshelf_items,
+)
 from scribeforge.delivery.web_ui import build_opds_catalog_xml
 
 _TINY_PNG = (
@@ -275,3 +285,277 @@ class TestWindowsFirewallDiagnostics:
         assert "firewall_diagnostics" in payload
         assert payload["firewall_diagnostics"]["port"] == payload["port"]
         assert payload["books"][0]["title"] == "无线传书测试"
+
+    def test_firewall_exact_any_range_disabled_block_and_profiles(self) -> None:
+        # Port spec matching: exact, Any, range, comma list, rejects unrelated filters
+        assert port_spec_matches("53419", 53419) is True
+        assert port_spec_matches("Any", 53419) is True
+        assert port_spec_matches("53400-53500", 53419) is True
+        assert port_spec_matches("80, 443, 53419", 53419) is True
+        assert port_spec_matches(["8080", "53400-53420"], 53419) is True
+        assert port_spec_matches("RPC", 53419) is False
+        assert port_spec_matches("53420-53500", 53419) is False
+        assert port_spec_matches("", 53419) is False
+
+        # Profile matching: Private / Public / Domain / Any / multi-profile string
+        assert profile_spec_matches("Private", "Private") is True
+        assert profile_spec_matches("Private, Domain", "Private") is True
+        assert profile_spec_matches("Private", "Public") is False
+        assert profile_spec_matches("Any", "Public") is True
+
+        # Exact port allow rule on Private profile
+        exact_allow = {
+            "profiles": ["Private"],
+            "categories": ["Private"],
+            "rules": [
+                {
+                    "Name": "SF-Allow-Exact",
+                    "Enabled": "True",
+                    "Direction": "Inbound",
+                    "Action": "Allow",
+                    "Profile": "Private",
+                    "Protocol": "TCP",
+                    "LocalPort": "53419",
+                }
+            ],
+        }
+        r_exact = inspect_windows_firewall_for_port(
+            53419,
+            platform_name="win32",
+            runner=lambda _c, _t: (0, json.dumps(exact_allow), ""),
+        )
+        assert r_exact.checked is True
+        assert r_exact.inbound_rule_found is True
+        assert r_exact.likely_blocked is False
+        assert r_exact.risk_level == "low"
+
+        # Any port allow rule
+        any_allow = {
+            "profiles": ["Public"],
+            "categories": ["Public"],
+            "rules": [
+                {
+                    "Name": "SF-Allow-Any",
+                    "Enabled": True,
+                    "Direction": "Inbound",
+                    "Action": "Allow",
+                    "Profile": "Any",
+                    "Protocol": "TCP",
+                    "LocalPort": "Any",
+                }
+            ],
+        }
+        r_any = inspect_windows_firewall_for_port(
+            53419,
+            platform_name="win32",
+            runner=lambda _c, _t: (0, json.dumps(any_allow), ""),
+        )
+        assert r_any.inbound_rule_found is True
+        assert r_any.likely_blocked is False
+
+        # Port range allow rule
+        range_allow = {
+            "profiles": ["Domain"],
+            "categories": ["Domain"],
+            "rules": [
+                {
+                    "Name": "SF-Allow-Range",
+                    "Enabled": "True",
+                    "Direction": "Inbound",
+                    "Action": "Allow",
+                    "Profile": "Domain",
+                    "Protocol": "TCP",
+                    "LocalPort": "53400-53500",
+                }
+            ],
+        }
+        r_range = inspect_windows_firewall_for_port(
+            53419,
+            platform_name="win32",
+            runner=lambda _c, _t: (0, json.dumps(range_allow), ""),
+        )
+        assert r_range.inbound_rule_found is True
+        assert r_range.likely_blocked is False
+
+        # Disabled allow rule + unrelated RPC filter must NOT count as active allow rule
+        disabled_and_unrelated = {
+            "profiles": ["Private"],
+            "categories": ["Private"],
+            "rules": [
+                {
+                    "Name": "SF-Disabled",
+                    "Enabled": "False",
+                    "Direction": "Inbound",
+                    "Action": "Allow",
+                    "Profile": "Private",
+                    "Protocol": "TCP",
+                    "LocalPort": "53419",
+                },
+                {
+                    "Name": "Unrelated-RPC",
+                    "Enabled": "True",
+                    "Direction": "Inbound",
+                    "Action": "Allow",
+                    "Profile": "Private",
+                    "Protocol": "TCP",
+                    "LocalPort": "RPC",
+                },
+                {
+                    "Name": "Wrong-Profile-Allow",
+                    "Enabled": "True",
+                    "Direction": "Inbound",
+                    "Action": "Allow",
+                    "Profile": "Domain",
+                    "Protocol": "TCP",
+                    "LocalPort": "53419",
+                },
+            ],
+        }
+        r_disabled = inspect_windows_firewall_for_port(
+            53419,
+            platform_name="win32",
+            runner=lambda _c, _t: (0, json.dumps(disabled_and_unrelated), ""),
+        )
+        assert r_disabled.inbound_rule_found is False
+        assert r_disabled.likely_blocked is True
+
+        # Explicit Block rule overrides Allow rule!
+        block_overrides_allow = {
+            "profiles": ["Private"],
+            "categories": ["Private"],
+            "rules": [
+                {
+                    "Name": "SF-Allow",
+                    "Enabled": "True",
+                    "Direction": "Inbound",
+                    "Action": "Allow",
+                    "Profile": "Private",
+                    "Protocol": "TCP",
+                    "LocalPort": "53419",
+                },
+                {
+                    "Name": "Corp-Block",
+                    "Enabled": "True",
+                    "Direction": "Inbound",
+                    "Action": "Block",
+                    "Profile": "Any",
+                    "Protocol": "TCP",
+                    "LocalPort": "53400-53500",
+                },
+            ],
+        }
+        allow_matched, block_matched = evaluate_firewall_rules_for_port(
+            block_overrides_allow["rules"], 53419, target_profile="Private"
+        )
+        assert allow_matched is True
+        assert block_matched is True
+        r_block = inspect_windows_firewall_for_port(
+            53419,
+            platform_name="win32",
+            runner=lambda _c, _t: (0, json.dumps(block_overrides_allow), ""),
+        )
+        assert r_block.explicit_block_rule_found is True
+        assert r_block.likely_blocked is True
+        assert r_block.risk_level == "high"
+
+    def test_firewall_timeout_invalid_json_and_profile_command_consistency(self) -> None:
+        # PowerShell timeout -> strictly unknown (checked=False), never fail-open
+        def raise_timeout(_cmd: list[str], _timeout: float) -> tuple[int, str, str]:
+            raise subprocess.TimeoutExpired(cmd=["powershell"], timeout=4.0)
+
+        r_timeout = inspect_windows_firewall_for_port(
+            54010, platform_name="win32", runner=raise_timeout
+        )
+        assert r_timeout.checked is False
+        assert r_timeout.risk_level == "unknown"
+        assert r_timeout.inbound_rule_found is None
+
+        # PowerShell invalid JSON -> strictly unknown (checked=False), NOT "firewall disabled"
+        r_bad_json = inspect_windows_firewall_for_port(
+            54011,
+            platform_name="win32",
+            runner=lambda _c, _t: (0, "{not valid json!!!", ""),
+        )
+        assert r_bad_json.checked is False
+        assert r_bad_json.risk_level == "unknown"
+        assert r_bad_json.inbound_rule_found is None
+
+        # PowerShell non-dict JSON -> strictly unknown
+        r_list_json = inspect_windows_firewall_for_port(
+            54012,
+            platform_name="win32",
+            runner=lambda _c, _t: (0, "[]", ""),
+        )
+        assert r_list_json.checked is False
+        assert r_list_json.risk_level == "unknown"
+
+        # Profile parameter matches generated PowerShell command
+        cmd_priv = build_allow_port_powershell_command(54013, profile="Private")
+        assert "-Profile Private" in cmd_priv
+        cmd_pub = build_allow_port_powershell_command(54013, profile="Public")
+        assert "-Profile Public" in cmd_pub
+        with pytest.raises(ValueError):
+            build_allow_port_powershell_command(54013, profile="InvalidProfile")
+
+    def test_epub_percent_encoded_traversal_rejected_and_real_http_bookshelf_e2e(
+        self, tmp_path: Path
+    ) -> None:
+        # Percent-encoded path traversal (%2e%2e) in container.xml must be rejected
+        enc_traversal = tmp_path / "encoded_traversal.epub"
+        with zipfile.ZipFile(enc_traversal, "w") as zf:
+            zf.writestr(
+                "META-INF/container.xml",
+                '<container><rootfiles><rootfile full-path="%2e%2e/secret.opf"/></rootfiles></container>',
+            )
+        assert extract_epub_metadata(enc_traversal) is None
+
+        # Real HTTP LAN bookshelf + OPDS 1.2 + cover + download end-to-end with real EPUBs
+        shelf = tmp_path / "real_shelf"
+        shelf.mkdir()
+        epub1 = _write_epub3(shelf / "book_a.epub", title="海边卡夫卡", authors=("村上春树",))
+        _write_epub2(shelf / "book_b.epub", title="北岛诗选", author="北岛")
+        items = collect_bookshelf_items(shelf)
+        assert len(items) == 2
+
+        server = LanBookShareServer(
+            items,
+            bind_host="127.0.0.1",
+            advertised_host="127.0.0.1",
+            port=0,
+            mode=ShareMode.BOOKSHELF,
+        )
+        session = server.start()
+        try:
+            # 1. HTML bookshelf page renders real OPF titles & authors
+            with urllib.request.urlopen(session.url, timeout=5) as resp:
+                assert resp.status == 200
+                html_body = resp.read().decode("utf-8")
+            assert "海边卡夫卡" in html_body
+            assert "村上春树" in html_body
+            assert "北岛诗选" in html_body
+
+            # 2. OPDS 1.2 XML feed is valid and consistent with bookshelf metadata
+            assert session.opds_url
+            with urllib.request.urlopen(session.opds_url, timeout=5) as resp:
+                assert resp.status == 200
+                opds_body = resp.read().decode("utf-8")
+            assert "海边卡夫卡" in opds_body
+            assert "村上春树" in opds_body
+            assert "北岛诗选" in opds_body
+
+            # 3. Real EPUB download returns exact byte-identical file
+            first_item = next(it for it in items if it.path.name == "book_a.epub")
+            base_url = f"http://{session.host}:{session.port}"
+            dl_url = f"{base_url}/download/{first_item.book_id}?token={session.token}"
+            with urllib.request.urlopen(dl_url, timeout=5) as resp:
+                assert resp.status == 200
+                downloaded = resp.read()
+            assert downloaded == epub1.read_bytes()
+
+            # 4. Cover endpoint returns exact PNG cover bytes
+            cover_url = f"{base_url}/cover/{first_item.book_id}?token={session.token}"
+            with urllib.request.urlopen(cover_url, timeout=5) as resp:
+                assert resp.status == 200
+                assert resp.read() == _TINY_PNG
+        finally:
+            server.stop()

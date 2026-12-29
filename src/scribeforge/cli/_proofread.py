@@ -111,6 +111,11 @@ def register_proofread_parsers(
         help="Explicit match_id(s) to skip.",
     )
     apply_p.add_argument(
+        "--expected-digest",
+        default=None,
+        help="Optional book text digest from replace-preview to guard against concurrent manual edits.",
+    )
+    apply_p.add_argument(
         "--out",
         type=Path,
         default=None,
@@ -231,6 +236,7 @@ def run_proofread_command(args: argparse.Namespace, out: TextIO | None = None) -
                 scopes=args.scope or None,
                 selected_match_ids=args.include_id or None,
                 excluded_match_ids=args.exclude_id or None,
+                expected_digest=args.expected_digest,
                 output_bundle_path=args.out,
             )
             if args.json:

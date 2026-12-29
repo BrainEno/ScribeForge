@@ -9,8 +9,9 @@ Security & resilience guarantees:
 - Rejects XML documents containing ``<!DOCTYPE`` or ``<!ENTITY`` declarations
   before parsing (prevents XXE / Billion Laughs entity expansion).
 - Enforces strict uncompressed size limits on ``container.xml`` (64 KiB),
-  OPF package documents (512 KiB), and cover images (4 MiB).
-- Rejects Zip-Slip traversal paths (``..`` or leading ``/``).
+  OPF package documents (512 KiB), and cover images (4 MiB) BOTH before opening
+  and during streaming chunked reads (defeats forged-header Zip Bombs).
+- Rejects Zip-Slip traversal paths (``..``, encoded ``%2e%2e``, or leading ``/``).
 - Gracefully returns ``None`` on malformed, encrypted, or non-EPUB files so
   callers fall back cleanly to the filename.
 """
@@ -21,11 +22,13 @@ import posixpath
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import unquote
 from xml.etree import ElementTree
 
 _MAX_CONTAINER_XML_BYTES = 64 * 1024  # 64 KiB
 _MAX_OPF_XML_BYTES = 512 * 1024  # 512 KiB
 _MAX_COVER_BYTES = 4 * 1024 * 1024  # 4 MiB
+_STREAM_CHUNK_BYTES = 64 * 1024  # 64 KiB
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,10 +53,8 @@ class EpubOpfMetadata:
 
 def _safe_parse_xml(raw_bytes: bytes) -> ElementTree.Element | None:
     """Parse XML bytes only after rejecting DTD / entity declarations."""
-    upper_head = raw_bytes[:4096].upper()
-    if b"<!DOCTYPE" in upper_head or b"<!ENTITY" in upper_head:
-        return None
-    if b"<!ENTITY" in raw_bytes.upper():
+    upper_bytes = raw_bytes.upper()
+    if b"<!DOCTYPE" in upper_bytes or b"<!ENTITY" in upper_bytes:
         return None
     try:
         return ElementTree.fromstring(raw_bytes)
@@ -68,10 +69,21 @@ def _read_bounded_entry(zf: zipfile.ZipFile, member: str, max_bytes: int) -> byt
         return None
     if info.file_size <= 0 or info.file_size > max_bytes:
         return None
-    data = zf.read(info)
-    if len(data) > max_bytes:
+    chunks: list[bytes] = []
+    total_read = 0
+    with zf.open(info, "r") as stream:
+        while True:
+            remaining = max_bytes - total_read
+            chunk = stream.read(min(_STREAM_CHUNK_BYTES, remaining + 1))
+            if not chunk:
+                break
+            total_read += len(chunk)
+            if total_read > max_bytes:
+                return None
+            chunks.append(chunk)
+    if total_read <= 0:
         return None
-    return data
+    return b"".join(chunks)
 
 
 def _resolve_opf_path(zf: zipfile.ZipFile) -> str | None:
@@ -84,11 +96,11 @@ def _resolve_opf_path(zf: zipfile.ZipFile) -> str | None:
     rootfile = c_root.find(".//{*}rootfile")
     if rootfile is None:
         return None
-    opf_path = (rootfile.attrib.get("full-path") or "").strip().replace("\\", "/")
-    if not opf_path or opf_path.startswith("/") or ".." in opf_path.split("/"):
+    raw_path = unquote((rootfile.attrib.get("full-path") or "").strip()).replace("\\", "/")
+    if not raw_path or raw_path.startswith("/") or ".." in raw_path.split("/"):
         return None
-    normalized = posixpath.normpath(opf_path)
-    if normalized.startswith(("..", "/")):
+    normalized = posixpath.normpath(raw_path)
+    if normalized in (".", "..") or normalized.startswith(("../", "/")):
         return None
     return normalized
 
@@ -112,19 +124,19 @@ def _resolve_cover_entry(
         props = (item.attrib.get("properties") or "").split()
         item_id = (item.attrib.get("id") or "").strip()
         if "cover-image" in props or (cover_id and item_id == cover_id):
-            href = (item.attrib.get("href") or "").strip().replace("\\", "/")
+            href = unquote((item.attrib.get("href") or "").strip()).replace("\\", "/")
             media = (item.attrib.get("media-type") or "image/jpeg").strip()
             if href and media.startswith("image/"):
                 cover_href = href
                 cover_media = media
                 break
 
-    if not cover_href:
+    if not cover_href or cover_href.startswith("/") or ".." in cover_href.split("/"):
         return None, None, False
 
     opf_dir = posixpath.dirname(opf_path)
     target = posixpath.normpath(posixpath.join(opf_dir, cover_href))
-    if target.startswith(("..", "/")):
+    if target in (".", "..") or target.startswith(("../", "/")):
         return None, None, False
     try:
         info = zf.getinfo(target)

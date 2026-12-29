@@ -19,6 +19,8 @@ from scribeforge.domain.proofread_batch import (
     rollback_replace_batch,
 )
 from scribeforge.pipeline.proofread_workbench import (
+    HistoryCorruptionError,
+    _history_path_for,
     apply_replace_on_bundle,
     load_rollback_history,
     normalize_headings_on_bundle,
@@ -334,3 +336,135 @@ class TestProofreadWorkbenchAndCliEndToEnd:
         assert code == 0
         text_out = capsys.readouterr().out
         assert "Normalized" in text_out or "第一章" in text_out or "applied" in text_out.lower()
+
+    def test_three_sequential_batches_lifo_rollback_restart_and_manual_edit_guard(
+        self, tmp_path: Path
+    ) -> None:
+        bundle_path = tmp_path / "中文 书稿" / "book_v1.sfbundle"
+        export_sfbundle(_sample_book(), bundle_path)
+        initial_digest = compute_book_text_digest(restore_sfbundle(bundle_path).book)
+
+        # Apply 3 sequential batches
+        b1 = apply_replace_on_bundle(bundle_path, "普鲁费思", "普鲁费恩")
+        b2 = apply_replace_on_bundle(bundle_path, "酒吧", "酒馆")
+        b3 = apply_replace_on_bundle(bundle_path, "码头", "港口")
+        assert len({b1.rollback.batch_id, b2.rollback.batch_id, b3.rollback.batch_id}) == 3
+
+        # Simulate process restart: re-load history purely from disk
+        disk_history = load_rollback_history(bundle_path)
+        assert [entry.record.batch_id for entry in disk_history] == [
+            b1.rollback.batch_id,
+            b2.rollback.batch_id,
+            b3.rollback.batch_id,
+        ]
+
+        # Trying to roll back the 2nd batch out-of-order MUST fail and keep bundle intact
+        bytes_before_bad_rb = bundle_path.read_bytes()
+        with pytest.raises(ValueError, match="rollback rejected"):
+            rollback_bundle_batch(bundle_path, b2.rollback.batch_id)
+        assert bundle_path.read_bytes() == bytes_before_bad_rb
+
+        # Optimistic lock: preview digest then simulate a manual edit before apply -> rejected
+        preview = preview_replace_on_bundle_or_store("港口", "船坞", bundle_path=bundle_path)
+        current_restored = restore_sfbundle(bundle_path)
+        # Manually edit bundle
+        manual_book = VerifiedBook(
+            title=current_restored.book.title,
+            pages=(
+                VerifiedPage(
+                    page_index=1,
+                    printed_label="1",
+                    lines=("手动修改过的第一行",) + current_restored.book.pages[0].lines[1:],
+                    line_roles=current_restored.book.pages[0].line_roles,
+                ),
+                current_restored.book.pages[1],
+            ),
+            chapters=current_restored.book.chapters,
+        )
+        export_sfbundle(manual_book, bundle_path, metadata=current_restored.metadata)
+
+        # Apply with stale expected_digest must be rejected
+        with pytest.raises(ValueError, match="modified after preview"):
+            apply_replace_on_bundle(
+                bundle_path,
+                "港口",
+                "船坞",
+                expected_digest=preview.source_digest,
+            )
+
+        # Rollback after manual edit must also be rejected cleanly
+        with pytest.raises(ValueError, match="rollback rejected"):
+            rollback_bundle_batch(bundle_path, b3.rollback.batch_id)
+
+        # Restore pre-manual-edit bytes and verify full 3-batch LIFO rollback succeeds
+        bundle_path.write_bytes(bytes_before_bad_rb)
+        rollback_bundle_batch(bundle_path, b3.rollback.batch_id)
+        rollback_bundle_batch(bundle_path, b2.rollback.batch_id)
+        rollback_bundle_batch(bundle_path, b1.rollback.batch_id)
+        assert compute_book_text_digest(restore_sfbundle(bundle_path).book) == initial_digest
+
+    def test_corrupted_history_and_write_interruption_never_damage_bundle_and_isolation(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import scribeforge.pipeline.proofread_workbench as wb_mod
+
+        # 1. Corrupted rollback history file must fail BEFORE touching the bundle
+        bundle_a = tmp_path / "book_a.sfbundle"
+        bundle_b = tmp_path / "book_b.sfbundle"
+        export_sfbundle(_sample_book(), bundle_a)
+        export_sfbundle(_sample_book(), bundle_b)
+        orig_a_bytes = bundle_a.read_bytes()
+
+        hist_a = _history_path_for(bundle_a)
+        hist_a.write_text("{corrupted json!!!", encoding="utf-8")
+        with pytest.raises(HistoryCorruptionError):
+            apply_replace_on_bundle(bundle_a, "普鲁费思", "普鲁费恩")
+        assert bundle_a.read_bytes() == orig_a_bytes
+
+        # 2. Bundle isolation: bundle_b is completely unaffected by bundle_a's corrupted history
+        b_batch = apply_replace_on_bundle(bundle_b, "普鲁费思", "普鲁费恩")
+        assert b_batch.rollback.applied_count == 4
+        assert len(load_rollback_history(bundle_b)) == 1
+        assert _history_path_for(bundle_a) != _history_path_for(bundle_b)
+
+        # 3. Write interruption during history save restores original bundle bytes atomically
+        orig_b_bytes = bundle_b.read_bytes()
+
+        def fail_history_save(*_args: object, **_kwargs: object) -> Path:
+            raise OSError("simulated power loss during history write")
+
+        monkeypatch.setattr(wb_mod, "save_rollback_history", fail_history_save)
+        with pytest.raises(OSError, match="simulated power loss"):
+            apply_replace_on_bundle(bundle_b, "酒吧", "酒馆")
+        assert bundle_b.read_bytes() == orig_b_bytes
+
+    def test_cli_proofread_expected_digest_and_error_exit_codes(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        bundle_path = tmp_path / "err_test.sfbundle"
+        export_sfbundle(_sample_book(), bundle_path)
+
+        # Wrong expected_digest returns EXIT_FATAL (non-zero) and writes error to stderr
+        code = main(
+            [
+                "proofread",
+                "replace-apply",
+                "--bundle",
+                str(bundle_path),
+                "--pattern",
+                "普鲁费思",
+                "--replacement",
+                "普鲁费恩",
+                "--expected-digest",
+                "0" * 64,
+            ]
+        )
+        assert code != 0
+        captured = capsys.readouterr()
+        assert "modified after preview" in captured.err
+        assert captured.out == ""
+
+        # Missing bundle returns non-zero with clean stderr error
+        code2 = main(["proofread", "scan", "--bundle", str(tmp_path / "missing.sfbundle")])
+        assert code2 != 0
+        assert capsys.readouterr().err.strip() != ""
