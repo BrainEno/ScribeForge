@@ -220,7 +220,7 @@ class _SimulatedBookPageBackground extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return DecoratedBox(
-      decoration: const BoxDecoration(color: Color(0xFFF9F6EE)),
+      decoration: const BoxDecoration(color: ScribePalette.surfaceRaised),
       child: CustomPaint(
         painter: _SimulatedPageTextPainter(pageNumber: pageNumber),
       ),
@@ -410,7 +410,7 @@ class _IgnoreRegionsOverlayPainter extends CustomPainter {
           text: label,
           style: const TextStyle(
             color: ScribePalette.onImage,
-            fontSize: 10,
+            fontSize: ScribeType.micro,
             fontWeight: FontWeight.w600,
           ),
         ),

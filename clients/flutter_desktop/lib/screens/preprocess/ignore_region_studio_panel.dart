@@ -468,7 +468,7 @@ class _IgnoreRegionStudioPanelState extends State<IgnoreRegionStudioPanel> {
                 color: region.enabled
                     ? region.category.accentColor
                     : ScribePalette.border,
-                borderRadius: BorderRadius.circular(3),
+                borderRadius: BorderRadius.circular(ScribeRadii.chip),
               ),
             ),
             const SizedBox(width: ScribeSpacing.x2),

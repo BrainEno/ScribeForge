@@ -24,60 +24,68 @@ from ._base import _SQLiteStoreBase
 
 def migrate_ignore_regions_v25(connection: sqlite3.Connection) -> None:
     """Create ``project_ignore_regions`` and ``ignore_region_audit_log`` tables."""
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS project_ignore_regions (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-            region_id TEXT NOT NULL,
-            name TEXT NOT NULL,
-            x0 REAL NOT NULL CHECK(x0 >= 0.0 AND x0 < 1.0),
-            y0 REAL NOT NULL CHECK(y0 >= 0.0 AND y0 < 1.0),
-            x1 REAL NOT NULL CHECK(x1 > x0 AND x1 <= 1.0),
-            y1 REAL NOT NULL CHECK(y1 > y0 AND y1 <= 1.0),
-            scope_kind TEXT NOT NULL CHECK(scope_kind IN ('all', 'odd', 'even', 'first', 'last', 'ranges')),
-            scope_ranges TEXT NOT NULL DEFAULT '',
-            category TEXT NOT NULL DEFAULT 'custom',
-            enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
-            match_strategy TEXT NOT NULL DEFAULT 'line_coverage',
-            min_coverage REAL NOT NULL DEFAULT 0.5 CHECK(min_coverage > 0.0 AND min_coverage <= 1.0),
-            margin_tolerance REAL NOT NULL DEFAULT 0.005 CHECK(margin_tolerance >= 0.0 AND margin_tolerance <= 0.25),
-            fill_mode TEXT NOT NULL DEFAULT 'paper_tone',
-            notes TEXT NOT NULL DEFAULT '',
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            UNIQUE(project_id, region_id)
+    connection.execute("SAVEPOINT ignore_regions_v25")
+    try:
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS project_ignore_regions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                region_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                x0 REAL NOT NULL CHECK(x0 >= 0.0 AND x0 < 1.0),
+                y0 REAL NOT NULL CHECK(y0 >= 0.0 AND y0 < 1.0),
+                x1 REAL NOT NULL CHECK(x1 > x0 AND x1 <= 1.0),
+                y1 REAL NOT NULL CHECK(y1 > y0 AND y1 <= 1.0),
+                scope_kind TEXT NOT NULL CHECK(scope_kind IN ('all', 'odd', 'even', 'first', 'last', 'ranges')),
+                scope_ranges TEXT NOT NULL DEFAULT '',
+                category TEXT NOT NULL DEFAULT 'custom',
+                enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+                match_strategy TEXT NOT NULL DEFAULT 'line_coverage',
+                min_coverage REAL NOT NULL DEFAULT 0.5 CHECK(min_coverage > 0.0 AND min_coverage <= 1.0),
+                margin_tolerance REAL NOT NULL DEFAULT 0.005 CHECK(margin_tolerance >= 0.0 AND margin_tolerance <= 0.25),
+                fill_mode TEXT NOT NULL DEFAULT 'paper_tone',
+                notes TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(project_id, region_id)
+            )
+            """
         )
-        """
-    )
-    connection.execute(
-        """
-        CREATE INDEX IF NOT EXISTS idx_project_ignore_regions_project
-        ON project_ignore_regions(project_id, enabled)
-        """
-    )
-    connection.execute(
-        """
-        CREATE TABLE IF NOT EXISTS ignore_region_audit_log (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-            page_index INTEGER NOT NULL CHECK(page_index >= 0),
-            line_index INTEGER NOT NULL CHECK(line_index >= 0),
-            region_id TEXT NOT NULL,
-            region_name TEXT NOT NULL,
-            category TEXT NOT NULL,
-            coverage_ratio REAL NOT NULL CHECK(coverage_ratio >= 0.0 AND coverage_ratio <= 1.0),
-            line_text TEXT NOT NULL,
-            applied_at TEXT NOT NULL
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_project_ignore_regions_project
+            ON project_ignore_regions(project_id, enabled)
+            """
         )
-        """
-    )
-    connection.execute(
-        """
-        CREATE INDEX IF NOT EXISTS idx_ignore_region_audit_project_page
-        ON ignore_region_audit_log(project_id, page_index)
-        """
-    )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS ignore_region_audit_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                page_index INTEGER NOT NULL CHECK(page_index >= 0),
+                line_index INTEGER NOT NULL CHECK(line_index >= 0),
+                region_id TEXT NOT NULL,
+                region_name TEXT NOT NULL,
+                category TEXT NOT NULL,
+                coverage_ratio REAL NOT NULL CHECK(coverage_ratio >= 0.0 AND coverage_ratio <= 1.0),
+                line_text TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_ignore_region_audit_project_page
+            ON ignore_region_audit_log(project_id, page_index)
+            """
+        )
+        connection.execute("PRAGMA user_version = 25")
+    except Exception:
+        connection.execute("ROLLBACK TO ignore_regions_v25")
+        connection.execute("RELEASE ignore_regions_v25")
+        raise
+    connection.execute("RELEASE ignore_regions_v25")
 
 
 def _row_to_ignore_region(row: sqlite3.Row) -> IgnoreRegion:
