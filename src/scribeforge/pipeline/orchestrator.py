@@ -22,7 +22,10 @@ from scribeforge.domain.page_asset import PageAssetError, verify_page_asset
 from scribeforge.domain.preprocess import PreprocessSettings
 from scribeforge.domain.risk import assess_page, review_candidates
 from scribeforge.domain.scheduling import (
+    detect_available_ram_mib,
+    is_memory_allocation_error,
     per_page_vram_mib,
+    resolve_cpu_safe_workers,
     resolve_cpu_workers,
     resolve_page_worker_count,
 )
@@ -586,6 +589,60 @@ def _run_pages_parallel(
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 
+    # If any page failed with an OOM / OpenBLAS allocation error while running
+    # concurrently, tear down warm sessions and retry those pages serially once
+    # with single-threaded BLAS caps instead of failing the batch (issue #326).
+    oom_indices = [
+        idx
+        for idx, failure in enumerate(failures)
+        if failure is not None and is_memory_allocation_error(failure[1])
+    ]
+    if oom_indices and workers > 1:
+        retry_pages = [pages[idx].page_index + 1 for idx in oom_indices]
+        if event_log is not None:
+            event_log.emit(
+                "oom_serial_retry",
+                pages=retry_pages,
+                previous_workers=workers,
+            )
+        engines = (primary_engine, secondary_engine)
+        for engine in engines:
+            close_fn = getattr(engine, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:  # noqa: BLE001, S110 - best-effort memory release
+                    pass
+            override_fn = getattr(engine, "set_thread_limit_override", None)
+            if callable(override_fn):
+                override_fn(1)
+        try:
+            for idx in oom_indices:
+                raise_if_cancelled()
+                page = pages[idx]
+                retry_outcome, retry_failure = _run_one_page(
+                    store,
+                    project_id,
+                    page,
+                    primary_engine=primary_engine,
+                    secondary_engine=secondary_engine,
+                    reviewer=reviewer,
+                    crops_dir=crops_dir,
+                    preprocess=preprocess,
+                    event_log=event_log,
+                    tracker=tracker,
+                )
+                if retry_failure is None and retry_outcome is not None:
+                    outcomes[idx] = retry_outcome
+                    failures[idx] = None
+                elif retry_failure is not None:
+                    failures[idx] = retry_failure
+        finally:
+            for engine in engines:
+                override_fn = getattr(engine, "set_thread_limit_override", None)
+                if callable(override_fn):
+                    override_fn(None)
+
     ordered_outcomes = [o for o in outcomes if o is not None]
     ordered_failures = [f for f in failures if f is not None]
     return ordered_outcomes, ordered_failures
@@ -632,6 +689,13 @@ def process_book(
             workers,
             memory_budget_mib=gpu_memory_mib,
             per_page_vram_mib=per_page_vram_mib((primary_engine, secondary_engine)),
+        )
+    elif max_workers == 0 and workers > 1:
+        # Auto-selected CPU concurrency must respect available physical RAM and
+        # avoid spawning too many OpenBLAS-backed worker processes on Windows.
+        workers = resolve_cpu_safe_workers(
+            workers,
+            available_ram_mib=detect_available_ram_mib(),
         )
     pages = store.list_pages(project_id)
     if page_indexes is not None:

@@ -108,6 +108,9 @@ class AccelerationAdvice {
     this.warningsEn = const <String>[],
     this.installHintsZh = const <String>[],
     this.installHintsEn = const <String>[],
+    this.estimatedWorkerRamMb = 4096,
+    this.availableRamMb,
+    this.blasThreadsPerWorker = 1,
   });
 
   final String backendMode; // cuda | mps | directml | cpu
@@ -123,6 +126,9 @@ class AccelerationAdvice {
   final List<String> warningsEn;
   final List<String> installHintsZh;
   final List<String> installHintsEn;
+  final int estimatedWorkerRamMb;
+  final int? availableRamMb;
+  final int blasThreadsPerWorker;
 
   factory AccelerationAdvice.fromJson(Map<String, dynamic> json) {
     List<String> stringList(String key) {
@@ -145,6 +151,11 @@ class AccelerationAdvice {
       warningsEn: stringList('warnings_en'),
       installHintsZh: stringList('install_hints_zh'),
       installHintsEn: stringList('install_hints_en'),
+      estimatedWorkerRamMb:
+          (json['estimated_worker_ram_mb'] as num?)?.toInt() ?? 4096,
+      availableRamMb: (json['available_ram_mb'] as num?)?.toInt(),
+      blasThreadsPerWorker:
+          (json['blas_threads_per_worker'] as num?)?.toInt() ?? 1,
     );
   }
 
