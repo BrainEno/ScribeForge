@@ -198,3 +198,166 @@ def render_schedule_markdown(plan: SchedulePlan, *, workers: int) -> str:
             lines.append(f"| {wave} | {count} |")
         lines.append("")
     return "\n".join(lines)
+
+
+#: Conservative per-page host RAM cost (MiB) for dual-engine CPU OCR workers
+#: (MinerU + PaddleOCR model weights plus OpenBLAS/OMP scratch buffers).
+DEFAULT_CPU_PAGE_RAM_MIB = 4096
+
+#: Physical RAM reserved for the OS, desktop UI, and SQLite writes (MiB).
+MIN_OS_HEADROOM_MIB = 2048
+
+#: BLAS/OpenMP thread-pool environment variables bounded per OCR subprocess.
+BLAS_THREAD_ENV_VARS: tuple[str, ...] = (
+    "OPENBLAS_NUM_THREADS",
+    "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+)
+
+_MEMORY_ERROR_MARKERS: tuple[str, ...] = (
+    "openblas error: memory allocation",
+    "memory allocation still failed",
+    "unable to allocate",
+    "memoryerror",
+    "std::bad_alloc",
+    "cannot allocate memory",
+    "out of memory",
+    "not enough memory",
+    "cuda out of memory",
+)
+
+
+def is_memory_allocation_error(message: str) -> bool:
+    """Return True when a worker failure message indicates OOM or BLAS allocation failure."""
+    if not message:
+        return False
+    lowered = message.casefold()
+    return any(marker in lowered for marker in _MEMORY_ERROR_MARKERS)
+
+
+def detect_available_ram_mib() -> int | None:
+    """Return currently available physical RAM in MiB, or ``None`` if unavailable."""
+    import sys
+
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            class _MemoryStatusEx(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            stat = _MemoryStatusEx()
+            stat.dwLength = ctypes.sizeof(_MemoryStatusEx)
+            windll = getattr(ctypes, "windll", None)
+            if windll is not None and windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                return max(256, int(stat.ullAvailPhys) // (1024 * 1024))
+        except (OSError, AttributeError, ValueError):
+            return None
+        return None
+    if sys.platform.startswith("linux"):
+        try:
+            with open("/proc/meminfo", encoding="utf-8") as handle:
+                for line in handle:
+                    if line.startswith("MemAvailable:"):
+                        parts = line.split()
+                        if len(parts) >= 2:
+                            return max(256, int(parts[1]) // 1024)
+        except (OSError, ValueError):
+            return None
+    return None
+
+
+def resolve_cpu_memory_budget_mib(
+    available_ram_mib: int | None,
+    *,
+    headroom_mib: int = MIN_OS_HEADROOM_MIB,
+) -> int | None:
+    """Compute usable RAM budget for CPU OCR workers after reserving OS headroom."""
+    if available_ram_mib is None:
+        return None
+    if available_ram_mib < 1:
+        raise ValueError(f"available_ram_mib must be >= 1 when set, got {available_ram_mib}")
+    return max(1024, available_ram_mib - max(0, headroom_mib))
+
+
+def resolve_cpu_safe_workers(
+    cpu_workers: int,
+    *,
+    available_ram_mib: int | None,
+    os_name: str | None = None,
+    per_page_ram_mib: int = DEFAULT_CPU_PAGE_RAM_MIB,
+) -> int:
+    """Cap CPU-mode OCR worker count by available physical RAM and OS stability limits.
+
+    On Windows CPU hosts, each concurrent dual-engine worker holds its own
+    Python runtime, model weights, and OpenBLAS buffers; keeping auto-selected
+    workers capped at 2 prevents address-space fragmentation and OpenBLAS
+    allocation failures (issue #326).
+    """
+    if cpu_workers < 1:
+        raise ValueError(f"cpu_workers must be >= 1, got {cpu_workers}")
+    if per_page_ram_mib < 1:
+        raise ValueError(f"per_page_ram_mib must be >= 1, got {per_page_ram_mib}")
+    resolved_os = (os_name or ("windows" if os.name == "nt" else "posix")).lower()
+    budget = resolve_cpu_memory_budget_mib(available_ram_mib)
+    workers = resolve_page_worker_count(
+        cpu_workers,
+        memory_budget_mib=budget,
+        per_page_vram_mib=per_page_ram_mib,
+    )
+    if resolved_os == "windows":
+        workers = min(workers, 2)
+    return max(1, workers)
+
+
+def resolve_blas_thread_limits(
+    *,
+    cpu_cores: int | None = None,
+    workers: int = 1,
+    available_ram_mib: int | None = None,
+    os_name: str | None = None,
+) -> dict[str, str]:
+    """Derive safe BLAS/OpenMP thread-pool caps for OCR worker subprocesses."""
+    cores = max(1, cpu_cores if cpu_cores is not None else (os.cpu_count() or 1))
+    worker_count = max(1, workers)
+    resolved_os = (os_name or ("windows" if os.name == "nt" else "posix")).lower()
+
+    threads = max(1, cores // worker_count)
+    if available_ram_mib is not None:
+        if available_ram_mib < 6144:
+            threads = 1
+        elif available_ram_mib < 12288:
+            threads = min(threads, 2)
+    if resolved_os == "windows":
+        threads = min(threads, 2)
+
+    # OpenBLAS pre-allocates per-thread scratch buffers eagerly on Windows and
+    # fails with "Memory allocation still failed after 10 retries" under load.
+    openblas_threads = (
+        1
+        if (
+            resolved_os == "windows"
+            and (worker_count > 1 or (available_ram_mib is not None and available_ram_mib < 16384))
+        )
+        else threads
+    )
+    omp_str = str(threads)
+    return {
+        "OPENBLAS_NUM_THREADS": str(openblas_threads),
+        "OMP_NUM_THREADS": omp_str,
+        "MKL_NUM_THREADS": omp_str,
+        "NUMEXPR_NUM_THREADS": omp_str,
+        "VECLIB_MAXIMUM_THREADS": omp_str,
+    }

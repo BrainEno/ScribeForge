@@ -39,6 +39,8 @@ class EnvironmentDiagnosticsPanel extends StatelessWidget {
         '- **Hardware**: ${hw.cpuCores} cores, ${hw.ramGb.toStringAsFixed(1)} GB RAM, ${hw.freeDiskGb.toStringAsFixed(1)} GB free disk',
       if (rec != null)
         '- **Acceleration**: ${rec.backendBadgeLabel} (${rec.tier}), workers=${rec.workerConcurrency}, batch=${rec.batchSize}',
+      if (rec != null && rec.backendMode == 'cpu')
+        '- **CPU Memory Guard**: est_worker_ram=${(rec.estimatedWorkerRamMb / 1024).toStringAsFixed(1)} GB, available_ram=${rec.availableRamMb == null ? 'unknown' : '${(rec.availableRamMb! / 1024).toStringAsFixed(1)} GB'}, OPENBLAS_NUM_THREADS=${rec.blasThreadsPerWorker}',
       if (activeMirror != null)
         '- **Mirror Preset**: ${activeMirror!.presetId} (${activeMirror!.pypiIndexUrl})',
     ];
@@ -120,6 +122,8 @@ class EnvironmentDiagnosticsPanel extends StatelessWidget {
             title: '本机 GPU / CPU 加速策略',
             detail: rec == null
                 ? '尚未运行硬件检测（点击右上角「打开配置向导」自动评估）'
+                : rec.backendMode == 'cpu'
+                ? '${rec.backendBadgeLabel} · 安全并发 ${rec.workerConcurrency}（单 worker 预计 ${(rec.estimatedWorkerRamMb / 1024).toStringAsFixed(1)} GB RAM，OPENBLAS_NUM_THREADS=${rec.blasThreadsPerWorker}）'
                 : '${rec.backendBadgeLabel} · 推荐 ${rec.workerConcurrency} 线程 · ${rec.summaryZh}',
           ),
           const Divider(height: 16),
