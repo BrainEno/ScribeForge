@@ -30,6 +30,7 @@ from scribeforge.pipeline.ignore_regions_workbench import (
     remove_region,
     render_page_mask_preview,
     suggest_regions,
+    sync_regions,
     toggle_region,
 )
 
@@ -218,6 +219,21 @@ def register_ignore_regions_parsers(
     )
     ro_p.add_argument("--json", action="store_true", help="Emit JSON mask report.")
     ro_p.set_defaults(func=run_ignore_regions_command)
+
+    # 11. sync
+    sync_p = ir_sub.add_parser(
+        "sync",
+        help="Atomically replace all persisted ignore regions from a JSON list file.",
+    )
+    _add_target_args(sync_p)
+    sync_p.add_argument(
+        "--regions-json",
+        type=Path,
+        required=True,
+        help="Path to JSON file containing a list of serialized IgnoreRegion objects.",
+    )
+    sync_p.add_argument("--json", action="store_true", help="Emit JSON sync result.")
+    sync_p.set_defaults(func=run_ignore_regions_command)
 
 
 def run_ignore_regions_command(args: argparse.Namespace, out: TextIO | None = None) -> int:
@@ -450,6 +466,40 @@ def run_ignore_regions_command(args: argparse.Namespace, out: TextIO | None = No
                     f"{report['mask_report']['total_masked_area_ratio'] * 100:.1f}% area)",
                     file=stream,
                 )
+            return EXIT_OK
+
+        if action == "sync":
+            raw_payload = json.loads(args.regions_json.read_text(encoding="utf-8"))
+            if isinstance(raw_payload, dict) and isinstance(raw_payload.get("regions"), list):
+                raw_items = raw_payload["regions"]
+            elif isinstance(raw_payload, list):
+                raw_items = raw_payload
+            else:
+                raise TypeError(
+                    "regions JSON must be a list of region objects or {'regions': [...]}"
+                )
+            parsed_regions = tuple(IgnoreRegion.from_dict(item) for item in raw_items)
+            saved_regions = sync_regions(
+                parsed_regions,
+                store_dir=args.store,
+                bundle_path=args.bundle,
+                project_id=args.project_id,
+            )
+            if args.json:
+                print(
+                    json.dumps(
+                        {
+                            "status": "synced",
+                            "count": len(saved_regions),
+                            "regions": [r.to_dict() for r in saved_regions],
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    ),
+                    file=stream,
+                )
+            else:
+                print(f"Synced {len(saved_regions)} ignore region(s).", file=stream)
             return EXIT_OK
 
         print(f"error: unknown ignore-regions action {action!r}", file=sys.stderr)

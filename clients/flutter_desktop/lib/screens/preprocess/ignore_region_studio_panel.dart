@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../models/ignore_region_models.dart';
 import '../../services/ignore_region_controller.dart';
+import '../../services/pro_analysis_service.dart';
 import '../../theme/scribe_theme.dart';
 import '../../widgets/ignore_region_canvas.dart';
 
@@ -13,6 +14,7 @@ import '../../widgets/ignore_region_canvas.dart';
 /// - Odd/even/all/first/last page scope parity controls
 /// - Area safety ceiling monitor (35% warning, 60% hard guard)
 /// - Full undo/redo history and region inspector list
+/// - Optional SQLite project sync via [ProAnalysisService]
 class IgnoreRegionStudioPanel extends StatefulWidget {
   const IgnoreRegionStudioPanel({
     super.key,
@@ -21,6 +23,10 @@ class IgnoreRegionStudioPanel extends StatefulWidget {
     this.impactSummary,
     this.onRegionsChanged,
     this.onApplyPressed,
+    this.service,
+    this.dbPath,
+    this.projectId,
+    this.totalPages,
   });
 
   final IgnoreRegionController? controller;
@@ -28,6 +34,10 @@ class IgnoreRegionStudioPanel extends StatefulWidget {
   final IgnoreImpactPreviewSummary? impactSummary;
   final ValueChanged<List<VisualIgnoreRegion>>? onRegionsChanged;
   final ValueChanged<List<VisualIgnoreRegion>>? onApplyPressed;
+  final ProAnalysisService? service;
+  final String? dbPath;
+  final int? projectId;
+  final int? totalPages;
 
   @override
   State<IgnoreRegionStudioPanel> createState() =>
@@ -37,17 +47,161 @@ class IgnoreRegionStudioPanel extends StatefulWidget {
 class _IgnoreRegionStudioPanelState extends State<IgnoreRegionStudioPanel> {
   late final IgnoreRegionController _internalController;
   bool _ownsController = false;
+  bool _busy = false;
+  String? _statusMessage;
+  String? _errorMessage;
+  IgnoreImpactPreviewSummary? _liveImpact;
 
   IgnoreRegionController get _ctrl => widget.controller ?? _internalController;
+  bool get _hasLiveStore =>
+      widget.dbPath != null && widget.dbPath!.trim().isNotEmpty;
+  ProAnalysisService get _svc => widget.service ?? ProAnalysisService();
 
   @override
   void initState() {
     super.initState();
     if (widget.controller == null) {
-      _internalController = IgnoreRegionController();
+      _internalController = IgnoreRegionController(
+        totalPages: widget.totalPages ?? 10,
+      );
       _ownsController = true;
+    } else if (widget.totalPages != null && widget.totalPages! > 0) {
+      widget.controller!.setTotalPages(widget.totalPages!);
     }
     _ctrl.addListener(_onControllerChanged);
+    if (_hasLiveStore) {
+      _loadFromProject();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant IgnoreRegionStudioPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.totalPages != null &&
+        widget.totalPages != oldWidget.totalPages &&
+        widget.totalPages! > 0) {
+      _ctrl.setTotalPages(widget.totalPages!);
+    }
+  }
+
+  Future<void> _loadFromProject() async {
+    if (!_hasLiveStore || _busy) return;
+    setState(() {
+      _busy = true;
+      _errorMessage = null;
+      _statusMessage = '正在从 SQLite 项目库加载忽略区域…';
+    });
+    try {
+      final List<VisualIgnoreRegion> loaded = await _svc.loadIgnoreRegions(
+        storePath: widget.dbPath!,
+        projectId: widget.projectId,
+      );
+      if (!mounted) return;
+      _ctrl.replaceRegions(loaded);
+      setState(() {
+        _busy = false;
+        _statusMessage = '已加载 ${loaded.length} 个项目忽略区域。';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _errorMessage = '加载忽略区域失败：$e';
+      });
+    }
+  }
+
+  Future<void> _syncToProject() async {
+    if (!_hasLiveStore || _busy) return;
+    setState(() {
+      _busy = true;
+      _errorMessage = null;
+      _statusMessage = '正在原子保存到项目库…';
+    });
+    try {
+      final List<VisualIgnoreRegion> saved = await _svc.syncIgnoreRegions(
+        storePath: widget.dbPath!,
+        projectId: widget.projectId,
+        regions: _ctrl.regions.toList(growable: false),
+      );
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _statusMessage = '已原子保存 ${saved.length} 个忽略区域，导出与组装将自动生效。';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _errorMessage = '保存忽略区域失败：$e';
+      });
+    }
+  }
+
+  Future<void> _previewImpact() async {
+    if (!_hasLiveStore || _busy) return;
+    setState(() {
+      _busy = true;
+      _errorMessage = null;
+      _statusMessage = '正在同步并预演全书 OCR 影响…';
+    });
+    try {
+      await _svc.syncIgnoreRegions(
+        storePath: widget.dbPath!,
+        projectId: widget.projectId,
+        regions: _ctrl.regions.toList(growable: false),
+      );
+      final IgnoreImpactPreviewSummary summary = await _svc
+          .previewIgnoreRegionsImpact(
+            storePath: widget.dbPath!,
+            projectId: widget.projectId,
+          );
+      if (!mounted) return;
+      setState(() {
+        _liveImpact = summary;
+        _busy = false;
+        _statusMessage =
+            '预演完成：将过滤 ${summary.totalExcludedLines}/${summary.totalLinesBefore} 行。';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _errorMessage = '预演忽略区域影响失败：$e';
+      });
+    }
+  }
+
+  Future<void> _autoSuggest() async {
+    if (!_hasLiveStore || _busy) return;
+    setState(() {
+      _busy = true;
+      _errorMessage = null;
+      _statusMessage = '正在自动聚类页眉/页脚候选区域…';
+    });
+    try {
+      final List<VisualIgnoreRegion> suggested = await _svc
+          .suggestIgnoreRegions(
+            storePath: widget.dbPath!,
+            projectId: widget.projectId,
+          );
+      if (!mounted) return;
+      for (final VisualIgnoreRegion region in suggested) {
+        _ctrl.upsertRegion(region);
+      }
+      setState(() {
+        _busy = false;
+        _statusMessage = suggested.isEmpty
+            ? '未发现高频重复页眉/页脚候选区。'
+            : '已自动添加 ${suggested.length} 个高频噪声候选区域。';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _errorMessage = '自动发现候选区失败：$e';
+      });
+    }
   }
 
   @override
@@ -93,6 +247,10 @@ class _IgnoreRegionStudioPanelState extends State<IgnoreRegionStudioPanel> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           _buildHeaderRow(areaPct, safetyBg, safetyFg, overCeiling),
+          if (_hasLiveStore) ...<Widget>[
+            const SizedBox(height: ScribeSpacing.x2),
+            _buildProjectSyncBar(),
+          ],
           const SizedBox(height: ScribeSpacing.x3),
           _buildPresetStrip(),
           const SizedBox(height: ScribeSpacing.x3),
@@ -341,8 +499,74 @@ class _IgnoreRegionStudioPanelState extends State<IgnoreRegionStudioPanel> {
     );
   }
 
+  Widget _buildProjectSyncBar() {
+    final bool hasError = _errorMessage != null;
+    return Container(
+      key: const Key('ignore_project_sync_bar'),
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(
+        horizontal: ScribeSpacing.x3,
+        vertical: ScribeSpacing.x2,
+      ),
+      decoration: BoxDecoration(
+        color: hasError
+            ? ScribePalette.sealVermilion.withValues(alpha: 0.10)
+            : ScribePalette.surfaceMuted,
+        borderRadius: BorderRadius.circular(ScribeRadii.control),
+        border: Border.all(
+          color: hasError ? ScribePalette.sealVermilion : ScribePalette.border,
+        ),
+      ),
+      child: Wrap(
+        spacing: ScribeSpacing.x2,
+        runSpacing: ScribeSpacing.x15,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: <Widget>[
+          Icon(
+            hasError ? Icons.error_outline : Icons.storage_outlined,
+            size: 16,
+            color: hasError
+                ? ScribePalette.sealVermilion
+                : ScribePalette.forest,
+          ),
+          Text(
+            _errorMessage ?? _statusMessage ?? '已连接真实 SQLite 项目库',
+            style: TextStyle(
+              fontSize: ScribeType.caption,
+              color: hasError ? ScribePalette.sealVermilion : ScribePalette.ink,
+            ),
+          ),
+          OutlinedButton.icon(
+            key: const Key('ignore_sync_reload_btn'),
+            onPressed: _busy ? null : _loadFromProject,
+            icon: const Icon(Icons.refresh, size: 15),
+            label: const Text('重新加载'),
+          ),
+          OutlinedButton.icon(
+            key: const Key('ignore_sync_suggest_btn'),
+            onPressed: _busy ? null : _autoSuggest,
+            icon: const Icon(Icons.auto_fix_high_outlined, size: 15),
+            label: const Text('自动发现页眉页脚'),
+          ),
+          OutlinedButton.icon(
+            key: const Key('ignore_sync_preview_btn'),
+            onPressed: _busy ? null : _previewImpact,
+            icon: const Icon(Icons.preview_outlined, size: 15),
+            label: const Text('预演全书影响'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildInspectorPane(bool overCeiling) {
     final List<VisualIgnoreRegion> allRegions = _ctrl.regions.toList();
+    final IgnoreImpactPreviewSummary? effectiveImpact =
+        _liveImpact ?? widget.impactSummary;
+    final bool canApply =
+        !overCeiling &&
+        !_busy &&
+        (widget.onApplyPressed != null || _hasLiveStore);
     return Container(
       padding: const EdgeInsets.all(ScribeSpacing.x3),
       decoration: BoxDecoration(
@@ -373,9 +597,9 @@ class _IgnoreRegionStudioPanelState extends State<IgnoreRegionStudioPanel> {
                 ),
             ],
           ),
-          if (widget.impactSummary != null) ...<Widget>[
+          if (effectiveImpact != null) ...<Widget>[
             const SizedBox(height: ScribeSpacing.x15),
-            _buildImpactBanner(widget.impactSummary!),
+            _buildImpactBanner(effectiveImpact),
           ],
           const SizedBox(height: ScribeSpacing.x2),
           if (allRegions.isEmpty)
@@ -406,9 +630,15 @@ class _IgnoreRegionStudioPanelState extends State<IgnoreRegionStudioPanel> {
           const SizedBox(height: ScribeSpacing.x3),
           FilledButton.icon(
             key: const Key('ignore_apply_btn'),
-            onPressed: overCeiling || widget.onApplyPressed == null
+            onPressed: !canApply
                 ? null
-                : () => widget.onApplyPressed?.call(allRegions),
+                : () {
+                    if (widget.onApplyPressed != null) {
+                      widget.onApplyPressed!.call(allRegions);
+                    } else if (_hasLiveStore) {
+                      _syncToProject();
+                    }
+                  },
             icon: const Icon(Icons.check_circle_outline),
             label: Text(overCeiling ? '遮罩面积超限（>60%），禁止应用' : '保存并应用忽略区域'),
           ),

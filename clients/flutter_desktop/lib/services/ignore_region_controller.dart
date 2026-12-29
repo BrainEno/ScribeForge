@@ -346,4 +346,11 @@ class IgnoreRegionController extends ChangeNotifier {
     _selectedRegionId = _regions.isEmpty ? null : _regions.first.regionId;
     notifyListeners();
   }
+
+  void replaceRegions(List<VisualIgnoreRegion> nextRegions) {
+    _pushUndoSnapshot();
+    _regions = List<VisualIgnoreRegion>.from(nextRegions);
+    _selectedRegionId = _regions.isEmpty ? null : _regions.first.regionId;
+    notifyListeners();
+  }
 }

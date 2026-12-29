@@ -122,6 +122,27 @@ def load_regions(
     raise ValueError("either store_dir or bundle_path is required")
 
 
+def sync_regions(
+    regions: Sequence[IgnoreRegion],
+    *,
+    store_dir: Path | None = None,
+    bundle_path: Path | None = None,
+    project_id: int | None = None,
+) -> tuple[IgnoreRegion, ...]:
+    """Atomically replace all persisted ignore regions for a store or bundle."""
+    if store_dir is not None and bundle_path is not None:
+        raise ValueError("specify either store_dir or bundle_path, not both")
+    normalized = tuple(regions)
+    if store_dir is not None:
+        store, pid = _open_store(store_dir, project_id)
+        store.replace_project_ignore_regions(pid, normalized)
+        return store.list_ignore_regions(pid)
+    if bundle_path is not None:
+        _save_bundle_regions(bundle_path, normalized)
+        return normalized
+    raise ValueError("either store_dir or bundle_path is required")
+
+
 def add_or_update_region(
     region: IgnoreRegion,
     *,
