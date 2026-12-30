@@ -496,7 +496,42 @@ extension _WorkspaceOutput on _UnifiedWorkspaceState {
                   ),
           ),
         ),
+        const SizedBox(height: ScribeSpacing.x3),
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            key: const ValueKey('open-sfbundle-proofread-studio'),
+            icon: const Icon(Icons.inventory_2_outlined),
+            label: const Text('便携归档 (.sfbundle) 与 Sigil 批量校对工作室'),
+            onPressed: _busy ? null : _openSfBundleArchiveStudio,
+          ),
+        ),
       ],
+    );
+  }
+
+  Future<void> _openSfBundleArchiveStudio() async {
+    final store = _projectStorePath;
+    final defaultBundle = store != null && store.trim().isNotEmpty
+        ? '$store/book.sfbundle'
+        : '';
+    await showDialog<void>(
+      context: context,
+      builder: (_) => SfBundleArchiveDialog(
+        service: ProofreadArchiveService(
+          executor: _cliExecutor,
+          executable: _cliExecutable,
+        ),
+        storePath: store,
+        projectId: _projectStatus?.projectId,
+        initialTitle: _exportTitleController.text.trim(),
+        initialAuthor: _exportAuthorController.text.trim(),
+        initialLanguage: _exportLanguageController.text.trim().isEmpty
+            ? 'zh-CN'
+            : _exportLanguageController.text.trim(),
+        initialBundlePath: defaultBundle,
+        initialReexportEpubPath: _exportOutputController.text.trim(),
+      ),
     );
   }
 

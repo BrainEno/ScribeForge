@@ -58,6 +58,8 @@ import '../models/book_preflight_model.dart';
 import '../models/commercial_workspace_models.dart';
 import '../models/layout_structure_inspector.dart';
 import '../services/pro_analysis_service.dart';
+import '../services/proofread_archive_service.dart';
+import 'export/sfbundle_archive_dialog.dart';
 import 'export/distribution_readiness_panel.dart';
 import 'proofing/batch_proofing_studio_panel.dart';
 import 'studio/commercial_publishing_studio_screen.dart';

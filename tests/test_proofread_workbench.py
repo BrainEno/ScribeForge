@@ -468,3 +468,75 @@ class TestProofreadWorkbenchAndCliEndToEnd:
         code2 = main(["proofread", "scan", "--bundle", str(tmp_path / "missing.sfbundle")])
         assert code2 != 0
         assert capsys.readouterr().err.strip() != ""
+
+    def test_cli_proofread_history_lists_applied_and_reverted_batches(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        bundle_path = tmp_path / "history_test.sfbundle"
+        export_sfbundle(_sample_book(), bundle_path)
+
+        # 1. Empty history before any replacements
+        assert main(["proofread", "history", "--bundle", str(bundle_path), "--json"]) == 0
+        empty_payload = json.loads(capsys.readouterr().out)
+        assert empty_payload["count"] == 0
+        assert empty_payload["entries"] == []
+
+        # 2. Apply a replacement batch and inspect history
+        batch = apply_replace_on_bundle(bundle_path, "普鲁费思", "普鲁费恩")
+        assert main(["proofread", "history", "--bundle", str(bundle_path), "--json"]) == 0
+        after_apply = json.loads(capsys.readouterr().out)
+        assert after_apply["count"] == 1
+        entry = after_apply["entries"][0]
+        assert entry["reverted"] is False
+        assert entry["record"]["batch_id"] == batch.rollback.batch_id
+        assert entry["record"]["applied_count"] == 4
+
+        # 3. Roll back the batch and verify history marks it reverted
+        rollback_bundle_batch(bundle_path, batch.rollback.batch_id)
+        assert main(["proofread", "history", "--bundle", str(bundle_path), "--json"]) == 0
+        after_rb = json.loads(capsys.readouterr().out)
+        assert after_rb["count"] == 1
+        assert after_rb["entries"][0]["reverted"] is True
+        assert after_rb["entries"][0]["reverted_at"] is not None
+
+        # 4. Duplicate rollback of an already-reverted batch fails cleanly via CLI
+        dup_code = main(
+            [
+                "proofread",
+                "replace-rollback",
+                "--bundle",
+                str(bundle_path),
+                "--batch-id",
+                batch.rollback.batch_id,
+            ]
+        )
+        assert dup_code != 0
+        assert "already been reverted" in capsys.readouterr().err
+
+    def test_cli_proofread_cjk_space_path_corrupted_history_and_corrupted_store(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        # CJK + spaces directory path round-trip
+        cjk_dir = tmp_path / "中文 书库 目录"
+        cjk_dir.mkdir(parents=True)
+        bundle_path = cjk_dir / "V. 珍藏本 01.sfbundle"
+        export_sfbundle(_sample_book(), bundle_path)
+
+        assert main(["proofread", "scan", "--bundle", str(bundle_path), "--json"]) == 0
+        scan_payload = json.loads(capsys.readouterr().out)
+        assert scan_payload["total_pages"] == 2
+
+        # Corrupted rollback history sidecar returns EXIT_FATAL cleanly without crashing
+        hist_path = _history_path_for(bundle_path)
+        hist_path.write_text("{corrupted json", encoding="utf-8")
+        bad_hist_code = main(["proofread", "history", "--bundle", str(bundle_path), "--json"])
+        assert bad_hist_code != 0
+        assert "corrupted rollback history" in capsys.readouterr().err
+
+        # Corrupted SQLite store returns EXIT_FATAL cleanly (sqlite3.Error handled)
+        bad_store = tmp_path / "corrupt_store"
+        bad_store.mkdir()
+        (bad_store / "project.sqlite3").write_bytes(b"not a valid sqlite database")
+        bad_store_code = main(["proofread", "scan", "--store", str(bad_store), "--json"])
+        assert bad_store_code != 0
+        assert capsys.readouterr().err.strip() != ""
