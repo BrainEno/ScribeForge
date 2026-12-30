@@ -360,5 +360,147 @@ void main() {
         expect(find.textContaining('Sigil 级全书校对与批量替换工作台'), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'SigilProofreadWorkbenchPanel clears stale preview on path change and preserves apply result when history refresh fails',
+      (tester) async {
+        tester.view.physicalSize = const Size(1400, 1000);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final service = ProofreadArchiveService(
+          jsonRunner: (args) async {
+            if (args.contains('replace-preview')) {
+              return <String, dynamic>{
+                'plan_id': 'plan_large',
+                'book_title': '测试小说',
+                'source_digest': 'digest_1',
+                'pattern': '旧词',
+                'replacement': '新词',
+                'is_regex': false,
+                'case_sensitive': true,
+                'scopes': <String>['all'],
+                'match_count': 52,
+                'affected_page_count': 3,
+                'truncated': false,
+                'matches': List<Map<String, dynamic>>.generate(
+                  52,
+                  (i) => <String, dynamic>{
+                    'match_id': 'm$i',
+                    'page_index': 0,
+                    'line_index': i,
+                    'role': 'body',
+                    'matched_text': '旧词',
+                    'replacement_text': '新词',
+                    'context_before': '前',
+                    'context_after': '后',
+                    'line_before': '前旧词后',
+                    'line_after': '前新词后',
+                  },
+                ),
+              };
+            }
+            if (args.contains('replace-apply')) {
+              return <String, dynamic>{
+                'status': 'applied',
+                'batch_id': 'batch_ok_1',
+                'applied_count': 52,
+                'skipped_count': 0,
+                'before_digest': 'digest_1',
+                'after_digest': 'digest_2',
+              };
+            }
+            if (args.contains('history')) {
+              throw const ProofreadArchiveFailure(2, 'history sidecar locked');
+            }
+            return <String, dynamic>{};
+          },
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: SigilProofreadWorkbenchPanel(
+                  service: service,
+                  storePath: '/tmp/store',
+                  initialBundlePath: '/tmp/book_a.sfbundle',
+                ),
+              ),
+            ),
+          ),
+        );
+
+        // Preview 52 matches -> displays folding notice & select-all/clear-all
+        await tester.enterText(
+          find.byKey(const Key('proofread_pattern_field')),
+          '旧词',
+        );
+        await tester.enterText(
+          find.byKey(const Key('proofread_replacement_field')),
+          '新词',
+        );
+        await tester.pump();
+        await tester.tap(find.byKey(const Key('proofread_preview_button')));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('其余 2 条已折叠'), findsOneWidget);
+
+        // Changing bundle path clears stale preview plan
+        await tester.enterText(
+          find.byKey(const Key('proofread_bundle_path_field')),
+          '/tmp/book_b.sfbundle',
+        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining('其余 2 条已折叠'), findsNothing);
+
+        // Re-preview on book_b and apply -> apply succeeds even if history refresh throws
+        await tester.tap(find.byKey(const Key('proofread_preview_button')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('proofread_apply_button')));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('batch_ok_1'), findsOneWidget);
+        expect(find.textContaining('刷新回滚历史失败'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'SfBundleArchiveDialog clears stale verify report when bundle path changes',
+      (tester) async {
+        tester.view.physicalSize = const Size(1400, 1000);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+
+        final service = ProofreadArchiveService(
+          jsonRunner: (args) async => <String, dynamic>{
+            'valid': true,
+            'verified_entries': 5,
+            'errors': <dynamic>[],
+          },
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SfBundleArchiveDialog(
+                service: service,
+                storePath: '/tmp/store',
+                initialBundlePath: '/tmp/first.sfbundle',
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.byKey(const Key('sfbundle_verify_button')));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('完整性校验通过 (VALID)'), findsOneWidget);
+
+        await tester.enterText(
+          find.byKey(const Key('sfbundle_path_field')),
+          '/tmp/second.sfbundle',
+        );
+        await tester.pumpAndSettle();
+        expect(find.textContaining('完整性校验通过 (VALID)'), findsNothing);
+      },
+    );
   });
 }

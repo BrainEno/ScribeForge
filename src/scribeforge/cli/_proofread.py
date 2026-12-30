@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
 from pathlib import Path
 from typing import TextIO
@@ -346,6 +347,6 @@ def run_proofread_command(args: argparse.Namespace, out: TextIO | None = None) -
 
         print(f"error: unknown proofread action {action!r}", file=sys.stderr)
         return EXIT_FATAL
-    except (OSError, ValueError, KeyError) as exc:
+    except (OSError, ValueError, KeyError, sqlite3.Error) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_FATAL

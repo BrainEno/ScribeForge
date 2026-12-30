@@ -51,6 +51,7 @@ class _SigilProofreadWorkbenchPanelState
   final Set<String> _selectedScopes = <String>{};
 
   bool _busy = false;
+  int _requestGeneration = 0;
   String? _statusMessage;
   String? _errorMessage;
 
@@ -72,11 +73,50 @@ class _SigilProofreadWorkbenchPanelState
   }
 
   @override
+  void didUpdateWidget(covariant SigilProofreadWorkbenchPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final sourceChanged =
+        oldWidget.storePath != widget.storePath ||
+        oldWidget.projectId != widget.projectId ||
+        oldWidget.initialBundlePath != widget.initialBundlePath;
+    if (!sourceChanged) return;
+    _requestGeneration++;
+    if (oldWidget.initialBundlePath != widget.initialBundlePath &&
+        (widget.initialBundlePath?.trim().isNotEmpty ?? false)) {
+      _bundleController.text = widget.initialBundlePath!;
+    }
+    _useBundleSource =
+        (_bundleController.text.trim().isNotEmpty &&
+            oldWidget.initialBundlePath != widget.initialBundlePath) ||
+        (widget.storePath?.trim().isEmpty ?? true);
+    _busy = false;
+    _scanReport = null;
+    _previewPlan = null;
+    _excludedMatchIds.clear();
+    _history = const <ProofreadHistoryItem>[];
+    _statusMessage = null;
+    _errorMessage = null;
+  }
+
+  @override
   void dispose() {
+    _requestGeneration++;
     _bundleController.dispose();
     _patternController.dispose();
     _replacementController.dispose();
     super.dispose();
+  }
+
+  void _invalidateForSourceChange({bool clearScan = false}) {
+    _requestGeneration++;
+    _busy = false;
+    if (clearScan) {
+      _scanReport = null;
+    }
+    _previewPlan = null;
+    _excludedMatchIds.clear();
+    _history = const <ProofreadHistoryItem>[];
+    _errorMessage = null;
   }
 
   String? get _activeStorePath => _useBundleSource ? null : widget.storePath;
@@ -93,6 +133,7 @@ class _SigilProofreadWorkbenchPanelState
 
   Future<void> _runScan() async {
     if (_busy || !_hasValidSource) return;
+    final generation = ++_requestGeneration;
     setState(() {
       _busy = true;
       _errorMessage = null;
@@ -104,7 +145,7 @@ class _SigilProofreadWorkbenchPanelState
         bundlePath: _activeBundlePath,
         projectId: widget.projectId,
       );
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() {
         _scanReport = report;
         _activeSection = 0;
@@ -114,19 +155,22 @@ class _SigilProofreadWorkbenchPanelState
             '${report.scannoSuspicions.length} 处疑似错字。';
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() {
         _errorMessage = '全书扫描失败：$e';
         _statusMessage = null;
       });
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && generation == _requestGeneration) {
+        setState(() => _busy = false);
+      }
     }
   }
 
   Future<void> _runPreview() async {
     final pattern = _patternController.text;
     if (_busy || !_hasValidSource || pattern.isEmpty) return;
+    final generation = ++_requestGeneration;
     setState(() {
       _busy = true;
       _errorMessage = null;
@@ -143,7 +187,7 @@ class _SigilProofreadWorkbenchPanelState
         ignoreCase: _ignoreCase,
         scopes: _selectedScopes.toList(growable: false),
       );
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() {
         _previewPlan = plan;
         _excludedMatchIds.clear();
@@ -152,13 +196,15 @@ class _SigilProofreadWorkbenchPanelState
             '预演完成：命中 ${plan.matchCount} 处（涉及 ${plan.affectedPageCount} 页）。';
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() {
         _errorMessage = '预演替换失败：$e';
         _statusMessage = null;
       });
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && generation == _requestGeneration) {
+        setState(() => _busy = false);
+      }
     }
   }
 
@@ -174,6 +220,7 @@ class _SigilProofreadWorkbenchPanelState
       setState(() => _errorMessage = '请至少保留一条待替换命中项。');
       return;
     }
+    final generation = ++_requestGeneration;
     setState(() {
       _busy = true;
       _errorMessage = null;
@@ -190,33 +237,45 @@ class _SigilProofreadWorkbenchPanelState
         includeIds: selectedIds,
         expectedDigest: plan.sourceDigest,
       );
-      final updatedHistory = await widget.service.listHistory(
-        bundlePath: bundlePath,
-      );
-      if (!mounted) return;
+      List<ProofreadHistoryItem>? updatedHistory;
+      String? historyWarning;
+      try {
+        updatedHistory = await widget.service.listHistory(
+          bundlePath: bundlePath,
+        );
+      } catch (e) {
+        historyWarning = '替换已生效，但刷新回滚历史失败：$e';
+      }
+      if (!mounted || generation != _requestGeneration) return;
       setState(() {
         _previewPlan = null;
         _excludedMatchIds.clear();
-        _history = updatedHistory;
+        if (updatedHistory != null) {
+          _history = updatedHistory;
+        }
         _activeSection = 2;
+        _errorMessage = historyWarning;
         _statusMessage =
             '已应用 ${result.appliedCount} 处替换（跳过 ${result.skippedCount} 处），'
             '回滚批次 ID：${result.batchId}。';
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() {
         _errorMessage = '应用替换失败：$e';
         _statusMessage = null;
       });
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && generation == _requestGeneration) {
+        setState(() => _busy = false);
+      }
     }
   }
 
   Future<void> _normalizeHeadings({required bool apply}) async {
     final bundlePath = _bundleController.text.trim();
     if (_busy || bundlePath.isEmpty) return;
+    final generation = ++_requestGeneration;
     setState(() {
       _busy = true;
       _errorMessage = null;
@@ -228,12 +287,17 @@ class _SigilProofreadWorkbenchPanelState
         apply: apply,
       );
       List<ProofreadHistoryItem>? refreshedHistory;
+      String? historyWarning;
       if (apply) {
-        refreshedHistory = await widget.service.listHistory(
-          bundlePath: bundlePath,
-        );
+        try {
+          refreshedHistory = await widget.service.listHistory(
+            bundlePath: bundlePath,
+          );
+        } catch (e) {
+          historyWarning = '标题规范化已生效，但刷新回滚历史失败：$e';
+        }
       }
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() {
         _previewPlan = apply ? null : result.plan;
         _excludedMatchIds.clear();
@@ -241,24 +305,28 @@ class _SigilProofreadWorkbenchPanelState
           _history = refreshedHistory;
         }
         _activeSection = apply ? 2 : 1;
+        _errorMessage = historyWarning;
         _statusMessage = apply
             ? '已完成标题规范化（批次 ${result.batchId ?? '-'}）。'
             : '预演发现 ${result.plan.matchCount} 处章节标题可规范化。';
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() {
         _errorMessage = '章节标题规范化失败：$e';
         _statusMessage = null;
       });
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && generation == _requestGeneration) {
+        setState(() => _busy = false);
+      }
     }
   }
 
   Future<void> _loadHistory() async {
     final bundlePath = _bundleController.text.trim();
     if (_busy || bundlePath.isEmpty) return;
+    final generation = ++_requestGeneration;
     setState(() {
       _busy = true;
       _errorMessage = null;
@@ -266,26 +334,29 @@ class _SigilProofreadWorkbenchPanelState
     });
     try {
       final items = await widget.service.listHistory(bundlePath: bundlePath);
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() {
         _history = items;
         _activeSection = 2;
         _statusMessage = '已加载 ${items.length} 条替换批次记录。';
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() {
         _errorMessage = '读取回滚历史失败：$e';
         _statusMessage = null;
       });
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && generation == _requestGeneration) {
+        setState(() => _busy = false);
+      }
     }
   }
 
   Future<void> _rollbackBatch(String batchId) async {
     final bundlePath = _bundleController.text.trim();
     if (_busy || bundlePath.isEmpty) return;
+    final generation = ++_requestGeneration;
     setState(() {
       _busy = true;
       _errorMessage = null;
@@ -296,23 +367,34 @@ class _SigilProofreadWorkbenchPanelState
         bundlePath: bundlePath,
         batchId: batchId,
       );
-      final updatedHistory = await widget.service.listHistory(
-        bundlePath: bundlePath,
-      );
-      if (!mounted) return;
+      List<ProofreadHistoryItem>? updatedHistory;
+      String? historyWarning;
+      try {
+        updatedHistory = await widget.service.listHistory(
+          bundlePath: bundlePath,
+        );
+      } catch (e) {
+        historyWarning = '回滚已生效，但刷新回滚历史失败：$e';
+      }
+      if (!mounted || generation != _requestGeneration) return;
       setState(() {
-        _history = updatedHistory;
+        if (updatedHistory != null) {
+          _history = updatedHistory;
+        }
+        _errorMessage = historyWarning;
         _statusMessage =
             '已回滚批次 ${result.batchId}（恢复 ${result.revertedLines} 行）。';
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() {
         _errorMessage = '回滚批次失败：$e';
         _statusMessage = null;
       });
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && generation == _requestGeneration) {
+        setState(() => _busy = false);
+      }
     }
   }
 
@@ -363,14 +445,24 @@ class _SigilProofreadWorkbenchPanelState
                   selected: !_useBundleSource,
                   selectedColor: ScribePalette.mist,
                   onSelected: (widget.storePath?.trim().isNotEmpty ?? false)
-                      ? (_) => setState(() => _useBundleSource = false)
+                      ? (_) => setState(() {
+                          if (_useBundleSource) {
+                            _useBundleSource = false;
+                            _invalidateForSourceChange(clearScan: true);
+                          }
+                        })
                       : null,
                 ),
                 ChoiceChip(
                   label: const Text('.sfbundle 归档（支持原子写入与回滚）'),
                   selected: _useBundleSource,
                   selectedColor: ScribePalette.mist,
-                  onSelected: (_) => setState(() => _useBundleSource = true),
+                  onSelected: (_) => setState(() {
+                    if (!_useBundleSource) {
+                      _useBundleSource = true;
+                      _invalidateForSourceChange(clearScan: true);
+                    }
+                  }),
                 ),
               ],
             ),
@@ -378,7 +470,9 @@ class _SigilProofreadWorkbenchPanelState
             TextField(
               key: const Key('proofread_bundle_path_field'),
               controller: _bundleController,
-              onChanged: (_) => setState(() {}),
+              onChanged: (_) => setState(() {
+                _invalidateForSourceChange(clearScan: _useBundleSource);
+              }),
               decoration: const InputDecoration(
                 labelText: '.sfbundle 归档路径（用于写入替换、规范标题与回滚）',
                 hintText: '/path/to/book.sfbundle',
@@ -678,20 +772,41 @@ class _SigilProofreadWorkbenchPanelState
       );
     }
     final selectedCount = plan.matches.length - _excludedMatchIds.length;
+    const maxVisibleMatches = 50;
+    final hiddenMatches = plan.matches.length - maxVisibleMatches;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Row(
+        Wrap(
+          spacing: ScribeSpacing.x2,
+          runSpacing: ScribeSpacing.x2,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: <Widget>[
-            Expanded(
-              child: Text(
-                '命中 ${plan.matchCount} 处（已选 $selectedCount 处，涉及 ${plan.affectedPageCount} 页）',
-                style: const TextStyle(
-                  fontSize: ScribeType.label,
-                  fontWeight: FontWeight.w600,
-                  color: ScribePalette.ink,
-                ),
+            Text(
+              '命中 ${plan.matchCount} 处（已选 $selectedCount 处，涉及 ${plan.affectedPageCount} 页）',
+              style: const TextStyle(
+                fontSize: ScribeType.label,
+                fontWeight: FontWeight.w600,
+                color: ScribePalette.ink,
               ),
+            ),
+            TextButton(
+              key: const Key('proofread_select_all_button'),
+              onPressed: _busy || _excludedMatchIds.isEmpty
+                  ? null
+                  : () => setState(() => _excludedMatchIds.clear()),
+              child: const Text('全选'),
+            ),
+            TextButton(
+              key: const Key('proofread_clear_all_button'),
+              onPressed: _busy || selectedCount <= 0
+                  ? null
+                  : () => setState(() {
+                      _excludedMatchIds
+                        ..clear()
+                        ..addAll(plan.matches.map((m) => m.matchId));
+                    }),
+              child: const Text('取消全选'),
             ),
             FilledButton.icon(
               key: const Key('proofread_apply_button'),
@@ -703,8 +818,28 @@ class _SigilProofreadWorkbenchPanelState
             ),
           ],
         ),
+        if (!hasBundle) ...<Widget>[
+          const SizedBox(height: ScribeSpacing.x15),
+          const Text(
+            '提示：请先填写 .sfbundle 归档路径，才能执行原子写入与回滚。',
+            style: TextStyle(
+              fontSize: ScribeType.caption,
+              color: ScribePalette.mutedInk,
+            ),
+          ),
+        ],
+        if (hiddenMatches > 0) ...<Widget>[
+          const SizedBox(height: ScribeSpacing.x15),
+          Text(
+            '当前仅展示前 $maxVisibleMatches 条命中项（其余 $hiddenMatches 条已折叠，仍受全选/取消全选控制）。',
+            style: const TextStyle(
+              fontSize: ScribeType.caption,
+              color: ScribePalette.mutedInk,
+            ),
+          ),
+        ],
         const SizedBox(height: ScribeSpacing.x2),
-        ...plan.matches.take(50).map((match) {
+        ...plan.matches.take(maxVisibleMatches).map((match) {
           final checked = !_excludedMatchIds.contains(match.matchId);
           return CheckboxListTile(
             key: Key('proofread_match_${match.matchId}'),

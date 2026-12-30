@@ -50,6 +50,7 @@ class _SfBundleArchiveDialogState extends State<SfBundleArchiveDialog> {
   String _reexportLayout = 'chapter';
   int _activeTab = 0;
   bool _busy = false;
+  int _requestGeneration = 0;
   String? _errorMessage;
 
   SfBundleExportReport? _exportReport;
@@ -70,7 +71,26 @@ class _SfBundleArchiveDialogState extends State<SfBundleArchiveDialog> {
   }
 
   @override
+  void didUpdateWidget(covariant SfBundleArchiveDialog oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.storePath != widget.storePath ||
+        oldWidget.projectId != widget.projectId ||
+        oldWidget.initialBundlePath != widget.initialBundlePath) {
+      _requestGeneration++;
+      if (oldWidget.initialBundlePath != widget.initialBundlePath) {
+        _bundleOutController.text = widget.initialBundlePath;
+      }
+      _busy = false;
+      _errorMessage = null;
+      _exportReport = null;
+      _verifyReport = null;
+      _restoreReport = null;
+    }
+  }
+
+  @override
   void dispose() {
+    _requestGeneration++;
     _bundleOutController.dispose();
     _authorController.dispose();
     _languageController.dispose();
@@ -88,6 +108,7 @@ class _SfBundleArchiveDialogState extends State<SfBundleArchiveDialog> {
     final store = widget.storePath?.trim() ?? '';
     final outPath = _bundleOutController.text.trim();
     if (_busy || store.isEmpty || outPath.isEmpty) return;
+    final generation = ++_requestGeneration;
     setState(() {
       _busy = true;
       _errorMessage = null;
@@ -103,38 +124,44 @@ class _SfBundleArchiveDialogState extends State<SfBundleArchiveDialog> {
         publisher: _publisherController.text,
         isbn: _isbnController.text,
       );
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() => _exportReport = report);
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() => _errorMessage = '导出 .sfbundle 失败：$e');
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && generation == _requestGeneration) {
+        setState(() => _busy = false);
+      }
     }
   }
 
   Future<void> _verifyBundle() async {
     final bundlePath = _bundleOutController.text.trim();
     if (_busy || bundlePath.isEmpty) return;
+    final generation = ++_requestGeneration;
     setState(() {
       _busy = true;
       _errorMessage = null;
     });
     try {
       final report = await widget.service.verifyBundle(bundlePath: bundlePath);
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() => _verifyReport = report);
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() => _errorMessage = '校验 .sfbundle 失败：$e');
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && generation == _requestGeneration) {
+        setState(() => _busy = false);
+      }
     }
   }
 
   Future<void> _restoreBundle() async {
     final bundlePath = _bundleOutController.text.trim();
     if (_busy || bundlePath.isEmpty) return;
+    final generation = ++_requestGeneration;
     setState(() {
       _busy = true;
       _errorMessage = null;
@@ -146,13 +173,15 @@ class _SfBundleArchiveDialogState extends State<SfBundleArchiveDialog> {
         reexportEpubPath: epubOut.isEmpty ? null : epubOut,
         layout: _reexportLayout,
       );
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() => _restoreReport = report);
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || generation != _requestGeneration) return;
       setState(() => _errorMessage = '还原/重导出失败：$e');
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && generation == _requestGeneration) {
+        setState(() => _busy = false);
+      }
     }
   }
 
@@ -244,7 +273,13 @@ class _SfBundleArchiveDialogState extends State<SfBundleArchiveDialog> {
         TextField(
           key: const Key('sfbundle_path_field'),
           controller: _bundleOutController,
-          onChanged: (_) => setState(() {}),
+          onChanged: (_) => setState(() {
+            _requestGeneration++;
+            _busy = false;
+            _verifyReport = null;
+            _restoreReport = null;
+            _errorMessage = null;
+          }),
           decoration: const InputDecoration(
             labelText: '.sfbundle 归档文件路径',
             hintText: '/path/to/my_book.sfbundle',

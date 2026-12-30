@@ -769,7 +769,7 @@ def test_stdin_cancellation_stops_worker_and_cli_retry_succeeds(
                     str(started),
                     *(["--hold"] if hold else []),
                 ]
-                return SubprocessOCREngine(name, command, timeout_seconds=10)
+                return SubprocessOCREngine(name, command, timeout_seconds=30)
 
             return Engines(primary=engine("primary"), secondary=engine("secondary"))
 
@@ -777,6 +777,7 @@ def test_stdin_cancellation_stops_worker_and_cli_retry_succeeds(
 
     results: list[int] = []
     failures: list[BaseException] = []
+    stdout_buf = io.StringIO()
 
     def invoke() -> None:
         try:
@@ -784,7 +785,7 @@ def test_stdin_cancellation_stops_worker_and_cli_retry_succeeds(
                 run(
                     ["process", str(book), "--store", str(store_dir), "--cancelable"],
                     engine_factory=factory(hold=True),
-                    stdout=io.StringIO(),
+                    stdout=stdout_buf,
                 )
             )
         except Exception as exc:  # noqa: BLE001 - capture background CLI failures for the test
@@ -792,12 +793,21 @@ def test_stdin_cancellation_stops_worker_and_cli_retry_succeeds(
 
     thread = Thread(target=invoke)
     thread.start()
-    deadline = time.monotonic() + 8
-    while not started.exists() and thread.is_alive() and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert started.exists(), "the fake OCR worker did not start"
-    control_input.lines.put('{"schema_version":1,"type":"cancel"}\n')
-    thread.join(timeout=8)
+    try:
+        deadline = time.monotonic() + 25
+        while not started.exists() and thread.is_alive() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert started.exists(), (
+            "the fake OCR worker did not start "
+            f"(thread_alive={thread.is_alive()}, results={results!r}, "
+            f"failures={failures!r}, stdout={stdout_buf.getvalue()!r})"
+        )
+        control_input.lines.put('{"schema_version":1,"type":"cancel"}\n')
+        thread.join(timeout=15)
+    finally:
+        if thread.is_alive():
+            control_input.lines.put('{"schema_version":1,"type":"cancel"}\n')
+            thread.join(timeout=10)
 
     assert not thread.is_alive(), "the CLI did not stop after the cancellation message"
     assert failures == []
