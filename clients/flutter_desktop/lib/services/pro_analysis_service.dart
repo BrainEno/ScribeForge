@@ -8,6 +8,7 @@ import 'dart:io';
 
 import '../models/book_preflight_model.dart';
 import '../models/commercial_maturity_models.dart';
+import '../models/ignore_region_models.dart';
 import '../models/layout_structure_inspector.dart';
 import '../models/publishing_theme_catalog.dart';
 import '../models/scan_restoration_lab.dart';
@@ -176,12 +177,14 @@ class ProAnalysisService {
     List<String> subcommandArgs, {
     Set<int> acceptedExitCodes = const <int>{0},
     String? progressLabel,
+    bool allowList = false,
   }) {
     if (!serializeRequests) {
       return _executeJsonCommand(
         subcommandArgs,
         acceptedExitCodes: acceptedExitCodes,
         progressLabel: progressLabel,
+        allowList: allowList,
       );
     }
     final completer = Completer<Map<String, dynamic>>();
@@ -191,6 +194,7 @@ class ProAnalysisService {
           subcommandArgs,
           acceptedExitCodes: acceptedExitCodes,
           progressLabel: progressLabel,
+          allowList: allowList,
         );
         completer.complete(result);
       } catch (e, st) {
@@ -204,6 +208,7 @@ class ProAnalysisService {
     List<String> subcommandArgs, {
     Set<int> acceptedExitCodes = const <int>{0},
     String? progressLabel,
+    bool allowList = false,
   }) async {
     final args = <String>['-m', 'scribeforge', ...subcommandArgs];
     final fullCommand = <String>[pythonExecutable, ...args];
@@ -307,6 +312,9 @@ class ProAnalysisService {
       final decoded = jsonDecode(stdoutText);
       if (decoded is Map<String, dynamic>) {
         return decoded;
+      }
+      if (allowList && decoded is List<dynamic>) {
+        return <String, dynamic>{'items': decoded};
       }
       throw const FormatException('Expected JSON object from backend');
     } on FormatException catch (e) {
@@ -869,5 +877,124 @@ class ProAnalysisService {
       progressLabel: '正在计算分章校对速率与剩余 ETA…',
     );
     return ChapterVelocityReportModel.fromJson(decoded);
+  }
+
+  Future<List<VisualIgnoreRegion>> loadIgnoreRegions({
+    required String storePath,
+    int? projectId,
+    bool enabledOnly = false,
+  }) async {
+    final args = <String>[
+      'ignore-regions',
+      'list',
+      '--store',
+      storePath,
+      if (projectId != null) ...<String>['--project-id', '$projectId'],
+      if (enabledOnly) '--enabled-only',
+      '--json',
+    ];
+    final decoded = await _runJsonCommand(
+      args,
+      progressLabel: '正在读取项目忽略区域遮罩配置…',
+      allowList: true,
+    );
+    final rawItems = (decoded['items'] as List<dynamic>?) ?? const <dynamic>[];
+    return rawItems
+        .whereType<Map<String, dynamic>>()
+        .map(VisualIgnoreRegion.fromJson)
+        .toList(growable: false);
+  }
+
+  Future<List<VisualIgnoreRegion>> syncIgnoreRegions({
+    required String storePath,
+    int? projectId,
+    required List<VisualIgnoreRegion> regions,
+  }) async {
+    final tempDir = await Directory.systemTemp.createTemp(
+      'scribeforge_ignore_sync_',
+    );
+    final payloadFile = File('${tempDir.path}/regions.json');
+    try {
+      final encoded = jsonEncode(
+        regions.map((VisualIgnoreRegion r) => r.toJson()).toList(),
+      );
+      await payloadFile.writeAsString(encoded, flush: true);
+      final args = <String>[
+        'ignore-regions',
+        'sync',
+        '--store',
+        storePath,
+        if (projectId != null) ...<String>['--project-id', '$projectId'],
+        '--regions-json',
+        payloadFile.path,
+        '--json',
+      ];
+      final decoded = await _runJsonCommand(
+        args,
+        progressLabel: '正在原子保存忽略区域遮罩至项目库…',
+      );
+      final rawItems =
+          (decoded['regions'] as List<dynamic>?) ?? const <dynamic>[];
+      return rawItems
+          .whereType<Map<String, dynamic>>()
+          .map(VisualIgnoreRegion.fromJson)
+          .toList(growable: false);
+    } finally {
+      if (tempDir.existsSync()) {
+        await tempDir.delete(recursive: true);
+      }
+    }
+  }
+
+  Future<IgnoreImpactPreviewSummary> previewIgnoreRegionsImpact({
+    required String storePath,
+    int? projectId,
+  }) async {
+    final args = <String>[
+      'ignore-regions',
+      'preview',
+      '--store',
+      storePath,
+      if (projectId != null) ...<String>['--project-id', '$projectId'],
+      '--json',
+    ];
+    final decoded = await _runJsonCommand(
+      args,
+      progressLabel: '正在预演忽略区域对全书 OCR 行的影响…',
+    );
+    return IgnoreImpactPreviewSummary.fromJson(decoded);
+  }
+
+  Future<List<VisualIgnoreRegion>> suggestIgnoreRegions({
+    required String storePath,
+    int? projectId,
+  }) async {
+    final args = <String>[
+      'ignore-regions',
+      'suggest',
+      '--store',
+      storePath,
+      if (projectId != null) ...<String>['--project-id', '$projectId'],
+      '--json',
+    ];
+    final decoded = await _runJsonCommand(
+      args,
+      progressLabel: '正在自动聚类页眉/页脚/装订区候选遮罩…',
+      allowList: true,
+    );
+    final rawCandidates =
+        (decoded['items'] as List<dynamic>?) ??
+        (decoded['candidates'] as List<dynamic>?) ??
+        const <dynamic>[];
+    final results = <VisualIgnoreRegion>[];
+    for (final dynamic item in rawCandidates) {
+      if (item is Map<String, dynamic> &&
+          item['region'] is Map<String, dynamic>) {
+        results.add(
+          VisualIgnoreRegion.fromJson(item['region'] as Map<String, dynamic>),
+        );
+      }
+    }
+    return results;
   }
 }

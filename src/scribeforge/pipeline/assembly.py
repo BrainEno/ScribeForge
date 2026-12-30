@@ -25,6 +25,7 @@ from scribeforge.domain.content import (
     VerifiedInlineFigure,
     VerifiedPage,
 )
+from scribeforge.domain.ignore_regions import filter_verified_book_by_ignore_regions
 from scribeforge.domain.ocr import BlockType, BoundingBox, PageOCRResult
 from scribeforge.domain.page_asset import PageAssetError, verify_page_asset
 from scribeforge.domain.paragraphs import LineRole
@@ -92,6 +93,8 @@ def assemble_verified_content(
     *,
     policy: AcceptancePolicy = DEFAULT_POLICY,
     include_page_furniture: bool = False,
+    apply_ignore_regions: bool = True,
+    allow_high_severity_ignore_warnings: bool = False,
 ) -> VerifiedBook:
     """Assemble the accepted text of a project from its newest decisions.
 
@@ -304,7 +307,7 @@ def assemble_verified_content(
         # point a reader at a missing file.
         if chapter.start_page_index in exportable
     )
-    return VerifiedBook(
+    book = VerifiedBook(
         project.title,
         tuple(pages),
         chapters=chapters,
@@ -322,6 +325,20 @@ def assemble_verified_content(
             spot_check=tuple(spot_check),
         ),
     )
+    if apply_ignore_regions:
+        enabled_regions = store.list_ignore_regions(project_id, enabled_only=True)
+        if enabled_regions:
+            filter_result = filter_verified_book_by_ignore_regions(book, enabled_regions)
+            if filter_result.has_high_severity_warnings and not allow_high_severity_ignore_warnings:
+                summary = "; ".join(
+                    w.message_en for w in filter_result.warnings if w.severity == "high"
+                )
+                raise ValueError(
+                    "aborted applying ignore regions during assembly due to high-severity "
+                    f"safety warnings: {summary}"
+                )
+            return filter_result.filtered_book
+    return book
 
 
 #: Confirmation kind recorded when a page is a picture rather than a leaf.

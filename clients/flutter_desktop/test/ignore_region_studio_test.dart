@@ -1,9 +1,61 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:scribeforge_desktop/models/ignore_region_models.dart';
 import 'package:scribeforge_desktop/screens/preprocess/ignore_region_studio_panel.dart';
 import 'package:scribeforge_desktop/services/ignore_region_controller.dart';
+import 'package:scribeforge_desktop/services/pro_analysis_service.dart';
+
+class _StubIgnoreAnalysisService extends ProAnalysisService {
+  _StubIgnoreAnalysisService({
+    required this.storedRegions,
+    required this.suggestedRegions,
+    required this.previewSummary,
+  });
+
+  List<VisualIgnoreRegion> storedRegions;
+  final List<VisualIgnoreRegion> suggestedRegions;
+  final IgnoreImpactPreviewSummary previewSummary;
+  int syncCalls = 0;
+
+  @override
+  Future<List<VisualIgnoreRegion>> loadIgnoreRegions({
+    required String storePath,
+    int? projectId,
+    bool enabledOnly = false,
+  }) async {
+    return List<VisualIgnoreRegion>.from(storedRegions);
+  }
+
+  @override
+  Future<List<VisualIgnoreRegion>> syncIgnoreRegions({
+    required String storePath,
+    int? projectId,
+    required List<VisualIgnoreRegion> regions,
+  }) async {
+    syncCalls += 1;
+    storedRegions = List<VisualIgnoreRegion>.from(regions);
+    return List<VisualIgnoreRegion>.from(storedRegions);
+  }
+
+  @override
+  Future<IgnoreImpactPreviewSummary> previewIgnoreRegionsImpact({
+    required String storePath,
+    int? projectId,
+  }) async {
+    return previewSummary;
+  }
+
+  @override
+  Future<List<VisualIgnoreRegion>> suggestIgnoreRegions({
+    required String storePath,
+    int? projectId,
+  }) async {
+    return List<VisualIgnoreRegion>.from(suggestedRegions);
+  }
+}
 
 void main() {
   group('NormalizedIgnoreRect & IgnorePageScope', () {
@@ -186,5 +238,216 @@ void main() {
       await tester.pumpAndSettle();
       expect(ctrl.regions, isEmpty);
     });
+
+    testWidgets(
+      'syncs with live ProAnalysisService: load, suggest, preview, and save',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1400, 1000);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final _StubIgnoreAnalysisService stub = _StubIgnoreAnalysisService(
+          storedRegions: const <VisualIgnoreRegion>[
+            VisualIgnoreRegion(
+              regionId: 'db_hdr',
+              name: '数据库页眉',
+              category: IgnoreRegionCategory.header,
+              rect: NormalizedIgnoreRect(x0: 0.0, y0: 0.0, x1: 1.0, y1: 0.08),
+            ),
+          ],
+          suggestedRegions: const <VisualIgnoreRegion>[
+            VisualIgnoreRegion(
+              regionId: 'auto_ftr',
+              name: '自动发现页脚',
+              category: IgnoreRegionCategory.footer,
+              rect: NormalizedIgnoreRect(x0: 0.0, y0: 0.92, x1: 1.0, y1: 1.0),
+            ),
+          ],
+          previewSummary: const IgnoreImpactPreviewSummary(
+            totalPages: 12,
+            totalLinesBefore: 360,
+            totalLinesAfter: 336,
+            totalExcludedLines: 24,
+            warningCount: 0,
+            highSeverityWarningCount: 0,
+          ),
+        );
+
+        final IgnoreRegionController ctrl = IgnoreRegionController();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: IgnoreRegionStudioPanel(
+                  controller: ctrl,
+                  service: stub,
+                  dbPath: '/tmp/fake_store/project.sqlite3',
+                  projectId: 1,
+                  totalPages: 12,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const Key('ignore_project_sync_bar')),
+          findsOneWidget,
+        );
+        expect(ctrl.regions.length, 1);
+        expect(ctrl.regions.first.regionId, 'db_hdr');
+        expect(ctrl.totalPages, 12);
+
+        // Auto-suggest appends discovered region
+        await tester.tap(find.byKey(const Key('ignore_sync_suggest_btn')));
+        await tester.pumpAndSettle();
+        expect(ctrl.regions.length, 2);
+
+        // Preview impact syncs and displays impact summary
+        await tester.tap(find.byKey(const Key('ignore_sync_preview_btn')));
+        await tester.pumpAndSettle();
+        expect(stub.syncCalls, 1);
+        expect(find.textContaining('24'), findsWidgets);
+
+        // Apply button saves directly to stubbed SQLite project
+        await tester.ensureVisible(find.byKey(const Key('ignore_apply_btn')));
+        await tester.tap(find.byKey(const Key('ignore_apply_btn')));
+        await tester.pumpAndSettle();
+        expect(stub.syncCalls, 2);
+        expect(stub.storedRegions.length, 2);
+      },
+    );
+
+    testWidgets(
+      'recovers state on save failure and ignores stale async load after project switch',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(1400, 1000);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final Completer<List<VisualIgnoreRegion>> project1Load =
+            Completer<List<VisualIgnoreRegion>>();
+        bool failSync = true;
+
+        final _ControlledIgnoreService service = _ControlledIgnoreService(
+          onLoad: (String storePath, int? projectId) {
+            if (projectId == 1) {
+              return project1Load.future;
+            }
+            return Future<List<VisualIgnoreRegion>>.value(
+              const <VisualIgnoreRegion>[
+                VisualIgnoreRegion(
+                  regionId: 'p2_ftr',
+                  name: '项目2页脚',
+                  category: IgnoreRegionCategory.footer,
+                  rect: NormalizedIgnoreRect(
+                    x0: 0.0,
+                    y0: 0.91,
+                    x1: 1.0,
+                    y1: 1.0,
+                  ),
+                ),
+              ],
+            );
+          },
+          onSync: (List<VisualIgnoreRegion> regions) async {
+            if (failSync) {
+              throw Exception('disk full');
+            }
+            return regions;
+          },
+        );
+
+        final IgnoreRegionController ctrl = IgnoreRegionController();
+        int currentProjectId = 1;
+        late StateSetter setHostState;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: StatefulBuilder(
+                builder: (BuildContext context, StateSetter setState) {
+                  setHostState = setState;
+                  return SingleChildScrollView(
+                    child: IgnoreRegionStudioPanel(
+                      controller: ctrl,
+                      service: service,
+                      dbPath: '/tmp/switch_store/project.sqlite3',
+                      projectId: currentProjectId,
+                      totalPages: 8,
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        // Switch to project 2 before project 1 finishes loading
+        setHostState(() => currentProjectId = 2);
+        await tester.pumpAndSettle();
+        expect(ctrl.regions.length, 1);
+        expect(ctrl.regions.first.regionId, 'p2_ftr');
+
+        // Late completion from project 1 MUST NOT overwrite project 2
+        project1Load.complete(const <VisualIgnoreRegion>[
+          VisualIgnoreRegion(
+            regionId: 'stale_p1_hdr',
+            name: '旧项目页眉',
+            category: IgnoreRegionCategory.header,
+            rect: NormalizedIgnoreRect(x0: 0.0, y0: 0.0, x1: 1.0, y1: 0.08),
+          ),
+        ]);
+        await tester.pumpAndSettle();
+        expect(ctrl.regions.length, 1);
+        expect(ctrl.regions.first.regionId, 'p2_ftr');
+
+        // Save failure surfaces error without wiping local controller regions
+        await tester.ensureVisible(find.byKey(const Key('ignore_apply_btn')));
+        await tester.tap(find.byKey(const Key('ignore_apply_btn')));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('保存忽略区域失败'), findsOneWidget);
+        expect(ctrl.regions.length, 1);
+        expect(ctrl.regions.first.regionId, 'p2_ftr');
+
+        // Subsequent retry succeeds cleanly
+        failSync = false;
+        await tester.tap(find.byKey(const Key('ignore_apply_btn')));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('已原子保存 1 个忽略区域'), findsOneWidget);
+      },
+    );
   });
+}
+
+class _ControlledIgnoreService extends ProAnalysisService {
+  _ControlledIgnoreService({required this.onLoad, required this.onSync});
+
+  final Future<List<VisualIgnoreRegion>> Function(
+    String storePath,
+    int? projectId,
+  )
+  onLoad;
+  final Future<List<VisualIgnoreRegion>> Function(
+    List<VisualIgnoreRegion> regions,
+  )
+  onSync;
+
+  @override
+  Future<List<VisualIgnoreRegion>> loadIgnoreRegions({
+    required String storePath,
+    int? projectId,
+    bool enabledOnly = false,
+  }) => onLoad(storePath, projectId);
+
+  @override
+  Future<List<VisualIgnoreRegion>> syncIgnoreRegions({
+    required String storePath,
+    int? projectId,
+    required List<VisualIgnoreRegion> regions,
+  }) => onSync(regions);
 }

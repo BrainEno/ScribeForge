@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
@@ -67,7 +68,14 @@ def _atomic_write_json(target: Path, payload: Any) -> Path:
             fh.write(raw)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp_path, resolved)
+        for attempt in range(5):
+            try:
+                os.replace(tmp_path, resolved)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.02 * (attempt + 1))
         return resolved
     except Exception:
         if tmp_path.exists():
@@ -119,6 +127,36 @@ def load_regions(
     if bundle_path is not None:
         regions = _load_bundle_regions(bundle_path)
         return tuple(r for r in regions if r.enabled) if enabled_only else regions
+    raise ValueError("either store_dir or bundle_path is required")
+
+
+def sync_regions(
+    regions: Sequence[IgnoreRegion],
+    *,
+    store_dir: Path | None = None,
+    bundle_path: Path | None = None,
+    project_id: int | None = None,
+) -> tuple[IgnoreRegion, ...]:
+    """Atomically replace all persisted ignore regions for a store or bundle."""
+    if store_dir is not None and bundle_path is not None:
+        raise ValueError("specify either store_dir or bundle_path, not both")
+    seen_ids: set[str] = set()
+    normalized_list: list[IgnoreRegion] = []
+    for region in regions:
+        if not isinstance(region, IgnoreRegion):
+            raise TypeError(f"expected IgnoreRegion, got {type(region).__name__}")
+        if region.region_id in seen_ids:
+            raise ValueError(f"duplicate region_id in ignore regions: {region.region_id!r}")
+        seen_ids.add(region.region_id)
+        normalized_list.append(region)
+    normalized = tuple(normalized_list)
+    if store_dir is not None:
+        store, pid = _open_store(store_dir, project_id)
+        store.replace_project_ignore_regions(pid, normalized)
+        return store.list_ignore_regions(pid)
+    if bundle_path is not None:
+        _save_bundle_regions(bundle_path, normalized)
+        return normalized
     raise ValueError("either store_dir or bundle_path is required")
 
 

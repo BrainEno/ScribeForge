@@ -244,6 +244,16 @@ class _IgnoreRegionRepositoryMixin(_SQLiteStoreBase):
         self, project_id: int, regions: Sequence[IgnoreRegion]
     ) -> tuple[IgnoreRegion, ...]:
         """Atomically replace all ignore regions for ``project_id``."""
+        seen_ids: set[str] = set()
+        normalized: list[IgnoreRegion] = []
+        for region in regions:
+            if not isinstance(region, IgnoreRegion):
+                raise TypeError(f"expected IgnoreRegion, got {type(region).__name__}")
+            if region.region_id in seen_ids:
+                raise ValueError(f"duplicate region_id in ignore regions: {region.region_id!r}")
+            seen_ids.add(region.region_id)
+            normalized.append(region)
+
         now = datetime.now(timezone.utc).isoformat()
         with self._connection() as connection:
             self._require_project(connection, project_id)
@@ -251,7 +261,7 @@ class _IgnoreRegionRepositoryMixin(_SQLiteStoreBase):
                 "DELETE FROM project_ignore_regions WHERE project_id = ?",
                 (project_id,),
             )
-            for region in regions:
+            for region in normalized:
                 connection.execute(
                     """
                     INSERT INTO project_ignore_regions (
@@ -282,7 +292,7 @@ class _IgnoreRegionRepositoryMixin(_SQLiteStoreBase):
                         now,
                     ),
                 )
-        return tuple(regions)
+        return tuple(normalized)
 
     def record_ignore_region_audit(
         self,

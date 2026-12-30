@@ -10,6 +10,7 @@ import '../../theme/scribe_theme.dart';
 import '../export/book_preflight_panel.dart';
 import '../export/distribution_readiness_panel.dart';
 import '../export/publishing_theme_studio.dart';
+import '../preprocess/ignore_region_studio_panel.dart';
 import '../preprocess/scan_restoration_lab_panel.dart';
 import '../proofing/batch_proofing_studio_panel.dart';
 import '../structure/layout_structure_panel.dart';
@@ -136,6 +137,7 @@ class _CommercialPublishingStudioScreenState
     '8. 多格式发行包',
     '9. 成熟度总览',
     '10. 批量校对工作台',
+    '11. 忽略区域遮罩',
   ];
 
   @override
@@ -364,12 +366,21 @@ class _CommercialPublishingStudioScreenState
           projectId: projectId,
           onNavigateTab: (idx) => setState(() => _activeTab = idx),
         );
-      default:
+      case 9:
         return LargeBookBatchOpsPanel(
           service: svc,
           dbPath: dbPath,
           projectId: projectId,
           onJumpToPage: widget.onJumpToPage,
+        );
+      default:
+        return SingleChildScrollView(
+          child: IgnoreRegionStudioPanel(
+            service: svc,
+            dbPath: dbPath,
+            projectId: projectId,
+            totalPages: _liveSnapshot?.pageCount,
+          ),
         );
     }
   }
