@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
 from pathlib import Path
 from typing import TextIO
@@ -509,6 +510,7 @@ def run_ignore_regions_command(args: argparse.Namespace, out: TextIO | None = No
         ValueError,
         TypeError,
         KeyError,
+        sqlite3.Error,
         UnsafeMaskAreaError,
         json.JSONDecodeError,
     ) as exc:

@@ -23,11 +23,11 @@ import hashlib
 import math
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Any
 
-from scribeforge.domain.content import VerifiedBook, VerifiedPage
+from scribeforge.domain.content import VerifiedBook, VerifiedInlineFigure, VerifiedPage
 from scribeforge.domain.ocr import BoundingBox, OCRLine, PageOCRResult
 from scribeforge.domain.paragraphs import LineRole
 
@@ -668,6 +668,7 @@ def filter_verified_book_by_ignore_regions(
     total_original_lines = 0
     total_body_lines = 0
     pages_without_geometry = 0
+    kept_indices_by_page: dict[int, list[int]] = {}
 
     for page in book.pages:
         line_count = len(page.lines)
@@ -692,12 +693,14 @@ def filter_verified_book_by_ignore_regions(
         kept_lines: list[str] = []
         kept_boxes: list[BoundingBox | None] = []
         kept_roles: list[LineRole] = []
+        kept_indices: list[int] = []
         page_excluded = 0
 
         for idx, (text, bbox) in enumerate(zip(page.lines, page.line_boxes, strict=True)):
             if bbox is None:
                 kept_lines.append(text)
                 kept_boxes.append(None)
+                kept_indices.append(idx)
                 if idx < len(roles):
                     kept_roles.append(roles[idx])
                 continue
@@ -733,8 +736,11 @@ def filter_verified_book_by_ignore_regions(
             else:
                 kept_lines.append(text)
                 kept_boxes.append(bbox)
+                kept_indices.append(idx)
                 if idx < len(roles):
                     kept_roles.append(roles[idx])
+
+        kept_indices_by_page[page.page_index] = kept_indices
 
         if page_excluded == line_count and line_count >= 3:
             warnings.append(
@@ -752,11 +758,9 @@ def filter_verified_book_by_ignore_regions(
             )
 
         new_pages.append(
-            VerifiedPage(
-                page_index=page.page_index,
+            replace(
+                page,
                 lines=tuple(kept_lines),
-                printed_label=page.printed_label,
-                direction=page.direction,
                 line_boxes=tuple(kept_boxes),
                 line_roles=tuple(kept_roles) if roles else (),
             )
@@ -804,11 +808,22 @@ def filter_verified_book_by_ignore_regions(
                 )
             )
 
-    filtered_book = VerifiedBook(
-        title=book.title,
+    remapped_figures: list[VerifiedInlineFigure] = []
+    for figure in book.inline_figures:
+        page_kept_indices = kept_indices_by_page.get(figure.page_index)
+        if page_kept_indices is None:
+            remapped_figures.append(figure)
+        else:
+            new_pos = sum(1 for old_idx in page_kept_indices if old_idx < figure.reading_position)
+            remapped_figures.append(replace(figure, reading_position=new_pos))
+    remapped_figures.sort(
+        key=lambda fig: (fig.page_index, fig.reading_position, fig.confirmation_id)
+    )
+
+    filtered_book = replace(
+        book,
         pages=tuple(new_pages),
-        chapters=book.chapters,
-        images=book.images,
+        inline_figures=tuple(remapped_figures),
     )
     total_kept = sum(len(p.lines) for p in new_pages)
     return BookFilterResult(

@@ -45,14 +45,15 @@ class IgnoreRegionStudioPanel extends StatefulWidget {
 }
 
 class _IgnoreRegionStudioPanelState extends State<IgnoreRegionStudioPanel> {
-  late final IgnoreRegionController _internalController;
+  IgnoreRegionController? _internalController;
   bool _ownsController = false;
   bool _busy = false;
+  int _requestGeneration = 0;
   String? _statusMessage;
   String? _errorMessage;
   IgnoreImpactPreviewSummary? _liveImpact;
 
-  IgnoreRegionController get _ctrl => widget.controller ?? _internalController;
+  IgnoreRegionController get _ctrl => widget.controller ?? _internalController!;
   bool get _hasLiveStore =>
       widget.dbPath != null && widget.dbPath!.trim().isNotEmpty;
   ProAnalysisService get _svc => widget.service ?? ProAnalysisService();
@@ -77,15 +78,43 @@ class _IgnoreRegionStudioPanelState extends State<IgnoreRegionStudioPanel> {
   @override
   void didUpdateWidget(covariant IgnoreRegionStudioPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.controller != oldWidget.controller) {
+      final IgnoreRegionController? oldCtrl =
+          oldWidget.controller ?? _internalController;
+      oldCtrl?.removeListener(_onControllerChanged);
+      if (widget.controller == null && _internalController == null) {
+        _internalController = IgnoreRegionController(
+          totalPages: widget.totalPages ?? 10,
+        );
+        _ownsController = true;
+      }
+      _ctrl.addListener(_onControllerChanged);
+    }
     if (widget.totalPages != null &&
         widget.totalPages != oldWidget.totalPages &&
         widget.totalPages! > 0) {
       _ctrl.setTotalPages(widget.totalPages!);
     }
+    if (widget.dbPath != oldWidget.dbPath ||
+        widget.projectId != oldWidget.projectId) {
+      _requestGeneration += 1;
+      _busy = false;
+      _liveImpact = null;
+      _errorMessage = null;
+      _statusMessage = null;
+      if (_hasLiveStore) {
+        _loadFromProject(force: true);
+      } else {
+        _ctrl.replaceRegions(const <VisualIgnoreRegion>[]);
+      }
+    }
   }
 
-  Future<void> _loadFromProject() async {
-    if (!_hasLiveStore || _busy) return;
+  Future<void> _loadFromProject({bool force = false}) async {
+    if (!_hasLiveStore || (_busy && !force)) return;
+    final int gen = ++_requestGeneration;
+    final String targetDb = widget.dbPath!;
+    final int? targetProjectId = widget.projectId;
     setState(() {
       _busy = true;
       _errorMessage = null;
@@ -93,17 +122,17 @@ class _IgnoreRegionStudioPanelState extends State<IgnoreRegionStudioPanel> {
     });
     try {
       final List<VisualIgnoreRegion> loaded = await _svc.loadIgnoreRegions(
-        storePath: widget.dbPath!,
-        projectId: widget.projectId,
+        storePath: targetDb,
+        projectId: targetProjectId,
       );
-      if (!mounted) return;
+      if (!mounted || gen != _requestGeneration) return;
       _ctrl.replaceRegions(loaded);
       setState(() {
         _busy = false;
         _statusMessage = '已加载 ${loaded.length} 个项目忽略区域。';
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || gen != _requestGeneration) return;
       setState(() {
         _busy = false;
         _errorMessage = '加载忽略区域失败：$e';
@@ -113,6 +142,12 @@ class _IgnoreRegionStudioPanelState extends State<IgnoreRegionStudioPanel> {
 
   Future<void> _syncToProject() async {
     if (!_hasLiveStore || _busy) return;
+    final int gen = ++_requestGeneration;
+    final String targetDb = widget.dbPath!;
+    final int? targetProjectId = widget.projectId;
+    final List<VisualIgnoreRegion> snapshot = _ctrl.regions.toList(
+      growable: false,
+    );
     setState(() {
       _busy = true;
       _errorMessage = null;
@@ -120,17 +155,17 @@ class _IgnoreRegionStudioPanelState extends State<IgnoreRegionStudioPanel> {
     });
     try {
       final List<VisualIgnoreRegion> saved = await _svc.syncIgnoreRegions(
-        storePath: widget.dbPath!,
-        projectId: widget.projectId,
-        regions: _ctrl.regions.toList(growable: false),
+        storePath: targetDb,
+        projectId: targetProjectId,
+        regions: snapshot,
       );
-      if (!mounted) return;
+      if (!mounted || gen != _requestGeneration) return;
       setState(() {
         _busy = false;
         _statusMessage = '已原子保存 ${saved.length} 个忽略区域，导出与组装将自动生效。';
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || gen != _requestGeneration) return;
       setState(() {
         _busy = false;
         _errorMessage = '保存忽略区域失败：$e';
@@ -140,6 +175,12 @@ class _IgnoreRegionStudioPanelState extends State<IgnoreRegionStudioPanel> {
 
   Future<void> _previewImpact() async {
     if (!_hasLiveStore || _busy) return;
+    final int gen = ++_requestGeneration;
+    final String targetDb = widget.dbPath!;
+    final int? targetProjectId = widget.projectId;
+    final List<VisualIgnoreRegion> snapshot = _ctrl.regions.toList(
+      growable: false,
+    );
     setState(() {
       _busy = true;
       _errorMessage = null;
@@ -147,24 +188,26 @@ class _IgnoreRegionStudioPanelState extends State<IgnoreRegionStudioPanel> {
     });
     try {
       await _svc.syncIgnoreRegions(
-        storePath: widget.dbPath!,
-        projectId: widget.projectId,
-        regions: _ctrl.regions.toList(growable: false),
+        storePath: targetDb,
+        projectId: targetProjectId,
+        regions: snapshot,
       );
+      if (!mounted || gen != _requestGeneration) return;
       final IgnoreImpactPreviewSummary summary = await _svc
           .previewIgnoreRegionsImpact(
-            storePath: widget.dbPath!,
-            projectId: widget.projectId,
+            storePath: targetDb,
+            projectId: targetProjectId,
           );
-      if (!mounted) return;
+      if (!mounted || gen != _requestGeneration) return;
       setState(() {
         _liveImpact = summary;
         _busy = false;
-        _statusMessage =
-            '预演完成：将过滤 ${summary.totalExcludedLines}/${summary.totalLinesBefore} 行。';
+        _statusMessage = summary.highSeverityWarningCount > 0
+            ? '预演发现 ${summary.highSeverityWarningCount} 项高风险遮罩告警，请检查后再导出。'
+            : '预演完成：将过滤 ${summary.totalExcludedLines}/${summary.totalLinesBefore} 行。';
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || gen != _requestGeneration) return;
       setState(() {
         _busy = false;
         _errorMessage = '预演忽略区域影响失败：$e';
@@ -174,6 +217,9 @@ class _IgnoreRegionStudioPanelState extends State<IgnoreRegionStudioPanel> {
 
   Future<void> _autoSuggest() async {
     if (!_hasLiveStore || _busy) return;
+    final int gen = ++_requestGeneration;
+    final String targetDb = widget.dbPath!;
+    final int? targetProjectId = widget.projectId;
     setState(() {
       _busy = true;
       _errorMessage = null;
@@ -182,10 +228,10 @@ class _IgnoreRegionStudioPanelState extends State<IgnoreRegionStudioPanel> {
     try {
       final List<VisualIgnoreRegion> suggested = await _svc
           .suggestIgnoreRegions(
-            storePath: widget.dbPath!,
-            projectId: widget.projectId,
+            storePath: targetDb,
+            projectId: targetProjectId,
           );
-      if (!mounted) return;
+      if (!mounted || gen != _requestGeneration) return;
       for (final VisualIgnoreRegion region in suggested) {
         _ctrl.upsertRegion(region);
       }
@@ -196,7 +242,7 @@ class _IgnoreRegionStudioPanelState extends State<IgnoreRegionStudioPanel> {
             : '已自动添加 ${suggested.length} 个高频噪声候选区域。';
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || gen != _requestGeneration) return;
       setState(() {
         _busy = false;
         _errorMessage = '自动发现候选区失败：$e';
@@ -206,9 +252,10 @@ class _IgnoreRegionStudioPanelState extends State<IgnoreRegionStudioPanel> {
 
   @override
   void dispose() {
+    _requestGeneration += 1;
     _ctrl.removeListener(_onControllerChanged);
     if (_ownsController) {
-      _internalController.dispose();
+      _internalController?.dispose();
     }
     super.dispose();
   }

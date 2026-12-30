@@ -94,6 +94,7 @@ def assemble_verified_content(
     policy: AcceptancePolicy = DEFAULT_POLICY,
     include_page_furniture: bool = False,
     apply_ignore_regions: bool = True,
+    allow_high_severity_ignore_warnings: bool = False,
 ) -> VerifiedBook:
     """Assemble the accepted text of a project from its newest decisions.
 
@@ -327,7 +328,16 @@ def assemble_verified_content(
     if apply_ignore_regions:
         enabled_regions = store.list_ignore_regions(project_id, enabled_only=True)
         if enabled_regions:
-            return filter_verified_book_by_ignore_regions(book, enabled_regions).filtered_book
+            filter_result = filter_verified_book_by_ignore_regions(book, enabled_regions)
+            if filter_result.has_high_severity_warnings and not allow_high_severity_ignore_warnings:
+                summary = "; ".join(
+                    w.message_en for w in filter_result.warnings if w.severity == "high"
+                )
+                raise ValueError(
+                    "aborted applying ignore regions during assembly due to high-severity "
+                    f"safety warnings: {summary}"
+                )
+            return filter_result.filtered_book
     return book
 
 
