@@ -6,7 +6,6 @@ import hashlib
 import json
 import sqlite3
 import time
-import zipfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -46,7 +45,6 @@ from scribeforge.domain.ocr_engine_fusion_arbitrator import (
     EngineCandidate,
     arbitrate_page,
 )
-from scribeforge.domain.publishing_themes import build_theme_stylesheet
 
 if TYPE_CHECKING:
     from scribeforge.pipeline.commercial_book_pipeline import (
@@ -362,83 +360,6 @@ def _load_latest_decisions_for_page(
     finally:
         conn.close()
     return {int(pair_idx): str(text) for pair_idx, text in rows}
-
-
-def _write_minimal_epub(
-    epub_path: Path,
-    *,
-    title: str,
-    author: str,
-    language: str,
-    theme_id: str,
-    body_paragraphs: Sequence[str],
-) -> None:
-    """Write a clean, valid EPUB 3 package applying the selected publishing theme CSS."""
-
-    css_text = build_theme_stylesheet(theme_id)
-    esc_title = title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    esc_author = (
-        (author or "Unknown").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    )
-    p_lines = [
-        f"    <p>{p.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')}</p>"
-        for p in body_paragraphs
-        if p.strip()
-    ]
-    p_html = "\n".join(p_lines) if p_lines else "    <p></p>"
-    modified = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    uid = hashlib.sha256(title.encode("utf-8")).hexdigest()[:12]
-
-    container_xml = (
-        '<?xml version="1.0" encoding="UTF-8"?>\n'
-        '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">\n'
-        "  <rootfiles>\n"
-        '    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>\n'
-        "  </rootfiles>\n"
-        "</container>\n"
-    )
-    content_opf = (
-        '<?xml version="1.0" encoding="UTF-8"?>\n'
-        '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id">\n'
-        '  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">\n'
-        f'    <dc:identifier id="pub-id">urn:uuid:scribeforge-{uid}</dc:identifier>\n'
-        f"    <dc:title>{esc_title}</dc:title>\n"
-        f"    <dc:creator>{esc_author}</dc:creator>\n"
-        f"    <dc:language>{language}</dc:language>\n"
-        f'    <meta property="dcterms:modified">{modified}</meta>\n'
-        "  </metadata>\n"
-        "  <manifest>\n"
-        '    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>\n'
-        '    <item id="ch1" href="chapter_1.xhtml" media-type="application/xhtml+xml"/>\n'
-        '    <item id="css" href="theme.css" media-type="text/css"/>\n'
-        "  </manifest>\n"
-        '  <spine><itemref idref="ch1"/></spine>\n'
-        "</package>\n"
-    )
-    nav_xhtml = (
-        '<?xml version="1.0" encoding="UTF-8"?>\n'
-        "<!DOCTYPE html>\n"
-        '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">\n'
-        f"<head><title>{esc_title}</title></head>\n"
-        '<body><nav epub:type="toc"><ol><li><a href="chapter_1.xhtml">Content</a></li></ol></nav></body>\n'
-        "</html>\n"
-    )
-    chapter_xhtml = (
-        '<?xml version="1.0" encoding="UTF-8"?>\n'
-        "<!DOCTYPE html>\n"
-        '<html xmlns="http://www.w3.org/1999/xhtml">\n'
-        f'<head><title>{esc_title}</title><link rel="stylesheet" type="text/css" href="theme.css"/></head>\n'
-        f"<body>\n  <h1>{esc_title}</h1>\n{p_html}\n</body>\n"
-        "</html>\n"
-    )
-    epub_path.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(epub_path, "w") as zf:
-        zf.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
-        zf.writestr("META-INF/container.xml", container_xml, compress_type=zipfile.ZIP_DEFLATED)
-        zf.writestr("OEBPS/content.opf", content_opf, compress_type=zipfile.ZIP_DEFLATED)
-        zf.writestr("OEBPS/nav.xhtml", nav_xhtml, compress_type=zipfile.ZIP_DEFLATED)
-        zf.writestr("OEBPS/chapter_1.xhtml", chapter_xhtml, compress_type=zipfile.ZIP_DEFLATED)
-        zf.writestr("OEBPS/theme.css", css_text, compress_type=zipfile.ZIP_DEFLATED)
 
 
 def run_staged_commercial_workflow(

@@ -128,21 +128,6 @@ def _projection_score(binary: np.ndarray) -> float:
 _EDGE_SHARPNESS_SCALE = 40.0
 
 
-def _laplacian_variance(gray: np.ndarray) -> float:
-    """Measure edge sharpness via discrete 4-neighbour Laplacian variance."""
-
-    if gray.ndim != 2 or gray.shape[0] < 3 or gray.shape[1] < 3:
-        return 1000.0
-    laplacian = (
-        -4.0 * gray[1:-1, 1:-1]
-        + gray[:-2, 1:-1]
-        + gray[2:, 1:-1]
-        + gray[1:-1, :-2]
-        + gray[1:-1, 2:]
-    )
-    return float(laplacian.var())
-
-
 def _measure_edge_sharpness(
     flattened: np.ndarray,
     mask: np.ndarray,
