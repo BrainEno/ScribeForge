@@ -396,6 +396,20 @@ def _resolve_page_image_path(
     )
 
 
+def latest_verification_id_or_none(
+    store: SQLiteStore, project_id: int, page_index: int
+) -> int | None:
+    """Return the latest verification run id, or ``None`` if the page is unverified.
+
+    Propagates ``AmbiguousHistoryError`` and any non-missing-run error.
+    """
+
+    try:
+        return store.latest_verification_id(project_id, page_index)
+    except KeyError:
+        return None
+
+
 def _adjacent_page_context(
     store: SQLiteStore, project_id: int, page_index: int, *, lines_count: int = 2
 ) -> dict[str, list[str]]:
@@ -404,7 +418,7 @@ def _adjacent_page_context(
     next_head: list[str] = []
 
     if (page_index - 1) in pages:
-        ver_id = store.latest_verification_id(project_id, page_index - 1)
+        ver_id = latest_verification_id_or_none(store, project_id, page_index - 1)
         if ver_id is not None:
             ver = store.load_verification(ver_id)
             run = store.load_ocr_run(ver.primary_run_id)
@@ -412,7 +426,7 @@ def _adjacent_page_context(
             prev_tail = non_empty[-lines_count:]
 
     if (page_index + 1) in pages:
-        ver_id = store.latest_verification_id(project_id, page_index + 1)
+        ver_id = latest_verification_id_or_none(store, project_id, page_index + 1)
         if ver_id is not None:
             ver = store.load_verification(ver_id)
             run = store.load_ocr_run(ver.primary_run_id)
@@ -939,7 +953,7 @@ def list_active_agent_decisions(store: SQLiteStore, project_id: int) -> list[dic
     active_feedback_map = store.get_active_calibration_feedback_map(project_id)
     agent_decisions: list[dict[str, Any]] = []
     for page in pages:
-        ver_id = store.latest_verification_id(project_id, page.page_index)
+        ver_id = latest_verification_id_or_none(store, project_id, page.page_index)
         if ver_id is None:
             continue
         latest_map = store.latest_decisions_for_verification(
@@ -1049,7 +1063,7 @@ def build_decision_visual_evidence(
     target_page_idx: int | None = None
     latest_ver_id: int | None = None
     for page in store.list_pages(project_id):
-        ver_id = store.latest_verification_id(project_id, page.page_index)
+        ver_id = latest_verification_id_or_none(store, project_id, page.page_index)
         if ver_id is None:
             continue
         ver = store.load_verification(ver_id)
@@ -1317,13 +1331,17 @@ def compute_adjudication_scorecard(
     cross_rows = store.list_cross_verifications(project_id)
     calibrated = compute_calibrated_thresholds(store, project_id)
 
-    # Count human overrides over prior MCP agent decisions.
+    # Count human overrides over prior MCP agent decisions and verified/unverified pages.
     human_override_count = 0
+    verified_pages = 0
+    unverified_pages = 0
     pages = store.list_pages(project_id)
     for page in pages:
-        ver_id = store.latest_verification_id(project_id, page.page_index)
+        ver_id = latest_verification_id_or_none(store, project_id, page.page_index)
         if ver_id is None:
+            unverified_pages += 1
             continue
+        verified_pages += 1
         latest_map = store.latest_decisions_for_verification(
             project_id, page.page_index, verification_id=ver_id
         )
@@ -1388,6 +1406,8 @@ def compute_adjudication_scorecard(
 
     return {
         "project_id": project_id,
+        "verified_pages": verified_pages,
+        "unverified_pages": unverified_pages,
         "auto_adjudicated_count": auto_count,
         "remaining_human_queue": len(remaining_queue),
         "active_escalations_count": active_escalations_count,
