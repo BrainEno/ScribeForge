@@ -145,13 +145,6 @@ def _parse_page_range(page_range: str) -> tuple[int, int] | None:
     return start, end
 
 
-def _parse_page_range_count(page_range: str) -> int | None:
-    parsed = _parse_page_range(page_range)
-    if parsed is None:
-        return None
-    return parsed[1] - parsed[0] + 1
-
-
 def _compact_text(text: str) -> str:
     return re.sub(r"\s+", "", text)
 

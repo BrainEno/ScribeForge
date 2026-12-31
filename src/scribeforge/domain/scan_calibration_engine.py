@@ -201,20 +201,6 @@ def _config_to_serializable_dict(preset: RestorationPreset) -> dict[str, Any]:
     return result
 
 
-def _quality_to_dict(q: ScanQualityReport) -> dict[str, Any]:
-    return {
-        "overall_score": round(q.overall_score, 2),
-        "contrast_score": round(q.contrast_score, 2),
-        "sharpness_score": round(q.sharpness_score, 2),
-        "illumination_uniformity": round(q.illumination_uniformity, 2),
-        "bleed_through_risk": round(q.bleed_through_risk, 3),
-        "noise_level": round(q.noise_level, 3),
-        "yellowing_index": round(q.yellowing_index, 3),
-        "dark_border_ratio": round(q.dark_border_ratio, 3),
-        "color_stamp_ratio": round(q.color_stamp_ratio, 3),
-    }
-
-
 def calibrate_scan_presets(
     target_path: Path,
     *,
