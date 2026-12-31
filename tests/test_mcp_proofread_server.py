@@ -600,3 +600,123 @@ def test_crop_scaling_preserves_aspect_ratio_when_clamped_to_max_edge(tmp_path: 
     assert meta["width"] == 1600
     # Unscaled crop is ~1460 x 72 (ratio ~20.3); proportional clamp to 1600 must keep height ~79, not 216.
     assert meta["height"] < 120
+
+
+def test_unverified_pages_do_not_crash_mcp_and_audit(tmp_path: Path) -> None:
+    """Regression test for issue #343: unverified/failed pages must not break MCP or audit."""
+
+    store_dir = tmp_path / "partial.scribeforge"
+    pages_dir = store_dir / "pages"
+    pages_dir.mkdir(parents=True)
+
+    store = SQLiteStore(store_dir / "project.sqlite3")
+    store.initialize()
+    project_id = store.create_project("PartialBook", "partial.pdf", "abcd1234")
+
+    # Page 0 is verified with one OCR divergence; pages 1 and 2 have no verification run.
+    for page_index in (0, 1, 2):
+        img_rel = f"pages/{page_index}.png"
+        Image.new("RGB", (600, 800), color=(248, 246, 240)).save(store_dir / img_rel)
+        store.add_page(project_id, page_index, img_rel, 600, 800)
+
+    box = BoundingBox(0.1, 0.25, 0.7, 0.06)
+    p_line = OCRLine("譬如马耳他姑娘", box, (OCRToken("譬如马耳他姑娘", 0.92, box),))
+    s_line = OCRLine("臂如马耳他姑娘", box, (OCRToken("臂如马耳他姑娘", 0.85, box),))
+    p_id = store.record_ocr(project_id, PageOCRResult(0, "mineru", "1.0", (p_line,)))
+    s_id = store.record_ocr(project_id, PageOCRResult(0, "paddleocr", "1.0", (s_line,)))
+    al = PageAlignment(
+        0,
+        "mineru",
+        "paddleocr",
+        (
+            LineAlignment(
+                0,
+                0,
+                0.85,
+                0.0,
+                (AlignmentConflict(ConflictKind.SUBSTITUTION, "譬", "臂", 0, 1, 0, 1),),
+            ),
+        ),
+    )
+    ver_id = store.record_verification(
+        p_id,
+        s_id,
+        al,
+        (PairRisk(0, 0.45, (RiskReason.TEXT_DISAGREEMENT,)),),
+        (ReviewCandidate(0, 0, 0.45, (RiskReason.TEXT_DISAGREEMENT,), box),),
+    )
+    adjudicate_verification(store, project_id, ver_id)
+
+    server = ScribeForgeProofreadMCPServer(store_dir)
+
+    # 1. project_summary & scorecard work despite unverified pages 1 and 2.
+    summary_res = server.call_tool("scribeforge_project_summary", {})
+    assert not summary_res.get("isError")
+    summary = json.loads(summary_res["content"][0]["text"])
+    assert summary["pages_total"] == 3
+    assert summary["verified_pages"] == 1
+    assert summary["unverified_pages"] == 2
+    assert summary["unresolved_review_items"] == 1
+    assert summary["recommended_next_action"] == "scribeforge_next_review_batch"
+
+    # 2. get_visual_evidence & get_review_crop_image succeed even when adjacent page 1 is unverified.
+    ev_res = server.call_tool("scribeforge_get_visual_evidence", {"page_index": 0, "pair_index": 0})
+    assert not ev_res.get("isError")
+    ev_meta = json.loads(ev_res["content"][1]["text"])
+    assert ev_meta["adjacent_pages"]["next_page_head"] == []
+
+    crop_res = server.call_tool(
+        "scribeforge_get_review_crop_image", {"page_index": 0, "pair_index": 0}
+    )
+    assert not crop_res.get("isError")
+
+    # 3. Submit agent decision on page 0 -> summary now recommends processing unverified pages.
+    batch_res = server.call_tool("scribeforge_next_review_batch", {"limit": 5})
+    token = json.loads(batch_res["content"][0]["text"])["items"][0]["review_token"]
+    sub_res = server.call_tool(
+        "scribeforge_submit_review_decision",
+        {
+            "page_index": 0,
+            "pair_index": 0,
+            "review_token": token,
+            "choice": "primary",
+            "confidence": 0.98,
+            "agent_name": "test-agent",
+            "rationale": "Visual crop clearly shows 譬.",
+        },
+    )
+    assert not sub_res.get("isError")
+    decision_id = json.loads(sub_res["content"][0]["text"])["decision_id"]
+
+    summary_after = json.loads(
+        server.call_tool("scribeforge_project_summary", {})["content"][0]["text"]
+    )
+    assert summary_after["unresolved_review_items"] == 0
+    assert summary_after["recommended_next_action"] == "process_unverified_pages"
+
+    # 4. Scorecard & spot-check feedback (corrected) both tolerate unverified pages.
+    sc_res = server.call_tool("scribeforge_adjudication_scorecard", {})
+    assert not sc_res.get("isError")
+    sc = json.loads(sc_res["content"][0]["text"])
+    assert sc["verified_pages"] == 1
+    assert sc["unverified_pages"] == 2
+    assert sc["auto_adjudicated_count"] == 1
+
+    fb_res = server.call_tool(
+        "scribeforge_record_spot_check_feedback",
+        {
+            "decision_id": decision_id,
+            "human_verdict": "corrected",
+            "corrected_text": "譬如马耳他姑娘。",
+            "notes": "Add trailing punctuation.",
+        },
+    )
+    assert not fb_res.get("isError")
+
+    # 5. CLI adjudication-audit succeeds and reports verified/unverified page counts.
+    buf = io.StringIO()
+    exit_code = cli_run(["adjudication-audit", "--store", str(store_dir)], stdout=buf)
+    assert exit_code == 0
+    cli_payload = json.loads(buf.getvalue())
+    assert cli_payload["verified_pages"] == 1
+    assert cli_payload["unverified_pages"] == 2

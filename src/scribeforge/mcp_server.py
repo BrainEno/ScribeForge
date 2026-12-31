@@ -43,6 +43,7 @@ from scribeforge.pipeline.visual_adjudication import (
     compute_pattern_verification_receipt,
     evaluate_pattern_samples,
     is_context_sensitive_pattern,
+    latest_verification_id_or_none,
     pattern_rule_key,
     select_diverse_pattern_samples,
     stratified_spot_check_sample,
@@ -426,7 +427,7 @@ def _neighbor_context(
     """Return up to ``radius`` neighboring primary lines before and after the pair."""
 
     if ver_cache is not None and run_cache is not None:
-        ver_id = store.latest_verification_id(project_id, page_index)
+        ver_id = latest_verification_id_or_none(store, project_id, page_index)
         if ver_id is None:
             return {"before": [], "after": []}
         ver = ver_cache.get(ver_id)
@@ -1038,6 +1039,8 @@ class ScribeForgeProofreadMCPServer:
             "title": project.title,
             "source_uri": project.source_uri,
             "pages_total": len(pages),
+            "verified_pages": scorecard["verified_pages"],
+            "unverified_pages": scorecard["unverified_pages"],
             "unresolved_review_items": len(queued),
             "unresolved_per_100_pages": round((len(queued) / len(pages) * 100.0), 1)
             if pages
@@ -1059,7 +1062,15 @@ class ScribeForgeProofreadMCPServer:
             "recommended_next_action": (
                 "scribeforge_list_repeated_patterns"
                 if patterns
-                else ("scribeforge_next_review_batch" if queued else "ready_to_export")
+                else (
+                    "scribeforge_next_review_batch"
+                    if queued
+                    else (
+                        "process_unverified_pages"
+                        if scorecard["unverified_pages"] > 0
+                        else "ready_to_export"
+                    )
+                )
             ),
         }
 
@@ -1080,7 +1091,7 @@ class ScribeForgeProofreadMCPServer:
 
         matching: list[Any] = []
         for page_index, page_items in by_page.items():
-            ver_id = store.latest_verification_id(pid, page_index)
+            ver_id = latest_verification_id_or_none(store, pid, page_index)
             if ver_id is None:
                 continue
             ver = store.load_verification(ver_id)
@@ -1118,7 +1129,7 @@ class ScribeForgeProofreadMCPServer:
 
         grouped: dict[tuple[str, str, str], list[Any]] = {}
         for page_index, page_items in by_page.items():
-            ver_id = store.latest_verification_id(pid, page_index)
+            ver_id = latest_verification_id_or_none(store, pid, page_index)
             if ver_id is None:
                 continue
             ver = store.load_verification(ver_id)
@@ -2353,7 +2364,7 @@ class ScribeForgeProofreadMCPServer:
             target_page_idx: int | None = None
             target_pair_idx: int | None = None
             for page in store.list_pages(pid):
-                ver_id = store.latest_verification_id(pid, page.page_index)
+                ver_id = latest_verification_id_or_none(store, pid, page.page_index)
                 if ver_id is None:
                     continue
                 ver = store.load_verification(ver_id)
