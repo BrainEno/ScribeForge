@@ -21,6 +21,7 @@ from scribeforge.mcp_server import (
     SERVER_NAME,
     ScribeForgeProofreadMCPServer,
     opencode_mcp_config,
+    resolve_mcp_server_command,
 )
 from scribeforge.pipeline.adjudication import adjudicate_verification, review_queue
 from scribeforge.storage.sqlite import SQLiteStore
@@ -438,7 +439,149 @@ def test_cli_print_opencode_config(tmp_path: Path) -> None:
     expected = opencode_mcp_config(store_dir.resolve())
     assert parsed == expected
     assert parsed["mcp"][SERVER_NAME]["type"] == "local"
-    assert parsed["mcp"][SERVER_NAME]["command"][1] == "mcp-server"
+    cmd = parsed["mcp"][SERVER_NAME]["command"]
+    assert Path(cmd[0]).is_absolute()
+    assert cmd[-3:] == ["mcp-server", "--store", str(store_dir.resolve())]
+
+
+def test_cli_print_opencode_config_command_override_and_project_id(tmp_path: Path) -> None:
+    store_dir = tmp_path / "book.scribeforge"
+    store_dir.mkdir()
+    out = io.StringIO()
+    code = cli_run(
+        [
+            "mcp-server",
+            "--store",
+            str(store_dir),
+            "--project-id",
+            "7",
+            "--command",
+            "scribeforge",
+            "--print-opencode-config",
+        ],
+        stdout=out,
+    )
+    assert code == 0
+    parsed = json.loads(out.getvalue())
+    assert parsed["mcp"][SERVER_NAME]["command"] == [
+        "scribeforge",
+        "mcp-server",
+        "--store",
+        str(store_dir.resolve()),
+        "--project-id",
+        "7",
+    ]
+
+
+def test_resolve_mcp_server_command_cross_platform(tmp_path: Path) -> None:
+    # Windows .venv with sibling scribeforge.exe installed
+    win_py = r"D:\develop\ScribeForge\.venv\Scripts\python.exe"
+    win_cli = r"D:\develop\ScribeForge\.venv\Scripts\scribeforge.exe"
+    assert resolve_mcp_server_command(
+        executable=win_py,
+        frozen=False,
+        is_windows=True,
+        path_exists=lambda p: p == win_cli,
+    ) == [win_cli]
+
+    # Windows .venv without sibling scribeforge.exe -> fall back to python -m scribeforge
+    assert resolve_mcp_server_command(
+        executable=win_py,
+        frozen=False,
+        is_windows=True,
+        path_exists=lambda _p: False,
+    ) == [win_py, "-m", "scribeforge"]
+
+    # Windows packaged / PyInstaller frozen executable
+    win_frozen = r"C:\Program Files\ScribeForge\scribeforge.exe"
+    assert resolve_mcp_server_command(
+        executable=win_frozen,
+        frozen=True,
+        is_windows=True,
+        path_exists=lambda _p: False,
+    ) == [win_frozen]
+
+    # POSIX .venv with sibling executable scribeforge
+    posix_py = "/opt/scribeforge/.venv/bin/python"
+    posix_cli = "/opt/scribeforge/.venv/bin/scribeforge"
+    assert resolve_mcp_server_command(
+        executable=posix_py,
+        frozen=False,
+        is_windows=False,
+        path_exists=lambda p: p == posix_cli,
+    ) == [posix_cli]
+
+    # POSIX .venv without sibling script -> fall back to python -m scribeforge
+    assert resolve_mcp_server_command(
+        executable=posix_py,
+        frozen=False,
+        is_windows=False,
+        path_exists=lambda _p: False,
+    ) == [posix_py, "-m", "scribeforge"]
+
+    # POSIX packaged / frozen app binary
+    mac_frozen = "/Applications/ScribeForge.app/Contents/MacOS/scribeforge"
+    assert resolve_mcp_server_command(
+        executable=mac_frozen,
+        frozen=True,
+        is_windows=False,
+        path_exists=lambda _p: False,
+    ) == [mac_frozen]
+
+    # Empty executable falls back to bare command name
+    assert resolve_mcp_server_command(executable="", frozen=False, is_windows=False) == [
+        "scribeforge"
+    ]
+
+    # Sequence and whitespace command overrides in opencode_mcp_config
+    store_dir = tmp_path / "book.scribeforge"
+    cfg_seq = opencode_mcp_config(
+        store_dir,
+        command=[win_py, "-m", "scribeforge"],
+        project_id=3,
+    )
+    assert cfg_seq["mcp"][SERVER_NAME]["command"] == [
+        win_py,
+        "-m",
+        "scribeforge",
+        "mcp-server",
+        "--store",
+        str(store_dir),
+        "--project-id",
+        "3",
+    ]
+    cfg_blank = opencode_mcp_config(store_dir, command="   ")
+    assert Path(cfg_blank["mcp"][SERVER_NAME]["command"][0]).is_absolute()
+
+
+def test_print_opencode_config_generated_command_launches_mcp_server(tmp_path: Path) -> None:
+    import os
+    import subprocess
+
+    store_dir, _store, _project_id = _build_demo_store(tmp_path)
+    out = io.StringIO()
+    assert (
+        cli_run(["mcp-server", "--store", str(store_dir), "--print-opencode-config"], stdout=out)
+        == 0
+    )
+    cmd = json.loads(out.getvalue())["mcp"][SERVER_NAME]["command"]
+    env = os.environ.copy()
+    src_dir = str(Path(__file__).resolve().parents[1] / "src")
+    env["PYTHONPATH"] = src_dir + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    proc = subprocess.run(
+        cmd,
+        input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n",
+        text=True,
+        encoding="utf-8",
+        capture_output=True,
+        timeout=30,
+        env=env,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    resp = json.loads(proc.stdout.strip())
+    assert resp["id"] == 1
+    assert resp["result"]["protocolVersion"] == MCP_PROTOCOL_VERSION
 
 
 def test_stdio_subprocess_real_handshake_and_clean_stdout(tmp_path: Path) -> None:

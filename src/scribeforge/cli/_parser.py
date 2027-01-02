@@ -663,6 +663,15 @@ def _register_review_parsers(
         action="store_true",
         help="Print a ready-to-paste OpenCode opencode.json MCP snippet and exit.",
     )
+    mcp_server.add_argument(
+        "--command",
+        dest="opencode_command",
+        default=None,
+        help=(
+            "Override the executable command in --print-opencode-config output "
+            "(defaults to the current absolute scribeforge executable or Python interpreter)."
+        ),
+    )
     from scribeforge.cli._review import register_adjudication_audit_parser
 
     register_adjudication_audit_parser(subparsers)
