@@ -398,7 +398,15 @@ def _dispatch(
 
         if getattr(args, "print_opencode_config", False):
             print(
-                json.dumps(opencode_mcp_config(args.store.resolve()), ensure_ascii=False, indent=2),
+                json.dumps(
+                    opencode_mcp_config(
+                        args.store.resolve(),
+                        command=getattr(args, "opencode_command", None),
+                        project_id=args.project_id,
+                    ),
+                    ensure_ascii=False,
+                    indent=2,
+                ),
                 file=out,
             )
             return 0

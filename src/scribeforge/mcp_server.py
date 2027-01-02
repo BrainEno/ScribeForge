@@ -11,10 +11,13 @@ and append-only batch/rule rollback over JSON-RPC 2.0 stdio.
 from __future__ import annotations
 
 import json
+import ntpath
+import os
+import posixpath
 import sys
 import uuid
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
@@ -2631,15 +2634,64 @@ class ScribeForgeProofreadMCPServer:
         return 0
 
 
+def resolve_mcp_server_command(
+    *,
+    executable: str | None = None,
+    frozen: bool | None = None,
+    is_windows: bool | None = None,
+    path_exists: Callable[[str], bool] | None = None,
+) -> list[str]:
+    """Resolve an absolute launch command prefix for the current ScribeForge runtime.
+
+    Avoids relying on a bare ``scribeforge`` binary on ``PATH`` (which fails in
+    unactivated ``.venv`` or packaged installations) while preserving virtualenv
+    symlinks via ``abspath`` rather than ``Path.resolve()``.
+    """
+
+    win = (sys.platform == "win32") if is_windows is None else bool(is_windows)
+    pathmod = ntpath if win else posixpath
+    is_frozen = bool(getattr(sys, "frozen", False)) if frozen is None else bool(frozen)
+    exe = (sys.executable if executable is None else executable).strip()
+    if not exe:
+        return ["scribeforge"]
+
+    abs_exe = exe if pathmod.isabs(exe) else pathmod.abspath(exe)
+    if is_frozen:
+        return [abs_exe]
+
+    script_name = "scribeforge.exe" if win else "scribeforge"
+    sibling = pathmod.join(pathmod.dirname(abs_exe), script_name)
+
+    def _default_exists(candidate: str) -> bool:
+        path = Path(candidate)
+        return path.is_file() and (win or os.access(path, os.X_OK))
+
+    exists_check = _default_exists if path_exists is None else path_exists
+    if exists_check(sibling):
+        return [sibling]
+    return [abs_exe, "-m", "scribeforge"]
+
+
 def opencode_mcp_config(
     store_path: Path,
     *,
-    command: str = "scribeforge",
+    command: str | Sequence[str] | None = None,
     project_id: int | None = None,
 ) -> dict[str, Any]:
     """Generate a ready-to-paste OpenCode ``opencode.json`` MCP block."""
 
-    cmd = [command, "mcp-server", "--store", str(store_path)]
+    prefix: list[str]
+    if command is None:
+        prefix = resolve_mcp_server_command()
+    elif isinstance(command, str):
+        cleaned = command.strip()
+        prefix = [cleaned] if cleaned else resolve_mcp_server_command()
+    else:
+        prefix = [str(part).strip() for part in command if str(part).strip()]
+        if not prefix:
+            prefix = resolve_mcp_server_command()
+
+    cmd = [*prefix, "mcp-server", "--store", str(store_path)]
     if project_id is not None:
         cmd.extend(["--project-id", str(project_id)])
     return {
